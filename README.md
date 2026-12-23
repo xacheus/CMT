@@ -83,7 +83,7 @@ Only an existing active administrator can subsequently change roles. Changing `u
 For the recommended signed flow, configure these **frontend** values (no secret):
 
 ```dotenv
-VITE_CLOUDINARY_CLOUD_NAME=your_cloud_name
+VITE_CLOUDINARY_CLOUD_NAME=hpxm6znp
 VITE_CLOUDINARY_SIGN_ENDPOINT=https://us-central1-cmt-97eeb.cloudfunctions.net/cmtCloudinarySign
 ```
 
@@ -94,6 +94,8 @@ firebase functions:secrets:set CLOUDINARY_CLOUD_NAME
 firebase functions:secrets:set CLOUDINARY_API_KEY
 firebase functions:secrets:set CLOUDINARY_API_SECRET
 ```
+
+Run `./scripts/setup-cloudinary.sh` to insert all three values into Secret Manager with hidden prompts (or set them manually as above). As an alternative, a single `CLOUDINARY_URL=cloudinary://<api_key>:<api_secret>@hpxm6znp` env var on the sign function is parsed as a fallback — it contains the API secret, so keep it in Firebase env/secrets only, never in Git or Vercel. Verify anytime with `./scripts/setup-cloudinary.sh --check`.
 
 Set `CMT_ALLOWED_ORIGINS` in the Functions environment to a comma-separated list of additional pilot origins if needed. The function also accepts the configured Vercel/Arena preview origins and verifies a Firebase ID token on every signed request.
 

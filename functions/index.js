@@ -2,17 +2,39 @@ const { onRequest, onCall, HttpsError } = require("firebase-functions/v2/https")
 const { onDocumentCreated, onDocumentUpdated } = require("firebase-functions/v2/firestore");
 const admin = require("firebase-admin");
 const cloudinary = require("cloudinary").v2;
+const { defineSecret } = require("firebase-functions/params");
+
+const cloudinaryApiKey = defineSecret("CLOUDINARY_API_KEY");
+const cloudinaryApiSecret = defineSecret("CLOUDINARY_API_SECRET");
+const cloudinaryCloudName = defineSecret("CLOUDINARY_CLOUD_NAME");
+const cloudinarySecrets = [cloudinaryApiKey, cloudinaryApiSecret, cloudinaryCloudName];
 
 admin.initializeApp();
 const db = admin.firestore();
 const { FieldValue } = admin.firestore;
 
-cloudinary.config({
-  cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
-  api_key: process.env.CLOUDINARY_API_KEY,
-  api_secret: process.env.CLOUDINARY_API_SECRET,
-  secure: true,
-});
+/**
+ * Resolve Cloudinary credentials for the sign function: Secret Manager values
+ * (bound via `secrets` on cmtCloudinarySign) first, plain env vars second, and
+ * a single CLOUDINARY_URL (cloudinary://<api_key>:<api_secret>@<cloud>) as a
+ * parsed fallback. Called per-request so config reads bound secret values.
+ */
+function cloudinaryCredentials() {
+  let apiKey = cloudinaryApiKey.value() || process.env.CLOUDINARY_API_KEY || "";
+  let apiSecret = cloudinaryApiSecret.value() || process.env.CLOUDINARY_API_SECRET || "";
+  let cloudName = cloudinaryCloudName.value() || process.env.CLOUDINARY_CLOUD_NAME || "";
+  if (process.env.CLOUDINARY_URL) {
+    try {
+      const parsed = new URL(process.env.CLOUDINARY_URL);
+      apiKey = apiKey || decodeURIComponent(parsed.username || "");
+      apiSecret = apiSecret || decodeURIComponent(parsed.password || "");
+      cloudName = cloudName || parsed.host || "";
+    } catch { /* malformed CLOUDINARY_URL: fall through to missing-config handling */ }
+  }
+  const ready = Boolean(apiKey && apiSecret && cloudName);
+  if (ready) cloudinary.config({ cloud_name: cloudName, api_key: apiKey, api_secret: apiSecret, secure: true });
+  return { ready, apiKey, apiSecret, cloudName };
+}
 
 const ACTIVE_FOLDERS = new Set(["passengers", "drivers", "vehicles", "verification", "deliveries", "payments"]);
 const allowedOrigins = () => (process.env.CMT_ALLOWED_ORIGINS || "").split(",").map((s) => s.trim()).filter(Boolean);
@@ -46,10 +68,11 @@ async function requestUser(req) {
 function httpError(res, status, message) { res.status(status).json({ error: { message } }); }
 
 /** Signed Cloudinary uploads/deletes. The API secret never leaves this function. */
-exports.cmtCloudinarySign = onRequest(async (req, res) => {
+exports.cmtCloudinarySign = onRequest({ secrets: cloudinarySecrets }, async (req, res) => {
   if (cors(req, res)) return;
   try {
-    if (!process.env.CLOUDINARY_API_SECRET || !process.env.CLOUDINARY_API_KEY || !process.env.CLOUDINARY_CLOUD_NAME) return httpError(res, 503, "Cloudinary signed uploads are not configured");
+    const cloudinaryCreds = cloudinaryCredentials();
+    if (!cloudinaryCreds.ready) return httpError(res, 503, "Cloudinary signed uploads are not configured");
     const user = await requestUser(req);
     if (req.method === "POST") {
       const { folder, resourceType = "image", ownerId } = req.body || {};
@@ -62,8 +85,8 @@ exports.cmtCloudinarySign = onRequest(async (req, res) => {
         if (!ACTIVE_FOLDERS.has(parts[1]) || parts.length !== 3 || parts[2] !== user.uid || ownerId !== user.uid) return httpError(res, 403, "Upload folder does not belong to this user");
       }
       const timestamp = Math.floor(Date.now() / 1000);
-      const signature = cloudinary.utils.api_sign_request({ folder, timestamp }, process.env.CLOUDINARY_API_SECRET);
-      return res.json({ timestamp, signature, apiKey: process.env.CLOUDINARY_API_KEY });
+      const signature = cloudinary.utils.api_sign_request({ folder, timestamp }, cloudinaryCreds.apiSecret);
+      return res.json({ timestamp, signature, apiKey: cloudinaryCreds.apiKey });
     }
     if (req.method === "DELETE") {
       const { publicId, resourceType = "image" } = req.body || {};
