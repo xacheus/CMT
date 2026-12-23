@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cancellationCharge, DEFAULT_PRICING, driverBalance, feeTerms, inServiceArea, priceFor, quoteTrip, recordedRevenue, rideTotal, waitingFee, walletEffect } from "../src/lib/money.js";
+import { canResubmitDeliveryPayment, cancellationCharge, DEFAULT_PRICING, driverBalance, feeTerms, inServiceArea, missingPaymentDetail, priceFor, quoteTrip, recordedRevenue, rideTotal, waitingFee, walletEffect } from "../src/lib/money.js";
 
 const at = (minute) => ({ toMillis: () => minute * 60000 });
 const A = { lat: -11.8333, lng: 31.9167 }, B = { lat: -11.8783, lng: 31.9167 }; // about 5 km apart
@@ -70,4 +70,20 @@ test("service areas limit pickups only when an active one exists", () => {
   assert.equal(inServiceArea([chama], B), true);
   assert.equal(inServiceArea([chama], { lat: -12.8, lng: 28.2 }), false);
   assert.equal(inServiceArea([{ ...chama, active: false }], { lat: -12.8, lng: 28.2 }), true);
+});
+
+test("the administrator's payment settings decide what a payment must include", () => {
+  const strict = { requireReference: true, requireProof: true }, relaxed = { requireReference: false, requireProof: false };
+  assert.match(missingPaymentDetail({ method: "mtn_momo", reference: " ", settings: strict }), /reference/);
+  assert.match(missingPaymentDetail({ method: "mtn_momo", reference: "MP1", settings: strict }), /proof/);
+  assert.equal(missingPaymentDetail({ method: "mtn_momo", reference: "MP1", proof: {}, settings: strict }), "");
+  assert.equal(missingPaymentDetail({ method: "mtn_momo", reference: "", settings: relaxed }), "");
+  assert.match(missingPaymentDetail({ method: "mtn_momo", reference: "", settings: null }), /reference/);
+  for (const method of ["cash", "cmt_wallet"]) assert.equal(missingPaymentDetail({ method, settings: strict }), "");
+});
+
+test("a delivery can be paid again only after its payment was rejected", () => {
+  assert.ok(canResubmitDeliveryPayment({ status: "delivered", paymentStatus: "rejected" }));
+  for (const paymentStatus of ["pending", "under_review", "approved", "refunded"]) assert.ok(!canResubmitDeliveryPayment({ status: "delivered", paymentStatus }));
+  assert.ok(!canResubmitDeliveryPayment({ status: "cancelled", paymentStatus: "rejected" }));
 });

@@ -39,8 +39,8 @@ export function getPricingRules() {
     return s.exists() ? s.data() : DEFAULT_PRICING;
   });
 }
-/** Forget the cached prices, e.g. after a booking reports that they changed. */
-export const clearPricingCache = () => pricingRequest.clear();
+/** Forget cached prices and payment settings, e.g. when they are edited or a booking reports that prices changed. */
+export const clearSettingsCache = () => { pricingRequest.clear(); paymentSettingsRequest.clear(); };
 export function getPaymentSettings() {
   return paymentSettingsRequest("payment_settings/default", async () => {
     const s = await getDoc(doc(db, "payment_settings", "default"));

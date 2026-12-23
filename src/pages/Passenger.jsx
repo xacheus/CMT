@@ -3,8 +3,8 @@ import { addDoc, collection, doc, getDocs, query, serverTimestamp, setDoc, updat
 import { useNavigate } from "react-router-dom";
 import { db } from "../lib/firebase";
 import { useAuth } from "../context/AuthContext";
-import { CATEGORIES, getPricingRules, clearPricingCache, getServiceAreas, fmtZMW, notify, getPaymentSettings, PAYMENT_METHODS } from "../lib/domain";
-import { canSubmitPayment, cancellationCharge, inServiceArea, PASSENGER_CANCELLABLE, priceFor, quoteTrip, rideTotal, waitingFee } from "../lib/money";
+import { CATEGORIES, getPricingRules, clearSettingsCache, getServiceAreas, fmtZMW, notify, getPaymentSettings, PAYMENT_METHODS } from "../lib/domain";
+import { canSubmitPayment, cancellationCharge, inServiceArea, missingPaymentDetail, PASSENGER_CANCELLABLE, priceFor, quoteTrip, rideTotal, waitingFee } from "../lib/money";
 import { cancelRide, createRide, genRef, submitRidePayment } from "../lib/trips";
 import MapView from "../components/MapView";
 import PlaceSearch from "../components/PlaceSearch";
@@ -68,8 +68,11 @@ export default function PassengerHome() {
   const fare = useMemo(() => (pickup && dest && pricing ? quoteTrip(priceFor(pricing, cat), pickup, dest, routeInfo) : null), [pickup, dest, pricing, cat, routeInfo]);
   const activeBooking = bookings.find((b) => ACTIVE.includes(b.status));
   const booking = activeBooking || bookings[0];
-  const pinRequest = useFirestoreDocument(booking?.id ? `booking_pins/${booking.id}` : null, { enabled: !!booking?.id });
-  const trackedDriverRequest = useFirestoreDocument(booking?.driverId ? `driver_locations/${booking.driverId}` : null, { enabled: !!booking?.driverId });
+  const pinRequest = useFirestoreDocument(PASSENGER_CANCELLABLE.includes(booking?.status) ? `booking_pins/${booking.id}` : null);
+  // Only while a ride is active: the rules hide a driver who has gone offline.
+  const trackedDriverRequest = useFirestoreDocument(activeBooking?.driverId ? `driver_locations/${activeBooking.driverId}` : null);
+  const ratingRequest = useFirestoreCollection("ratings", [["passengerId", "==", user?.uid], ["bookingId", "==", booking?.id || ""]], { enabled: !!user && booking?.status === "completed" });
+  const myRating = ratingRequest.rows[0];
   const lockRequest = useFirestoreDocument(user ? `booking_locks/${user.uid}` : null, { enabled: !!user });
   const feeDue = activeBooking ? 0 : lockRequest.data?.feeDue || 0;
   const payable = canSubmitPayment(booking);
@@ -79,8 +82,11 @@ export default function PassengerHome() {
   const served = !pickup || inServiceArea(areasRequest.data, pickup);
   const tripPin = pinRequest.data?.pin || booking?.pin || "";
   const trackedDriver = trackedDriverRequest.data;
-  const dataError = pricingRequest.error || paymentRequest.error || driverLocations.error || userBookings.error || areasRequest.error || lockRequest.error || walletRequest.error || savedAddresses.error || pinRequest.error || trackedDriverRequest.error;
-  const dataLoading = pricingRequest.loading || paymentRequest.loading || driverLocations.loading || userBookings.loading || areasRequest.loading || lockRequest.loading || walletRequest.loading || savedAddresses.loading || (booking && pinRequest.loading) || (booking?.driverId && trackedDriverRequest.loading);
+  // Only what a booking needs may stop one. Nearby drivers, saved addresses and the PIN are extras.
+  const bookingError = pricingRequest.error || paymentRequest.error || userBookings.error || areasRequest.error || lockRequest.error || walletRequest.error;
+  const bookingLoading = pricingRequest.loading || paymentRequest.loading || userBookings.loading || areasRequest.loading || lockRequest.loading || walletRequest.loading;
+  const dataError = bookingError || driverLocations.error || savedAddresses.error || pinRequest.error;
+  const dataLoading = bookingLoading || driverLocations.loading || savedAddresses.loading || pinRequest.loading;
   const retryData = () => { pricingRequest.retry(); paymentRequest.retry(); driverLocations.retry(); userBookings.retry(); areasRequest.retry(); lockRequest.retry(); walletRequest.retry(); savedAddresses.retry(); pinRequest.retry(); trackedDriverRequest.retry(); };
 
   const book = async () => {
@@ -94,7 +100,7 @@ export default function PassengerHome() {
       setDest(null); setDestName("");
       await notify(user.uid, "Booking confirmed", `Ref ${ride.ref} — ${fmtZMW(ride.total)}. Waiting for a driver.`).catch((error) => setErr(`Booking was created, but the notification could not be sent: ${error.message}`));
     } catch (e) {
-      if (e.code === "price-changed") { clearPricingCache(); pricingRequest.retry(); }
+      if (e.code === "price-changed") { clearSettingsCache(); pricingRequest.retry(); }
       setErr(e.message);
     } finally { setBusy(false); }
   };
@@ -118,10 +124,11 @@ export default function PassengerHome() {
     } catch (e) { setErr(e.message); }
   };
   const needsReference = !["cash", "cmt_wallet"].includes(tripPayMethod);
+  const paymentMissing = missingPaymentDetail({ method: tripPayMethod, reference: payRef, proof, settings: paySettings });
   const submitPayment = async () => {
     if (!booking) return; setBusy(true); setErr("");
     try {
-      if (needsReference && !payRef.trim()) throw new Error("Enter your payment reference.");
+      if (paymentMissing) throw new Error(paymentMissing);
       if (tripPayMethod === "cmt_wallet" && walletBalance < rideTotal(booking)) throw new Error(`Your wallet has ${fmtZMW(walletBalance)}, which does not cover ${fmtZMW(rideTotal(booking))}. Top up or choose another method.`);
       const uploaded = proof ? await uploadToCloudinary(proof, FOLDERS.payments, {}) : {};
       await submitRidePayment(db, { user, ride: booking, method: tripPayMethod, reference: payRef, proof: uploaded });
@@ -156,19 +163,19 @@ export default function PassengerHome() {
           {pricing && <p className="muted">Waiting is free for {priceFor(pricing, cat).freeWaitingMinutes} minutes after your driver arrives, then {fmtZMW(priceFor(pricing, cat).waitingPerMinute)} a minute. Cancelling after a driver accepts costs {fmtZMW(priceFor(pricing, cat).cancellationFee)}.</p>}
           {!served && <div className="alert warn">CMT does not pick up from your current location yet. We currently serve: {(areasRequest.data || []).filter((a) => a.active !== false).map((a) => a.name).join(", ")}.</div>}
           <ErrorBox msg={err} />
-          <button className="btn primary block lg" onClick={book} disabled={busy || !fare || !routeInfo || !served || !!activeBooking || dataLoading || !!dataError}>{busy ? <Spinner /> : activeBooking ? "Active booking in progress" : `Confirm ${CATEGORIES.find((c) => c.id === cat).label} booking`}</button>
+          <button className="btn primary block lg" onClick={book} disabled={busy || !fare || !routeInfo || !served || !!activeBooking || bookingLoading || !!bookingError}>{busy ? <Spinner /> : activeBooking ? "Active booking in progress" : `Confirm ${CATEGORIES.find((c) => c.id === cat).label} booking`}</button>
         </div>
         {saved.length > 0 && <div className="recent"><h3>Saved addresses</h3>{saved.map((a) => <button key={a.id} className="chip" onClick={() => { setDest({ lat: a.lat, lng: a.lng }); setDestName(a.name); }}><MapPin size={13} /> {a.name}</button>)}</div>}
       </div>
-      <div className="card map-card"><MapView center={pickup || CHAMA} markers={[{ ...(pickup || CHAMA), label: "Pickup" }, ...(dest ? [{ ...dest, label: "Destination" }] : []), ...(trackedDriver?.lat != null ? [{ lat: trackedDriver.lat, lng: trackedDriver.lng, label: "Your driver" }] : []), ...drivers.map((d) => ({ lat: d.lat, lng: d.lng, label: "Available driver" }))]} route={pickup && dest ? (routeInfo?.points || [pickup, dest]) : null} onMapClick={(p) => setDest(p)} /><p className="muted"><Navigation size={13} /> {activeBooking ? "Tracking your driver live." : `${drivers.length} nearby ${cat} driver(s) online and approved.`} Tap the map to set your destination.{routeInfo && ` Route: ${routeInfo.source}.`}</p></div>
+      <div className="card map-card"><MapView center={pickup || CHAMA} markers={[{ ...(pickup || CHAMA), label: "Pickup" }, ...(dest ? [{ ...dest, label: "Destination" }] : []), ...(trackedDriver?.lat != null ? [{ lat: trackedDriver.lat, lng: trackedDriver.lng, label: "Your driver" }] : []), ...drivers.map((d) => ({ lat: d.lat, lng: d.lng, label: "Available driver" }))]} route={pickup && dest ? (routeInfo?.points || [pickup, dest]) : null} onMapClick={(p) => setDest(p)} /><p className="muted"><Navigation size={13} /> {activeBooking ? (trackedDriver?.lat != null ? "Tracking your driver live." : activeBooking.driverId ? "Your driver's live location is not available right now." : "Waiting for a driver to accept.") : `${drivers.length} nearby ${cat} driver(s) online and approved.`} Tap the map to set your destination.{routeInfo && ` Route: ${routeInfo.source}.`}</p></div>
     </div>
     {booking && <div className="card tracking">
       <div className="row-between"><h2>{ACTIVE.includes(booking.status) ? "Active" : "Latest"} booking · {booking.ref}</h2><Badge tone={statusTone(booking.status)}>{booking.status.replaceAll("_", " ")}</Badge></div>
       {booking.status === "cancelled" ? <p>Cancelled. {feeDue > 0 ? `${fmtZMW(feeDue)} in cancellation fees will be added to your next ride.` : "Nothing to pay."}</p> : <p>To pay: <b>{fmtZMW(rideTotal(booking))}</b>{(waitingFee(booking) > 0 || booking.carriedFee > 0) && <span className="muted"> — fare {fmtZMW(booking.fare)}{waitingFee(booking) > 0 && ` + waiting ${fmtZMW(waitingFee(booking))}`}{booking.carriedFee > 0 && ` + earlier cancellation fee ${fmtZMW(booking.carriedFee)}`}</span>}</p>}
       {["requested", "accepted", "arriving_at_pickup", "arrived_at_pickup"].includes(booking.status) && <p>Trip PIN: <b className="pin">{pinRequest.loading ? "Loading…" : tripPin || "Unavailable"}</b> — give this to your driver to start the trip.{!pinRequest.loading && !tripPin && <button className="link" onClick={pinRequest.retry}>Retry PIN</button>}</p>}
       {booking.driverName && <p>Driver: <b>{booking.driverName}</b> · {booking.driverPlate} · {booking.driverPhone}</p>}
-      {booking.status === "completed" && <><p>Trip completed.</p><div className="row"><label>Rate driver <select value={rating} onChange={(e) => setRating(+e.target.value)}>{[1, 2, 3, 4, 5].map((s) => <option key={s} value={s}>{s} stars</option>)}</select></label><button className="btn primary" onClick={rate}><Star size={15} /> Submit rating</button></div></>}
-      {payable && <div className="pay-box"><h3><CreditCard size={16} /> Submit manual payment</h3><p className="muted">Pay {fmtZMW(rideTotal(booking))}, then submit it here. An admin verifies every payment — nothing is auto-approved.</p><div className="form"><label>Paid with<select value={tripPayMethod} onChange={(e) => setTripPay({ rideId: booking.id, method: e.target.value })}>{PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m.replaceAll("_", " ")}</option>)}</select></label>{tripPayMethod === "cmt_wallet" ? <div className="alert info">Wallet balance: {walletRequest.loading ? "loading…" : fmtZMW(walletBalance)}</div> : paySettings?.instructions?.[tripPayMethod] && <div className="alert info">{paySettings.instructions[tripPayMethod]}</div>}{needsReference && <label>Payment reference<input value={payRef} onChange={(e) => setPayRef(e.target.value)} placeholder="e.g. MoMo transaction ID" /></label>}{tripPayMethod !== "cmt_wallet" && <label>Proof photo (Cloudinary)<input type="file" accept="image/*" onChange={(e) => setProof(e.target.files[0])} /></label>}<button className="btn primary" onClick={submitPayment} disabled={busy || (needsReference && !payRef.trim())}>{busy ? <Spinner /> : "Submit for verification"}</button></div></div>}
+      {booking.status === "completed" && <><p>Trip completed.</p>{myRating ? <p className="muted">You rated this trip {myRating.stars} {myRating.stars === 1 ? "star" : "stars"}.</p> : !ratingRequest.loading && <div className="row"><label>Rate driver <select value={rating} onChange={(e) => setRating(+e.target.value)}>{[1, 2, 3, 4, 5].map((s) => <option key={s} value={s}>{s} stars</option>)}</select></label><button className="btn primary" onClick={rate}><Star size={15} /> Submit rating</button></div>}</>}
+      {payable && <div className="pay-box"><h3><CreditCard size={16} /> Submit manual payment</h3><p className="muted">Pay {fmtZMW(rideTotal(booking))}, then submit it here. An admin verifies every payment — nothing is auto-approved.</p><div className="form"><label>Paid with<select value={tripPayMethod} onChange={(e) => setTripPay({ rideId: booking.id, method: e.target.value })}>{PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m.replaceAll("_", " ")}</option>)}</select></label>{tripPayMethod === "cmt_wallet" ? <div className="alert info">Wallet balance: {walletRequest.loading ? "loading…" : fmtZMW(walletBalance)}</div> : paySettings?.instructions?.[tripPayMethod] && <div className="alert info">{paySettings.instructions[tripPayMethod]}</div>}{needsReference && <label>Payment reference<input value={payRef} onChange={(e) => setPayRef(e.target.value)} placeholder="e.g. MoMo transaction ID" /></label>}{tripPayMethod !== "cmt_wallet" && <label>Proof photo (Cloudinary)<input type="file" accept="image/*" onChange={(e) => setProof(e.target.files[0])} /></label>}<button className="btn primary" onClick={submitPayment} disabled={busy || !!paymentMissing}>{busy ? <Spinner /> : "Submit for verification"}</button>{paymentMissing && <p className="muted">{paymentMissing}</p>}</div></div>}
       {booking.paymentSubmittedAt && ["pending", "under_review"].includes(booking.paymentStatus) && <div className="alert info">Your payment was submitted and is waiting for an administrator to check it.</div>}
       {["accepted", "arriving_at_pickup", "arrived_at_pickup"].includes(booking.status) && <p className="muted">You can submit your payment once the trip has started.</p>}
       {booking.status === "in_progress" && <p className="muted">The trip has started, so it can no longer be cancelled here. Contact CMT support if something is wrong.</p>}
@@ -195,13 +202,15 @@ export function WalletPage() {
   const dataError = paymentsRequest.error || transactionsRequest.error || walletRequest.error;
   const dataLoading = paymentsRequest.loading || transactionsRequest.loading || walletRequest.loading;
   const retryData = () => { paymentsRequest.retry(); transactionsRequest.retry(); walletRequest.retry(); };
+  const paySettings = useAsyncData(getPaymentSettings, []).data;
   const [topup, setTopup] = useState({ amount: "", method: "mtn_momo", reference: "" }), [proof, setProof] = useState(null), [busy, setBusy] = useState(false), [msg, setMsg] = useState(""), [err, setErr] = useState("");
   const submitTopup = async () => {
     setBusy(true); setErr(""); setMsg("");
     try {
       const amount = Number(topup.amount);
       if (!amount || amount <= 0) throw new Error("Enter a valid top-up amount");
-      if (topup.method !== "cash" && !topup.reference.trim()) throw new Error("Enter the payment reference");
+      const missing = missingPaymentDetail({ ...topup, proof, settings: paySettings });
+      if (missing) throw new Error(missing);
       let proofUrl = "", proofPublicId = "";
       if (proof) { const up = await uploadToCloudinary(proof, FOLDERS.payments); proofUrl = up.url; proofPublicId = up.publicId; }
       await addDoc(collection(db, "payments"), { type: "wallet_topup", ref: genRef("TOP"), userId: user.uid, amount, method: topup.method, reference: topup.reference, proofUrl, proofPublicId, status: "pending", createdAt: serverTimestamp() });
@@ -210,7 +219,7 @@ export function WalletPage() {
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
   return <div className="page"><h1><Wallet size={24} /> Wallet &amp; payments</h1><SuccessBox msg={msg} /><ErrorBox msg={err} /><ErrorBox msg={dataError} onRetry={retryData} />{dataLoading && <p className="muted" role="status">Loading wallet data…</p>}<div className="stats-grid"><div className="stat"><span>CMT wallet balance</span><b>{dataError || dataLoading ? "—" : fmtZMW(wallet?.balance || 0)}</b></div><div className="stat"><span>Approved manual payments</span><b>{dataError || dataLoading ? "—" : fmtZMW(pays.filter((p) => p.status === "approved").reduce((s, p) => s + p.amount, 0))}</b></div></div>
-    <div className="card" style={{ maxWidth: 560 }}><h2>Manual wallet top-up</h2><p className="muted">Pay using the administrator-provided instructions, then submit the reference. Approval is manual and audited.</p><div className="form"><label>Amount (ZMW)<input type="number" min="0.01" step="0.01" value={topup.amount} onChange={(e) => setTopup({ ...topup, amount: e.target.value })} /></label><label>Payment method<select value={topup.method} onChange={(e) => setTopup({ ...topup, method: e.target.value })}>{PAYMENT_METHODS.filter((m) => m !== "cmt_wallet").map((m) => <option key={m} value={m}>{m.replaceAll("_", " ")}</option>)}</select></label><label>Payment reference<input value={topup.reference} onChange={(e) => setTopup({ ...topup, reference: e.target.value })} /></label><label>Proof photo (Cloudinary)<input type="file" accept="image/*" onChange={(e) => setProof(e.target.files[0])} /></label><button className="btn primary" onClick={submitTopup} disabled={busy}>{busy ? <Spinner /> : "Submit top-up for verification"}</button></div></div>
+    <div className="card" style={{ maxWidth: 560 }}><h2>Manual wallet top-up</h2><p className="muted">Pay using the administrator-provided instructions, then submit the reference. Approval is manual and audited.</p><div className="form"><label>Amount (ZMW)<input type="number" min="0.01" step="0.01" value={topup.amount} onChange={(e) => setTopup({ ...topup, amount: e.target.value })} /></label><label>Payment method<select value={topup.method} onChange={(e) => setTopup({ ...topup, method: e.target.value })}>{PAYMENT_METHODS.filter((m) => m !== "cmt_wallet").map((m) => <option key={m} value={m}>{m.replaceAll("_", " ")}</option>)}</select></label>{topup.method !== "cash" && paySettings?.instructions?.[topup.method] && <div className="alert info">{paySettings.instructions[topup.method]}</div>}<label>Payment reference<input value={topup.reference} onChange={(e) => setTopup({ ...topup, reference: e.target.value })} /></label><label>Proof photo (Cloudinary)<input type="file" accept="image/*" onChange={(e) => setProof(e.target.files[0])} /></label><button className="btn primary" onClick={submitTopup} disabled={busy}>{busy ? <Spinner /> : "Submit top-up for verification"}</button></div></div>
     <h2>Payment records</h2>{dataError || dataLoading ? null : pays.length === 0 ? <Empty title="No payments yet" hint="Manual payments you submit will appear here with their verification status." /> : <div className="table-wrap"><table><thead><tr><th>Ref</th><th>Type</th><th>Amount</th><th>Method</th><th>Reference</th><th>Status</th><th>Date</th></tr></thead><tbody>{pays.map((p) => <tr key={p.id}><td>{p.ref}</td><td>{p.type === "wallet_topup" ? "Wallet top-up" : "Trip / delivery"}</td><td>{fmtZMW(p.amount)}</td><td>{p.method.replaceAll("_", " ")}</td><td>{p.reference || "—"}</td><td><Badge tone={statusTone(p.status)}>{p.status.replaceAll("_", " ")}</Badge></td><td>{fmtDate(p.createdAt)}</td></tr>)}</tbody></table></div>}
     <h2>Wallet transactions</h2>{dataError || dataLoading ? null : transactions.length === 0 ? <Empty title="No wallet transactions" /> : <div className="table-wrap"><table><thead><tr><th>Type</th><th>Amount</th><th>Date</th></tr></thead><tbody>{transactions.map((t) => <tr key={t.id}><td>{t.type}</td><td>{fmtZMW(t.amount)}</td><td>{fmtDate(t.createdAt)}</td></tr>)}</tbody></table></div>}
   </div>;
@@ -228,5 +237,5 @@ export function NotificationsPage() {
   const [err, setErr] = useState("");
   const rows = [...request.rows].sort(byNewest);
   const markRead = async (id) => { setErr(""); try { await updateDoc(doc(db, "notifications", id), { read: true }); } catch (error) { setErr(error.message); } };
-  return <div className="page"><h1><Bell size={24} /> Notifications</h1><PushToggle /><ErrorBox msg={err} /><ErrorBox msg={request.error} onRetry={request.retry} />{request.loading ? <p className="muted" role="status">Loading notifications…</p> : request.error ? null : rows.length === 0 ? <Empty title="No notifications" /> : rows.map((n) => <div key={n.id} className="card notif"><b>{n.title}</b><p>{n.body}</p><small className="muted">{fmtDate(n.createdAt)}</small><button className="link" onClick={() => markRead(n.id)}>Mark read</button></div>)}</div>;
+  return <div className="page"><h1><Bell size={24} /> Notifications</h1><PushToggle /><ErrorBox msg={err} /><ErrorBox msg={request.error} onRetry={request.retry} />{request.loading ? <p className="muted" role="status">Loading notifications…</p> : request.error ? null : rows.length === 0 ? <Empty title="No notifications" /> : rows.map((n) => <div key={n.id} className="card notif"><b>{n.title}</b><p>{n.body}</p><small className="muted">{fmtDate(n.createdAt)}</small>{!n.read && <button className="link" onClick={() => markRead(n.id)}>Mark read</button>}</div>)}</div>;
 }

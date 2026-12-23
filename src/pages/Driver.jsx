@@ -127,6 +127,7 @@ export default function DriverDashboard() {
   const deliveriesRequest = useFirestoreCollection("deliveries", [["driverId", "==", user?.uid]], { enabled: !!user });
   const requests = requestsRequest.rows.filter((b) => eligible(driver, b) && !b.rejectedDriverIds?.includes(user?.uid));
   const assigned = assignedRequest.rows.filter((b) => ["accepted", "arriving_at_pickup", "arrived_at_pickup", "in_progress"].includes(b.status));
+  const parcels = deliveriesRequest.rows.filter((d) => ["accepted", "arriving_at_pickup", "arrived_at_pickup", "parcel_collected", "in_transit"].includes(d.status));
   const completed = [...assignedRequest.rows.filter((b) => b.status === "completed"), ...deliveriesRequest.rows.filter((d) => d.status === "delivered")];
   const dataError = requestsRequest.error || assignedRequest.error || deliveriesRequest.error;
   const dataLoading = requestsRequest.loading || assignedRequest.loading || deliveriesRequest.loading;
@@ -138,6 +139,7 @@ export default function DriverDashboard() {
     if (!driver) return;
     if (driver.verificationStatus !== "approved") return setErr("Your driver application must be approved before you can go online.");
     if (driver.isOnline && assigned.length > 0) return setErr("Complete your current trip before going offline.");
+    if (driver.isOnline && parcels.length > 0) return setErr("Deliver your current parcel before going offline.");
     setBusy(true); setErr("");
     try {
       const next = !driver.isOnline;
@@ -153,7 +155,7 @@ export default function DriverDashboard() {
     {dataLoading && <p className="muted" role="status">Loading driver trips…</p>}
     {!approved && <div className="alert warn"><ShieldCheck size={18} /> Your application is <b>{driver?.verificationStatus || "pending"}</b>. You can review your details, but paid requests unlock after CMT approves your documents.</div>}
     <div className="stats-grid">
-      <div className="stat"><Power size={22} /><span>Availability</span><b>{driver?.isOnline ? "Online" : "Offline"}</b><button className="btn primary sm" onClick={toggleOnline} disabled={busy || !approved}>{busy ? <Spinner /> : driver?.isOnline ? "Go offline" : "Go online"}</button></div>
+      <div className="stat"><Power size={22} /><span>Availability</span><b>{driver?.isOnline ? "Online" : "Offline"}</b><button className="btn primary sm" onClick={toggleOnline} disabled={busy || !approved || dataLoading}>{busy ? <Spinner /> : driver?.isOnline ? "Go offline" : "Go online"}</button></div>
       <div className="stat"><Wallet size={22} /><span>Today's gross</span><b>{dataError ? "—" : fmtZMW(today)}</b><small>{dataError ? "—" : completed.length} completed jobs</small></div>
       <div className="stat"><Star size={22} /><span>Rating</span><b>{driver?.rating || "—"}</b><small>{driver?.ratingCount || 0} ratings</small></div>
       <div className="stat"><Navigation size={22} /><span>Live location</span><b>{location ? "Sharing" : "Not sharing"}</b><small>Only while online</small></div>
@@ -223,7 +225,7 @@ export function DriverDeliveries() {
   const dataError = driverError || pendingRequest.error || assignedRequest.error;
   const dataLoading = driverLoading || pendingRequest.loading || assignedRequest.loading;
   const retryData = () => { retryDriver(); pendingRequest.retry(); assignedRequest.retry(); };
-  const [err, setErr] = useState(""), [msg, setMsg] = useState(""), [pin, setPin] = useState(""), [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(""), [msg, setMsg] = useState(""), [pins, setPins] = useState({}), [busy, setBusy] = useState(false);
   const items = [...assigned, ...pending.filter((p) => !assigned.some((a) => a.id === p.id))];
   const act = async (d, from, patch, message) => { setBusy(true); setErr(""); try { await transitionTrip(db, "deliveries", d.id, from, patch); setMsg(message); } catch (e) { setErr(e.message); } finally { setBusy(false); } };
   const accept = async (d) => { if (driver?.verificationStatus !== "approved" || !driver?.isOnline || !canCourier) return setErr("Go online with an approved courier account first."); await act(d, ["pending"], { status: "accepted", driverId: user.uid, driverName: driver.fullName, driverPhone: driver.phone, acceptedAt: serverTimestamp() }, "Delivery accepted."); };
@@ -233,6 +235,6 @@ export function DriverDeliveries() {
     {d.status === "arriving_at_pickup" && <button className="btn primary" disabled={busy} onClick={() => act(d, ["arriving_at_pickup"], { status: "arrived_at_pickup" }, "Arrived at collection")}>Arrived at pickup</button>}
     {d.status === "arrived_at_pickup" && <button className="btn primary" onClick={() => act(d, ["arrived_at_pickup"], { status: "parcel_collected", collectedAt: serverTimestamp() }, "Parcel collected")}>Confirm parcel collected</button>}
     {d.status === "parcel_collected" && <button className="btn primary" onClick={() => act(d, ["parcel_collected"], { status: "in_transit", dispatchedAt: serverTimestamp() }, "Parcel in transit")}>Start transit</button>}
-    {d.status === "in_transit" && <div className="form inline-form"><label>Recipient delivery PIN<input value={pin} onChange={(e) => setPin(e.target.value)} /></label><button className="btn primary" onClick={() => { if (!pin.trim()) return setErr("Enter the recipient delivery PIN."); act(d, ["in_transit"], { status: "delivered", deliveredAt: serverTimestamp(), pinVerified: true, pinAttempt: pin.trim() }, "Delivery confirmed."); }}>Verify PIN & deliver</button></div>}
+    {d.status === "in_transit" && <div className="form inline-form"><label>Recipient delivery PIN<input inputMode="numeric" maxLength={4} value={pins[d.id] || ""} onChange={(e) => setPins({ ...pins, [d.id]: e.target.value })} /></label><button className="btn primary" disabled={busy} onClick={() => { const pin = pins[d.id] || ""; if (!pin.trim()) return setErr("Enter the recipient delivery PIN."); act(d, ["in_transit"], { status: "delivered", deliveredAt: serverTimestamp(), pinVerified: true, pinAttempt: pin.trim() }, "Delivery confirmed."); }}>Verify PIN & deliver</button></div>}
   </div>)}</div>;
 }

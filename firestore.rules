@@ -92,7 +92,7 @@ service cloud.firestore {
         || (oldStatus == 'accepted' && newStatus in ['arriving_at_pickup', 'arrived_at_pickup', 'cancelled'])
         || (oldStatus == 'arriving_at_pickup' && newStatus in ['arrived_at_pickup', 'cancelled'])
         || (oldStatus == 'arrived_at_pickup' && newStatus == 'in_progress')
-        || (oldStatus == 'in_progress' && newStatus in ['completed', 'cancelled']);
+        || (oldStatus == 'in_progress' && newStatus == 'completed');
     }
     function immutableBookingFields() {
       return request.resource.data.passengerId == resource.data.passengerId
@@ -304,6 +304,12 @@ service cloud.firestore {
       allow update: if isAdmin() || (owns(resource.data.passengerId)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
           && resource.data.status == 'pending' && request.resource.data.status == 'cancelled')
+        // Paying again is only possible after an administrator rejected the last payment.
+        || (owns(resource.data.passengerId)
+          && changes().hasOnly(['paymentStatus', 'paymentMethod', 'paymentReference', 'paymentProofUrl', 'paymentProofPublicId', 'paymentSubmittedAt', 'updatedAt'])
+          && resource.data.status != 'cancelled' && resource.data.paymentStatus == 'rejected'
+          && request.resource.data.paymentSubmittedAt == request.time
+          && request.resource.data.paymentStatus == 'pending' && request.resource.data.paymentMethod in paymentMethods())
         || (isDriver()
           && request.resource.data.passengerId == resource.data.passengerId
           && request.resource.data.price == resource.data.price
@@ -335,7 +341,9 @@ service cloud.firestore {
       }
       function paysDelivery() {
         let delivery = getAfter(/databases/$(database)/documents/deliveries/$(request.resource.data.deliveryId)).data;
+        // Written together with the new delivery, or with the update that pays again after a rejection.
         return !('bookingId' in request.resource.data) && !('type' in request.resource.data)
+          && (!exists(/databases/$(database)/documents/deliveries/$(request.resource.data.deliveryId)) || delivery.get('paymentSubmittedAt', null) == request.time)
           && delivery.passengerId == request.auth.uid && near(request.resource.data.amount, delivery.price);
       }
       // A wallet cannot be topped up from itself.

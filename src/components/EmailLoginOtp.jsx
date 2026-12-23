@@ -34,6 +34,6 @@ export default function EmailLoginOtp({ initialEmail = "", onDone, onCancel }) {
       {pending && <label>Six-digit code<input required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))} placeholder="000000" /></label>}
       <button className="btn secondary block" disabled={busy}>{busy ? <Spinner /> : pending ? "Verify & sign in" : "Send six-digit code"}</button>
     </form>
-    {pending && <div className="row"><button type="button" className="link" onClick={request} disabled={busy}>Resend code</button><button type="button" className="link" onClick={onCancel}>Back to sign in</button></div>}
+    <div className="row">{pending && <button type="button" className="link" onClick={request} disabled={busy}>Resend code</button>}<button type="button" className="link" onClick={onCancel}>Back to sign in</button></div>
   </div>;
 }

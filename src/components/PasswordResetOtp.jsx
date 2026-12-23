@@ -41,6 +41,6 @@ export default function PasswordResetOtp({ initialEmail = "", onDone, onCancel }
       </>}
       <button className="btn primary block" disabled={busy}>{busy ? <Spinner /> : pending ? "Reset password" : "Send six-digit code"}</button>
     </form>
-    {pending && <div className="row"><button type="button" className="link" onClick={request} disabled={busy}>Resend code</button><button type="button" className="link" onClick={onCancel}>Back to sign in</button></div>}
+    <div className="row">{pending && <button type="button" className="link" onClick={request} disabled={busy}>Resend code</button>}<button type="button" className="link" onClick={onCancel}>Back to sign in</button></div>
   </div>;
 }

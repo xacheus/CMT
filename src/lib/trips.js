@@ -105,6 +105,10 @@ export async function transitionTrip(db, collectionName, id, from, patch) {
     if (lock?.exists() && lock.data()[isRide ? "bookingId" : "deliveryId"] === id) {
       tx.update(lockRef, { status: patch.status, updatedAt: serverTimestamp(), ...(isRide ? { feeDue: patch.status === "cancelled" ? data.carriedFee || 0 : 0 } : {}) });
     }
+  }).catch((error) => {
+    // The rules check the PIN, so a wrong one arrives here as a refused write.
+    if (patch.pinAttempt && error.code === "permission-denied") throw Object.assign(new Error("That PIN was not accepted. Check it with the customer and try again."), { code: error.code });
+    throw error;
   });
 }
 
@@ -113,6 +117,14 @@ export async function submitRidePayment(db, { user, ride, method, reference = ""
   const batch = writeBatch(db);
   batch.set(doc(collection(db, "payments")), { bookingId: ride.id, ref: ride.ref, userId: user.uid, amount: rideTotal(ride), method, reference, proofUrl: proof.url || "", proofPublicId: proof.publicId || "", status: "pending", createdAt: serverTimestamp() });
   batch.update(doc(db, "bookings", ride.id), { paymentStatus: "pending", paymentMethod: method, paymentReference: reference, paymentSubmittedAt: serverTimestamp(), updatedAt: serverTimestamp() });
+  await batch.commit();
+}
+
+/** Customer pays for a delivery again after an administrator rejected the last payment. */
+export async function resubmitDeliveryPayment(db, { user, delivery, method, reference = "", proof = {} }) {
+  const batch = writeBatch(db);
+  batch.set(doc(collection(db, "payments")), { deliveryId: delivery.id, ref: delivery.ref, userId: user.uid, amount: delivery.price, method, reference, proofUrl: proof.url || "", proofPublicId: proof.publicId || "", status: "pending", createdAt: serverTimestamp() });
+  batch.update(doc(db, "deliveries", delivery.id), { paymentStatus: "pending", paymentMethod: method, paymentReference: reference, paymentProofUrl: proof.url || "", paymentProofPublicId: proof.publicId || "", paymentSubmittedAt: serverTimestamp(), updatedAt: serverTimestamp() });
   await batch.commit();
 }
 
