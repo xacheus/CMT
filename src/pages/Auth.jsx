@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { createUserWithEmailAndPassword, signInWithEmailAndPassword, RecaptchaVerifier, signInWithPhoneNumber, signOut } from "firebase/auth";
-import { deleteDoc, doc, getDoc, setDoc, serverTimestamp, writeBatch } from "firebase/firestore";
+import { createUserWithEmailAndPassword, signInWithEmailAndPassword } from "firebase/auth";
+import { deleteDoc, doc, setDoc, serverTimestamp, writeBatch } from "firebase/firestore";
 import { auth, db } from "../lib/firebase";
 import { ErrorBox, SuccessBox, Spinner } from "../components/ui";
 import { uploadToCloudinary, deleteFromCloudinary, FOLDERS } from "../lib/cloudinary";
@@ -11,43 +11,6 @@ import PasswordResetOtp from "../components/PasswordResetOtp";
 import EmailLoginOtp from "../components/EmailLoginOtp";
 
 const shell = (title, sub, children) => <div className="auth-wrap"><div className="card auth-card"><Logo /><h1>{title}</h1><p className="muted">{sub}</p>{children}</div></div>;
-
-function PhoneAuth({ mode = "login" }) {
-  const [phone, setPhone] = useState(""), [fullName, setFullName] = useState(""), [code, setCode] = useState(""), [confirmation, setConfirmation] = useState(null);
-  const [err, setErr] = useState(""), [info, setInfo] = useState(""), [busy, setBusy] = useState(false);
-  const verifier = useRef(null); const navigate = useNavigate();
-  useEffect(() => () => { if (verifier.current) verifier.current.clear(); }, []);
-  const send = async (e) => {
-    e.preventDefault(); setErr(""); setInfo(""); setBusy(true);
-    try {
-      if (!phone.startsWith("+")) throw new Error("Use international format, for example +260977123456");
-      if (verifier.current) verifier.current.clear();
-      verifier.current = new RecaptchaVerifier(auth, `cmt-recaptcha-${mode}`, { size: "invisible" });
-      const result = await signInWithPhoneNumber(auth, phone, verifier.current);
-      setConfirmation(result); setInfo("OTP sent. Enter the six-digit code from your phone.");
-    } catch (e) { setErr(e.message); if (verifier.current) { verifier.current.clear(); verifier.current = null; } } finally { setBusy(false); }
-  };
-  const verify = async (e) => {
-    e.preventDefault(); if (!confirmation) return send(e); setErr(""); setBusy(true);
-    try {
-      const cred = await confirmation.confirm(code);
-      const profileRef = doc(db, "users", cred.user.uid), existing = await getDoc(profileRef);
-      if (mode === "register" && !existing.exists()) {
-        await setDoc(profileRef, { uid: cred.user.uid, fullName: fullName.trim() || "CMT Passenger", email: cred.user.email || "", phone: cred.user.phoneNumber || phone, role: "user", status: "active", emailVerified: false, emailVerificationStatus: "unverified", createdAt: serverTimestamp() });
-      } else if (!existing.exists()) {
-        await signOut(auth); setInfo("No CMT profile was found for this phone. Use passenger registration to create one."); return;
-      }
-      navigate("/");
-    } catch (e) { setErr(e.message); } finally { setBusy(false); }
-  };
-  return <div className="phone-auth"><hr /><h3>Phone number + OTP</h3><ErrorBox msg={err} /><SuccessBox msg={info} /><form className="form" onSubmit={confirmation ? verify : send}>
-    {mode === "register" && !confirmation && <label>Full name<input required value={fullName} onChange={(e) => setFullName(e.target.value)} /></label>}
-    <label>Phone number<input type="tel" required value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+260977123456" disabled={!!confirmation} /></label>
-    {confirmation && <label>Six-digit OTP<input required inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} /></label>}
-    <button className="btn secondary block" disabled={busy}>{busy ? <Spinner /> : confirmation ? "Verify & continue" : "Send OTP"}</button>
-    {confirmation && <button type="button" className="link" onClick={() => { setConfirmation(null); setCode(""); }}>Use a different number</button>}
-  </form><div id={`cmt-recaptcha-${mode}`} /></div>;
-}
 
 export function Login() {
   const [email, setEmail] = useState(""), [password, setPassword] = useState(""), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [info, setInfo] = useState("");
@@ -62,7 +25,6 @@ export function Login() {
       : <>
         <form onSubmit={submit} className="form"><label>Email<input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></label><label>Password<input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} /></label><button className="btn primary block" disabled={busy}>{busy ? <Spinner /> : "Sign in"}</button></form>
         <div className="row-between"><button className="link" onClick={() => openFlow("reset")}>Forgot password?</button><button className="link" onClick={() => openFlow("email")}>Email me a six-digit code</button></div>
-        <PhoneAuth mode="login" />
       </>}
     <p className="muted center">New to CMT? <Link to="/register">Create a passenger account</Link> · <Link to="/driver-register">Apply as a driver</Link></p>
   </>);
@@ -82,8 +44,8 @@ export function Register() {
   };
   if (registeredUser) return shell("Verify your email", "Your passenger account is ready. Enter the six-digit code sent to your email to verify it.", <EmailVerificationPanel user={registeredUser} autoRequest onVerified={() => navigate("/")} />);
   return shell("Create your account", "Passenger account — cars, motos, bicycles & delivery.", <>
-    <ErrorBox msg={err} /><form onSubmit={submit} className="form"><label>Full name<input required value={f.fullName} onChange={(e) => setF({ ...f, fullName: e.target.value })} /></label><label>Email<input type="email" required value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></label><label>Phone number (optional with email)<input value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} placeholder="+260 97X XXX XXX" /></label><label>Password<input type="password" required minLength={6} value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} /></label><button className="btn primary block" disabled={busy}>{busy ? <Spinner /> : "Create account"}</button></form>
-    <PhoneAuth mode="register" /><p className="muted center">Already have an account? <Link to="/login">Sign in</Link></p>
+    <ErrorBox msg={err} /><form onSubmit={submit} className="form"><label>Full name<input required value={f.fullName} onChange={(e) => setF({ ...f, fullName: e.target.value })} /></label><label>Email<input type="email" required value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></label><label>Phone number (optional)<input value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} placeholder="+260 97X XXX XXX" /></label><label>Password<input type="password" required minLength={6} value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} /></label><button className="btn primary block" disabled={busy}>{busy ? <Spinner /> : "Create account"}</button></form>
+    <p className="muted center">Already have an account? <Link to="/login">Sign in</Link></p>
   </>);
 }
 
