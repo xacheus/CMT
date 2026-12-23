@@ -101,6 +101,7 @@ Official provider guidance: [Authenticate your domain with Brevo](https://help.b
 ## 4. Security and privacy notes
 
 - OTPs are random six-digit values, HMAC-hashed with the backend pepper before storage, and never stored as plaintext in Firestore.
+- Validation is bound to the email address the code was issued for. A mismatched request fails before any attempt is counted and never consumes the code, so an address change between issue and verify cannot burn a valid one.
 - OTP and delivery collections deny client writes. Verification fields on `users/{uid}` cannot be changed by the profile owner; only trusted backend functions set them.
 - Password reset and email-code sign-in requests use generic public responses to reduce account enumeration. Authenticated verification requests return actionable errors.
 - Email templates escape names, references, messages, and other untrusted values before placing them in HTML.

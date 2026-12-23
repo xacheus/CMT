@@ -54,21 +54,34 @@ async function publicOtpRequest(purpose, email) {
 async function requestEmailVerification(request) {
   const uid = requireAuth(request);
   const profile = await activeProfile(uid);
-  const authUser = await admin.auth().getUser(uid);
-  const email = normalizeEmail(authUser.email || profile.email);
-  if (!validEmail(email) || (profile.email && normalizeEmail(profile.email) !== email)) throw new HttpsError("invalid-argument", "The account email does not match the CMT profile");
   if (profile.emailVerified) return { ok: true, alreadyVerified: true };
-  await db().doc(`users/${uid}`).update({ emailVerified: false, emailVerificationStatus: "pending", emailVerificationRequestedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+  const authUser = await admin.auth().getUser(uid);
+  const email = normalizeEmail(authUser.email);
+  if (!validEmail(email)) throw new HttpsError("invalid-argument", "This account has no email address to verify");
+  if (profile.email && normalizeEmail(profile.email) !== email) throw new HttpsError("invalid-argument", "The account email does not match the CMT profile");
+  // Issue the code before touching the profile: a cooldown, hourly limit or
+  // provider failure must not leave the profile marked pending when no code
+  // was sent, and this update never writes emailVerified — a concurrent
+  // verification in another tab would otherwise be flipped back to false.
   await issueOtp({ uid, email, purpose: "email_verification", name: profile.fullName || "" });
+  await db().doc(`users/${uid}`).update({
+    emailVerificationStatus: "pending",
+    emailVerificationRequestedAt: FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp(),
+  });
   return { ok: true };
 }
 
 async function verifyEmail(request) {
   const uid = requireAuth(request);
   await activeProfile(uid);
-  const result = await validateOtp({ uid, purpose: "email_verification", code: request.data?.code });
   const authUser = await admin.auth().getUser(uid);
-  if (normalizeEmail(authUser.email) !== normalizeEmail(result.email)) throw new HttpsError("permission-denied", "The verification email does not match this account");
+  const email = normalizeEmail(authUser.email);
+  if (!validEmail(email)) throw new HttpsError("invalid-argument", "This account has no email address to verify");
+  // validateOtp binds the code to this address inside the transaction and only
+  // consumes it on a full match, so a mismatched or wrong code can never burn
+  // a valid one.
+  await validateOtp({ uid, purpose: "email_verification", code: request.data?.code, email });
   await admin.auth().updateUser(uid, { emailVerified: true });
   await db().doc(`users/${uid}`).update({
     emailVerified: true,
@@ -89,16 +102,23 @@ async function verifyPasswordReset(request) {
   const profile = await db().doc(`users/${user.uid}`).get();
   if (!profile.exists || profile.data().status !== "active" || normalizeEmail(profile.data().email) !== email) throw new HttpsError("invalid-argument", "Invalid or expired code. Request a new one.");
   try {
-    const result = await validateOtp({ uid: user.uid, purpose: "password_reset", code: request.data?.code });
-    if (normalizeEmail(result.email) !== email) throw new Error("OTP email mismatch");
+    await validateOtp({ uid: user.uid, purpose: "password_reset", code: request.data?.code, email });
   } catch (error) {
     throw new HttpsError(error?.code === "resource-exhausted" ? "resource-exhausted" : "invalid-argument", error?.message || "Invalid or expired code");
   }
+  // Change the password first, then revoke sessions: if the password write
+  // fails, existing sessions must not be killed for a reset that never
+  // happened. Revocation is best-effort — the password has already changed,
+  // so a revocation outage must not report the whole reset as failed.
   try {
-    await admin.auth().revokeRefreshTokens(user.uid);
     await admin.auth().updateUser(user.uid, { password: newPassword });
   } catch (error) {
     throw new HttpsError("internal", "Could not reset the password. Request a new code and try again.");
+  }
+  try {
+    await admin.auth().revokeRefreshTokens(user.uid);
+  } catch (error) {
+    console.error(`CMT session revocation failed after password reset for ${user.uid}: ${safeError(error)}`);
   }
   await db().doc(`users/${user.uid}`).update({ passwordResetAt: FieldValue.serverTimestamp(), passwordResetMethod: "otp", updatedAt: FieldValue.serverTimestamp() });
   return { ok: true };
@@ -112,8 +132,7 @@ async function verifyEmailLogin(request) {
   const profile = await db().doc(`users/${user.uid}`).get();
   if (!profile.exists || profile.data().status !== "active" || normalizeEmail(profile.data().email) !== email) throw new HttpsError("permission-denied", "Account is not active");
   try {
-    const result = await validateOtp({ uid: user.uid, purpose: "email_login", code: request.data?.code });
-    if (normalizeEmail(result.email) !== email) throw new Error("OTP email mismatch");
+    await validateOtp({ uid: user.uid, purpose: "email_login", code: request.data?.code, email });
   } catch (error) {
     throw new HttpsError(error?.code === "resource-exhausted" ? "resource-exhausted" : "invalid-argument", error?.message || "Invalid or expired code");
   }

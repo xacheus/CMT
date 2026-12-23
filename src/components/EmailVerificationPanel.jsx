@@ -14,7 +14,15 @@ export default function EmailVerificationPanel({ user, profile, autoRequest = fa
     event?.preventDefault();
     setBusy(true); setErr(""); setInfo("");
     try {
-      await requestEmailVerificationOtp();
+      const result = await requestEmailVerificationOtp();
+      // The backend skips sending when the profile is already verified (for
+      // example after verifying in another tab); show that state instead of
+      // claiming a code was sent.
+      if (result?.alreadyVerified) {
+        setJustVerified(true);
+        onVerified?.();
+        return;
+      }
       setCode("");
       setPending(true);
       setInfo(`A six-digit verification code was sent to ${user?.email || "your email"}. It expires in 10 minutes.`);
