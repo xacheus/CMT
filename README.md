@@ -119,7 +119,22 @@ Brevo is the primary transactional email provider. The backend sends branded OTP
 
 ## Vercel
 
-`vercel.json` serves static files first and uses the SPA fallback for application routes. Add the same non-secret `VITE_*` values as Vercel environment variables and deploy:
+`vercel.json` serves static files first and uses the SPA fallback for application routes. Vite bakes `VITE_*` values into the bundle at **build time**, so set them before deploying and **redeploy after any change** — editing a variable alone does not update an existing deployment.
+
+Add these in **Vercel → Project → Settings → Environment Variables** for **Production** (and Preview if you want uploads/push on preview deployments). The canonical list with comments is [`.env.example`](.env.example):
+
+| Variable | Required | Value / notes |
+| --- | --- | --- |
+| `VITE_CLOUDINARY_CLOUD_NAME` | Yes — uploads fail without it | Your Cloudinary cloud name |
+| `VITE_CLOUDINARY_SIGN_ENDPOINT` | Yes (signed flow) | `https://us-central1-cmt-97eeb.cloudfunctions.net/cmtCloudinarySign` (adjust region if Functions were deployed elsewhere) |
+| `VITE_CLOUDINARY_UPLOAD_PRESET` | Alternative to the sign endpoint | Unsigned preset name; prefer signed for verification/payment documents |
+| `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID` | No | Values in `.env.example`; `src/lib/firebase.js` ships them as fallbacks, setting them keeps deployments explicit and per-environment |
+| `VITE_GOOGLE_MAPS_API_KEY` | No | Empty = OpenStreetMap fallback |
+| `VITE_FCM_VAPID_KEY` | No | Empty disables the web-push opt-in |
+
+Never add secrets to Vercel: `BREVO_API_KEY`, `CMT_OTP_PEPPER`, `BREVO_SENDER_*`, `CLOUDINARY_API_SECRET` and `CLOUDINARY_API_KEY` belong in Firebase Functions secrets/env (see `functions/.env.example`). Every `VITE_*` value is publicly visible in the built site by design.
+
+If production uses a custom domain (not `*.vercel.app`), also allow that origin on the Cloudinary sign function: set `CMT_ALLOWED_ORIGINS=https://your-domain` in the **Functions** environment and redeploy Functions. `*.vercel.app` origins are already accepted.
 
 ```bash
 vercel --prod
