@@ -8,7 +8,7 @@ export const Skeleton = ({ n = 3 }) => <div>{Array.from({ length: n }).map((_, i
 export const Empty = ({ title = "Nothing here yet", hint }) => (
   <div className="empty"><Inbox size={36} /><b>{title}</b>{hint && <p className="muted">{hint}</p>}</div>
 );
-export const ErrorBox = ({ msg }) => msg ? <div className="alert error"><AlertCircle size={16} /> {msg}</div> : null;
+export const ErrorBox = ({ msg, onRetry }) => msg ? <div className="alert error" role="alert"><AlertCircle size={16} /><span>{msg}</span>{onRetry && <button type="button" className="link" onClick={onRetry}>Retry</button>}</div> : null;
 export const SuccessBox = ({ msg }) => msg ? <div className="alert success"><CheckCircle2 size={16} /> {msg}</div> : null;
 export const Badge = ({ children, tone = "info" }) => <span className={`badge ${tone}`}>{children}</span>;
 export const statusTone = (s) => ({ completed: "success", delivered: "success", approved: "success", active: "success", cancelled: "danger", rejected: "danger", suspended: "danger", pending: "warn", requested: "warn", under_review: "warn", in_progress: "info", in_transit: "info", accepted: "info" }[s] || "info");

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { collection, doc, getDoc, onSnapshot, query, runTransaction, serverTimestamp, where } from "firebase/firestore";
+import { useEffect, useState } from "react";
+import { collection, doc, getDoc, runTransaction, serverTimestamp } from "firebase/firestore";
 import { db } from "../lib/firebase";
 import { useAuth } from "../context/AuthContext";
 import { calcFare, fmtZMW, genPin, genRef, getPricingRules, getPaymentSettings, haversineKm, notify, PAYMENT_METHODS } from "../lib/domain";
@@ -9,6 +9,7 @@ import PlaceSearch from "../components/PlaceSearch";
 import { calculateRoute } from "../lib/maps";
 import { Badge, Empty, ErrorBox, SuccessBox, Spinner, statusTone, fmtDate } from "../components/ui";
 import { Package, MapPin, Navigation, CreditCard, User, Phone, ShieldCheck } from "lucide-react";
+import { useAsyncData, useFirestoreCollection } from "../lib/firestoreData";
 
 const CHAMA = { lat: -11.8333, lng: 31.9167 };
 
@@ -18,40 +19,38 @@ export default function DeliveryPage() {
   const [collectionName, setCollectionName] = useState(""), [destinationName, setDestinationName] = useState("");
   const [parcel, setParcel] = useState({ description: "", recipientName: "", recipientPhone: "", weight: "" });
   const [photo, setPhoto] = useState(null), [progress, setProgress] = useState(0);
-  const [pricing, setPricing] = useState(null), [paymentSettings, setPaymentSettings] = useState(null);
+  const pricingRequest = useAsyncData(getPricingRules, []);
+  const paymentRequest = useAsyncData(getPaymentSettings, []);
+  const deliveriesRequest = useFirestoreCollection("deliveries", [["passengerId", "==", user?.uid]], { enabled: !!user });
+  const deliveries = [...deliveriesRequest.rows].sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
   const [method, setMethod] = useState("mtn_momo"), [reference, setReference] = useState(""), [proof, setProof] = useState(null);
-  const [price, setPrice] = useState(null), [routeInfo, setRouteInfo] = useState(null), [deliveries, setDeliveries] = useState([]), [pins, setPins] = useState({}), [activeMap, setActiveMap] = useState("destination");
+  const [price, setPrice] = useState(null), [routeInfo, setRouteInfo] = useState(null), [activeMap, setActiveMap] = useState("destination");
   const [err, setErr] = useState(""), [msg, setMsg] = useState(""), [busy, setBusy] = useState(false);
-  const loadedPins = useRef(new Set());
   const [pinRefresh, setPinRefresh] = useState(0);
+  const pricing = pricingRequest.data, paymentSettings = paymentRequest.data;
+  const pinRequest = useAsyncData(async () => {
+    if (!user || !deliveriesRequest.rows.length) return {};
+    const entries = await Promise.all(deliveriesRequest.rows.map(async (d) => {
+      const snap = await getDoc(doc(db, "delivery_pins", d.id));
+      const pin = snap.exists() ? snap.data().pin : d.pin;
+      if (!pin) throw new Error(`Delivery PIN for ${d.ref || d.id} was not found. Please retry.`);
+      return [d.id, pin];
+    }));
+    return Object.fromEntries(entries);
+  }, [user?.uid, deliveriesRequest.rows, pinRefresh]);
+  const pins = pinRequest.data || {};
+  const dataError = pricingRequest.error || paymentRequest.error || deliveriesRequest.error || pinRequest.error;
+  const dataLoading = pricingRequest.loading || paymentRequest.loading || deliveriesRequest.loading || (deliveries.length > 0 && pinRequest.loading);
+  const retryData = () => { pricingRequest.retry(); paymentRequest.retry(); deliveriesRequest.retry(); pinRequest.retry(); };
   useEffect(() => {
     const refresh = () => setPinRefresh((value) => value + 1);
     window.addEventListener("online", refresh);
     return () => window.removeEventListener("online", refresh);
   }, []);
-  useEffect(() => { getPricingRules().then(setPricing); getPaymentSettings().then(setPaymentSettings); }, []);
   useEffect(() => {
     if (!navigator.geolocation) { setCollectionPoint(CHAMA); return; }
     navigator.geolocation.getCurrentPosition((p) => setCollectionPoint({ lat: p.coords.latitude, lng: p.coords.longitude }), () => setCollectionPoint(CHAMA), { enableHighAccuracy: true });
   }, []);
-  useEffect(() => { if (!user) return; return onSnapshot(query(collection(db, "deliveries"), where("passengerId", "==", user.uid)), (s) => setDeliveries(s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0)))); }, [user]);
-  useEffect(() => {
-    if (!user || !deliveries.length) return;
-    let cancelled = false;
-    const missing = deliveries.filter((d) => !loadedPins.current.has(d.id));
-    if (!missing.length) return;
-    Promise.all(missing.map(async (d) => {
-      try {
-        const snap = await getDoc(doc(db, "delivery_pins", d.id));
-        return { id: d.id, pin: snap.exists() ? snap.data().pin : d.pin || "", loaded: true };
-      } catch { return { id: d.id, pin: d.pin || "", loaded: false }; }
-    })).then((entries) => {
-      if (cancelled) return;
-      entries.forEach(({ id, loaded }) => { if (loaded) loadedPins.current.add(id); });
-      setPins((current) => ({ ...current, ...Object.fromEntries(entries.map(({ id, pin }) => [id, pin])) }));
-    });
-    return () => { cancelled = true; };
-  }, [user, deliveries, pinRefresh]);
   useEffect(() => {
     let cancelled = false;
     if (collectionPoint && destination) {
@@ -97,7 +96,7 @@ export default function DeliveryPage() {
         tx.set(doc(db, "delivery_pins", deliveryRef.id), { deliveryId: deliveryRef.id, passengerId: user.uid, pin, createdAt: serverTimestamp() });
         tx.set(paymentRef, { deliveryId: deliveryRef.id, ref, userId: user.uid, amount: price.amount, method, reference, proofUrl, proofPublicId, status: "pending", createdAt: serverTimestamp() });
       });
-      await notify(user.uid, "Delivery booked", `${ref} is waiting for a courier. Delivery PIN: ${pin}.`).catch(() => {});
+      await notify(user.uid, "Delivery booked", `${ref} is waiting for a courier. Delivery PIN: ${pin}.`).catch((error) => setErr(`Delivery was created, but the notification could not be sent: ${error.message}`));
       setMsg(`Delivery ${ref} created. Keep the recipient PIN ${pin} private and share it only when handing over the parcel.`);
       setParcel({ description: "", recipientName: "", recipientPhone: "", weight: "" }); setPhoto(null); setProof(null); setReference("");
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
@@ -119,7 +118,8 @@ export default function DeliveryPage() {
   const center = collectionPoint || destination || CHAMA;
   return <div className="page">
     <h1><Package size={26} /> CMT Delivery</h1><p className="muted">Book a motorcycle or bicycle courier for parcels and goods in Chama.</p>
-    <ErrorBox msg={err} /><SuccessBox msg={msg} />
+    <ErrorBox msg={err} /><ErrorBox msg={dataError} onRetry={retryData} /><SuccessBox msg={msg} />
+    {dataLoading && <p className="muted" role="status">Loading delivery data…</p>}
     <div className="grid-2">
       <div className="card"><h2>Parcel details</h2><div className="form">
         <label>Collection name<input value={collectionName} onChange={(e) => setCollectionName(e.target.value)} placeholder="Sender / collection point" /></label>
@@ -146,15 +146,15 @@ export default function DeliveryPage() {
           {method !== "cash" && <label>Payment reference<input value={reference} onChange={(e) => setReference(e.target.value)} placeholder="Transaction reference" /></label>}
           <label>Payment proof (optional unless required by CMT)<input type="file" accept="image/*" onChange={(e) => setProof(e.target.files[0])} /></label>
           <div className="alert warn"><ShieldCheck size={16} /> Payment stays pending until a CMT administrator verifies it. No automatic approval.</div>
-          <button className="btn primary block lg" onClick={book} disabled={busy || !price || !!activeDelivery}>{busy ? <Spinner /> : activeDelivery ? "Active delivery in progress" : "Book delivery"}</button>
+          <button className="btn primary block lg" onClick={book} disabled={busy || !price || !!activeDelivery || dataLoading || !!dataError}>{busy ? <Spinner /> : activeDelivery ? "Active delivery in progress" : "Book delivery"}</button>
         </div>
       </div>
     </div>
     <h2>Your deliveries</h2>
-    {deliveries.length === 0 ? <Empty title="No deliveries yet" hint="Your booking and tracking updates will appear here." /> : deliveries.map((d) => <div className="card delivery-card" key={d.id}>
+    {dataError || dataLoading ? null : deliveries.length === 0 ? <Empty title="No deliveries yet" hint="Your booking and tracking updates will appear here." /> : deliveries.map((d) => <div className="card delivery-card" key={d.id}>
       <div className="row-between"><div><b>{d.ref}</b><p className="muted">{d.parcelDescription} · {fmtDate(d.createdAt)}</p></div><Badge tone={statusTone(d.status)}>{d.status.replaceAll("_", " ")}</Badge></div>
       <p><MapPin size={14} /> {d.collectionName || "Collection"} → <b>{d.destinationName || "Destination"}</b></p>
-      <p>Recipient: {d.recipientName} · {d.recipientPhone} · Delivery PIN: <b className="pin">{pins[d.id] || d.pin || "Loading…"}</b></p>
+      <p>Recipient: {d.recipientName} · {d.recipientPhone} · Delivery PIN: <b className="pin">{pinRequest.loading ? "Loading…" : pins[d.id] || d.pin || "Unavailable"}</b></p>
       <p>Price: <b>{fmtZMW(d.price)}</b> · Payment: <Badge tone={statusTone(d.paymentStatus)}>{d.paymentStatus}</Badge></p>
       {d.driverName && <p>Courier: <b>{d.driverName}</b></p>}
       {d.parcelPhotoUrl && <a href={d.parcelPhotoUrl} target="_blank" rel="noreferrer">View parcel photo</a>}

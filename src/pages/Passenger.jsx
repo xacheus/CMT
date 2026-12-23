@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { addDoc, collection, doc, getDoc, getDocs, onSnapshot, query, runTransaction, serverTimestamp, setDoc, updateDoc, where, writeBatch } from "firebase/firestore";
+import { addDoc, collection, doc, getDocs, query, runTransaction, serverTimestamp, setDoc, updateDoc, where, writeBatch } from "firebase/firestore";
 import { useNavigate } from "react-router-dom";
 import { db } from "../lib/firebase";
 import { useAuth } from "../context/AuthContext";
@@ -12,6 +12,7 @@ import { uploadToCloudinary, FOLDERS, deleteFromCloudinary } from "../lib/cloudi
 import { MapPin, Navigation, X, Star, CreditCard, Package, History, Wallet, User, LifeBuoy, Bell, Trash2, Save, Phone } from "lucide-react";
 import PushToggle from "../components/PushToggle";
 import EmailVerificationPanel from "../components/EmailVerificationPanel";
+import { useAsyncData, useFirestoreCollection, useFirestoreDocument } from "../lib/firestoreData";
 
 const CHAMA = { lat: -11.8333, lng: 31.9167 }; // Chama, Zambia
 const ACTIVE = ["requested", "accepted", "arriving_at_pickup", "arrived_at_pickup", "in_progress"];
@@ -21,29 +22,27 @@ export default function PassengerHome() {
   const { user, profile } = useAuth(); const navigate = useNavigate();
   const [cat, setCat] = useState("car");
   const [pickup, setPickup] = useState(null), [dest, setDest] = useState(null), [destName, setDestName] = useState("");
-  const [pricing, setPricing] = useState(null), [fare, setFare] = useState(null), [routeInfo, setRouteInfo] = useState(null);
-  const [bookings, setBookings] = useState([]), [drivers, setDrivers] = useState([]), [saved, setSaved] = useState([]), [tripPin, setTripPin] = useState(""), [trackedDriver, setTrackedDriver] = useState(null);
+  const [fare, setFare] = useState(null), [routeInfo, setRouteInfo] = useState(null);
   const [err, setErr] = useState(""), [info, setInfo] = useState(""), [busy, setBusy] = useState(false);
-  const [rating, setRating] = useState(5), [payMethod, setPayMethod] = useState("cash"), [payRef, setPayRef] = useState(""), [proof, setProof] = useState(null), [paySettings, setPaySettings] = useState(null);
+  const [rating, setRating] = useState(5), [payMethod, setPayMethod] = useState("cash"), [payRef, setPayRef] = useState(""), [proof, setProof] = useState(null);
+  const pricingRequest = useAsyncData(getPricingRules, []);
+  const paymentRequest = useAsyncData(getPaymentSettings, []);
+  const driverLocations = useFirestoreCollection("driver_locations", [["isOnline", "==", true]]);
+  const userBookings = useFirestoreCollection("bookings", [["passengerId", "==", user?.uid]], { enabled: !!user });
+  const savedAddresses = useAsyncData(async () => {
+    if (!user) return [];
+    const snap = await getDocs(query(collection(db, "saved_addresses"), where("userId", "==", user.uid)));
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byNewest);
+  }, [user?.uid]);
+  const pricing = pricingRequest.data, paySettings = paymentRequest.data;
+  const bookings = [...userBookings.rows].sort(byNewest);
+  const drivers = driverLocations.rows.filter((d) => d.isOnline && d.verificationStatus === "approved" && d.category === cat).slice(0, 20);
+  const saved = savedAddresses.data || [];
   const watchRef = useRef(null);
-  useEffect(() => { getPricingRules().then(setPricing); getPaymentSettings().then(setPaySettings); }, []);
   useEffect(() => {
     if (!navigator.geolocation) { setPickup(CHAMA); return; }
     navigator.geolocation.getCurrentPosition((p) => setPickup({ lat: p.coords.latitude, lng: p.coords.longitude }), () => setPickup(CHAMA), { enableHighAccuracy: true, maximumAge: 10000, timeout: 10000 });
   }, []);
-  useEffect(() => onSnapshot(query(collection(db, "driver_locations"), where("isOnline", "==", true)), (s) => setDrivers(s.docs.map((d) => ({ id: d.id, ...d.data() })).filter((d) => d.isOnline && d.verificationStatus === "approved" && (d.category === cat))).slice(0, 20)), [cat]);
-  useEffect(() => {
-    if (!user) return;
-    return onSnapshot(query(collection(db, "bookings"), where("passengerId", "==", user.uid)), (s) => setBookings(s.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byNewest)));
-  }, [user]);
-  useEffect(() => {
-    if (!user) { setSaved([]); return; }
-    let active = true;
-    getDocs(query(collection(db, "saved_addresses"), where("userId", "==", user.uid)))
-      .then((s) => { if (active) setSaved(s.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byNewest)); })
-      .catch(() => { if (active) setSaved([]); });
-    return () => { active = false; };
-  }, [user]);
   useEffect(() => {
     let cancelled = false;
     if (pickup && dest) {
@@ -60,16 +59,13 @@ export default function PassengerHome() {
   }, [pickup, dest, pricing, cat, routeInfo]);
   const activeBooking = bookings.find((b) => ACTIVE.includes(b.status));
   const booking = activeBooking || bookings[0];
-  useEffect(() => {
-    let cancelled = false;
-    if (!booking?.id) { setTripPin(""); return; }
-    getDoc(doc(db, "booking_pins", booking.id)).then((snap) => { if (!cancelled) setTripPin(snap.exists() ? snap.data().pin : booking.pin || ""); }).catch(() => { if (!cancelled) setTripPin(booking.pin || ""); });
-    return () => { cancelled = true; };
-  }, [booking?.id]);
-  useEffect(() => {
-    if (!booking?.driverId) { setTrackedDriver(null); return; }
-    return onSnapshot(doc(db, "driver_locations", booking.driverId), (snap) => setTrackedDriver(snap.exists() ? snap.data() : null), () => setTrackedDriver(null));
-  }, [booking?.driverId]);
+  const pinRequest = useFirestoreDocument(booking?.id ? `booking_pins/${booking.id}` : null, { enabled: !!booking?.id });
+  const trackedDriverRequest = useFirestoreDocument(booking?.driverId ? `driver_locations/${booking.driverId}` : null, { enabled: !!booking?.driverId });
+  const tripPin = pinRequest.data?.pin || booking?.pin || "";
+  const trackedDriver = trackedDriverRequest.data;
+  const dataError = pricingRequest.error || paymentRequest.error || driverLocations.error || userBookings.error || savedAddresses.error || pinRequest.error || trackedDriverRequest.error;
+  const dataLoading = pricingRequest.loading || paymentRequest.loading || driverLocations.loading || userBookings.loading || savedAddresses.loading || (booking && pinRequest.loading) || (booking?.driverId && trackedDriverRequest.loading);
+  const retryData = () => { pricingRequest.retry(); paymentRequest.retry(); driverLocations.retry(); userBookings.retry(); savedAddresses.retry(); pinRequest.retry(); trackedDriverRequest.retry(); };
 
   const book = async () => {
     if (!pickup || !dest || !fare) return setErr("Set pickup and destination first.");
@@ -91,7 +87,7 @@ export default function PassengerHome() {
         tx.set(lockRef, { passengerId: user.uid, bookingId: bookingRef.id, status: "active", createdAt: serverTimestamp() });
         tx.set(doc(db, "booking_pins", bookingRef.id), { bookingId: bookingRef.id, passengerId: user.uid, pin, createdAt: serverTimestamp() });
       });
-      await notify(user.uid, "Booking confirmed", `Ref ${ref} — ${fmtZMW(fare.amount)}. Waiting for a driver.`).catch(() => {});
+      await notify(user.uid, "Booking confirmed", `Ref ${ref} — ${fmtZMW(fare.amount)}. Waiting for a driver.`).catch((error) => setErr(`Booking was created, but the notification could not be sent: ${error.message}`));
       setTripPin(pin);
       setInfo(`Booking ${ref} created. Your trip PIN is ${pin} — share it with your driver on arrival.`);
       setDest(null); setDestName("");
@@ -142,7 +138,8 @@ export default function PassengerHome() {
   const chooseCategory = (id) => { if (id === "delivery") navigate("/deliveries"); else setCat(id); };
   return <div className="page">
     <h1>Book your ride</h1><p className="muted">Every Ride. One Platform. Choose a service, set your route, and track your driver.</p>
-    <ErrorBox msg={err} /><SuccessBox msg={info} />
+    <ErrorBox msg={err} /><ErrorBox msg={dataError} onRetry={retryData} /><SuccessBox msg={info} />
+    {dataLoading && <p className="muted" role="status">Loading booking data…</p>}
     <div className="grid-2">
       <div className="card"><h2>Where to?</h2>
         <div className="cats">{CATEGORIES.map((c) => <button key={c.id} className={cat === c.id ? "cat active" : "cat"} onClick={() => chooseCategory(c.id)}><CategoryIcon icon={c.icon} /><b>{c.label}</b><small>{c.desc}</small></button>)}</div>
@@ -155,7 +152,7 @@ export default function PassengerHome() {
           <label>Payment method<select value={payMethod} onChange={(e) => setPayMethod(e.target.value)}>{PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m.replaceAll("_", " ")}</option>)}</select></label>
           {payMethod !== "cash" && (paySettings?.instructions?.[payMethod] ? <div className="alert info">{paySettings.instructions[payMethod]}</div> : <div className="alert warn">Payment instructions have not been configured yet. Contact CMT support before paying.</div>)}
           {fare && <div className="fare-box"><span>{fare.km} km · ~{fare.mins} min (estimate)</span><b>{fmtZMW(fare.amount)}</b></div>}
-          <button className="btn primary block lg" onClick={book} disabled={busy || !fare || !!activeBooking}>{busy ? <Spinner /> : activeBooking ? "Active booking in progress" : `Confirm ${CATEGORIES.find((c) => c.id === cat).label} booking`}</button>
+          <button className="btn primary block lg" onClick={book} disabled={busy || !fare || !!activeBooking || dataLoading || !!dataError}>{busy ? <Spinner /> : activeBooking ? "Active booking in progress" : `Confirm ${CATEGORIES.find((c) => c.id === cat).label} booking`}</button>
         </div>
         {saved.length > 0 && <div className="recent"><h3>Saved addresses</h3>{saved.map((a) => <button key={a.id} className="chip" onClick={() => { setDest({ lat: a.lat, lng: a.lng }); setDestName(a.name); }}><MapPin size={13} /> {a.name}</button>)}</div>}
       </div>
@@ -163,7 +160,7 @@ export default function PassengerHome() {
     </div>
     {booking && <div className="card tracking">
       <div className="row-between"><h2>{ACTIVE.includes(booking.status) ? "Active" : "Latest"} booking · {booking.ref}</h2><Badge tone={statusTone(booking.status)}>{booking.status.replaceAll("_", " ")}</Badge></div>
-      <p>Trip PIN: <b className="pin">{tripPin || booking.pin || "Loading…"}</b> — give this to your driver to start the trip.</p>
+      <p>Trip PIN: <b className="pin">{pinRequest.loading ? "Loading…" : tripPin || "Unavailable"}</b> — give this to your driver to start the trip.{!pinRequest.loading && !tripPin && <button className="link" onClick={pinRequest.retry}>Retry PIN</button>}</p>
       {booking.driverName && <p>Driver: <b>{booking.driverName}</b> · {booking.driverPlate} · {booking.driverPhone}</p>}
       {booking.status === "completed" && <><p>Trip completed. Fare: <b>{fmtZMW(booking.fare)}</b></p><div className="row"><label>Rate driver <select value={rating} onChange={(e) => setRating(+e.target.value)}>{[1, 2, 3, 4, 5].map((s) => <option key={s} value={s}>{s} stars</option>)}</select></label><button className="btn primary" onClick={rate}><Star size={15} /> Submit rating</button></div></>}
       {booking.paymentStatus !== "approved" && !["cancelled"].includes(booking.status) && <div className="pay-box"><h3><CreditCard size={16} /> Submit manual payment</h3><p className="muted">Pay {fmtZMW(booking.fare)} via {payMethod.replaceAll("_", " ")}, then submit your reference and proof if requested. An admin verifies every payment — nothing is auto-approved.</p><div className="form"><label>Payment reference<input value={payRef} onChange={(e) => setPayRef(e.target.value)} placeholder="e.g. MoMo transaction ID" /></label><label>Proof photo (Cloudinary)<input type="file" accept="image/*" onChange={(e) => setProof(e.target.files[0])} /></label><button className="btn primary" onClick={submitPayment} disabled={busy || (!payRef && payMethod !== "cash")}>{busy ? <Spinner /> : "Submit for verification"}</button></div></div>}
@@ -173,18 +170,22 @@ export default function PassengerHome() {
 }
 
 export function HistoryPage() {
-  const { user } = useAuth(); const [rows, setRows] = useState([]);
-  useEffect(() => { if (!user) return; return onSnapshot(query(collection(db, "bookings"), where("passengerId", "==", user.uid)), (s) => setRows(s.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byNewest))); }, [user]);
-  return <div className="page"><h1><History size={24} /> Ride history</h1>{rows.length === 0 ? <Empty title="No trips yet" hint="Book your first ride from the home page." /> : <div className="table-wrap"><table><thead><tr><th>Ref</th><th>Service</th><th>Route</th><th>Fare</th><th>Status</th><th>Payment</th><th>Date</th></tr></thead><tbody>{rows.map((r) => <tr key={r.id}><td>{r.ref}</td><td>{r.category}</td><td>{r.destinationName || "—"}</td><td>{fmtZMW(r.fare)}</td><td><Badge tone={statusTone(r.status)}>{r.status.replaceAll("_", " ")}</Badge></td><td>{r.paymentStatus}</td><td>{fmtDate(r.createdAt)}</td></tr>)}</tbody></table></div>}</div>;
+  const { user } = useAuth();
+  const request = useFirestoreCollection("bookings", [["passengerId", "==", user?.uid]], { enabled: !!user });
+  const rows = [...request.rows].sort(byNewest);
+  return <div className="page"><h1><History size={24} /> Ride history</h1><ErrorBox msg={request.error} onRetry={request.retry} />{request.loading ? <p className="muted" role="status">Loading ride history…</p> : request.error ? null : rows.length === 0 ? <Empty title="No trips yet" hint="Book your first ride from the home page." /> : <div className="table-wrap"><table><thead><tr><th>Ref</th><th>Service</th><th>Route</th><th>Fare</th><th>Status</th><th>Payment</th><th>Date</th></tr></thead><tbody>{rows.map((r) => <tr key={r.id}><td>{r.ref}</td><td>{r.category}</td><td>{r.destinationName || "—"}</td><td>{fmtZMW(r.fare)}</td><td><Badge tone={statusTone(r.status)}>{r.status.replaceAll("_", " ")}</Badge></td><td>{r.paymentStatus}</td><td>{fmtDate(r.createdAt)}</td></tr>)}</tbody></table></div>}</div>;
 }
 
 export function WalletPage() {
   const { user } = useAuth();
-  const [pays, setPays] = useState([]), [transactions, setTransactions] = useState([]), [wallet, setWallet] = useState(null);
+  const paymentsRequest = useFirestoreCollection("payments", [["userId", "==", user?.uid]], { enabled: !!user });
+  const transactionsRequest = useFirestoreCollection("wallet_transactions", [["userId", "==", user?.uid]], { enabled: !!user });
+  const walletRequest = useFirestoreDocument(user ? `wallets/${user.uid}` : null, { enabled: !!user });
+  const pays = [...paymentsRequest.rows].sort(byNewest), transactions = [...transactionsRequest.rows].sort(byNewest), wallet = walletRequest.data;
+  const dataError = paymentsRequest.error || transactionsRequest.error || walletRequest.error;
+  const dataLoading = paymentsRequest.loading || transactionsRequest.loading || walletRequest.loading;
+  const retryData = () => { paymentsRequest.retry(); transactionsRequest.retry(); walletRequest.retry(); };
   const [topup, setTopup] = useState({ amount: "", method: "mtn_momo", reference: "" }), [proof, setProof] = useState(null), [busy, setBusy] = useState(false), [msg, setMsg] = useState(""), [err, setErr] = useState("");
-  useEffect(() => { if (!user) return; return onSnapshot(query(collection(db, "payments"), where("userId", "==", user.uid)), (s) => setPays(s.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byNewest))); }, [user]);
-  useEffect(() => { if (!user) return; return onSnapshot(query(collection(db, "wallet_transactions"), where("userId", "==", user.uid)), (s) => setTransactions(s.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byNewest))); }, [user]);
-  useEffect(() => { if (!user) return; return onSnapshot(doc(db, "wallets", user.uid), (s) => setWallet(s.exists() ? s.data() : null)); }, [user]);
   const submitTopup = async () => {
     setBusy(true); setErr(""); setMsg("");
     try {
@@ -198,10 +199,10 @@ export function WalletPage() {
       setTopup({ amount: "", method: "mtn_momo", reference: "" }); setProof(null);
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
-  return <div className="page"><h1><Wallet size={24} /> Wallet &amp; payments</h1><SuccessBox msg={msg} /><ErrorBox msg={err} /><div className="stats-grid"><div className="stat"><span>CMT wallet balance</span><b>{fmtZMW(wallet?.balance || 0)}</b></div><div className="stat"><span>Approved manual payments</span><b>{fmtZMW(pays.filter((p) => p.status === "approved").reduce((s, p) => s + p.amount, 0))}</b></div></div>
+  return <div className="page"><h1><Wallet size={24} /> Wallet &amp; payments</h1><SuccessBox msg={msg} /><ErrorBox msg={err} /><ErrorBox msg={dataError} onRetry={retryData} />{dataLoading && <p className="muted" role="status">Loading wallet data…</p>}<div className="stats-grid"><div className="stat"><span>CMT wallet balance</span><b>{dataError || dataLoading ? "—" : fmtZMW(wallet?.balance || 0)}</b></div><div className="stat"><span>Approved manual payments</span><b>{dataError || dataLoading ? "—" : fmtZMW(pays.filter((p) => p.status === "approved").reduce((s, p) => s + p.amount, 0))}</b></div></div>
     <div className="card" style={{ maxWidth: 560 }}><h2>Manual wallet top-up</h2><p className="muted">Pay using the administrator-provided instructions, then submit the reference. Approval is manual and audited.</p><div className="form"><label>Amount (ZMW)<input type="number" min="0.01" step="0.01" value={topup.amount} onChange={(e) => setTopup({ ...topup, amount: e.target.value })} /></label><label>Payment method<select value={topup.method} onChange={(e) => setTopup({ ...topup, method: e.target.value })}>{PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m.replaceAll("_", " ")}</option>)}</select></label><label>Payment reference<input value={topup.reference} onChange={(e) => setTopup({ ...topup, reference: e.target.value })} /></label><label>Proof photo (Cloudinary)<input type="file" accept="image/*" onChange={(e) => setProof(e.target.files[0])} /></label><button className="btn primary" onClick={submitTopup} disabled={busy}>{busy ? <Spinner /> : "Submit top-up for verification"}</button></div></div>
-    <h2>Payment records</h2>{pays.length === 0 ? <Empty title="No payments yet" hint="Manual payments you submit will appear here with their verification status." /> : <div className="table-wrap"><table><thead><tr><th>Ref</th><th>Type</th><th>Amount</th><th>Method</th><th>Reference</th><th>Status</th><th>Date</th></tr></thead><tbody>{pays.map((p) => <tr key={p.id}><td>{p.ref}</td><td>{p.type === "wallet_topup" ? "Wallet top-up" : "Trip / delivery"}</td><td>{fmtZMW(p.amount)}</td><td>{p.method.replaceAll("_", " ")}</td><td>{p.reference || "—"}</td><td><Badge tone={statusTone(p.status)}>{p.status.replaceAll("_", " ")}</Badge></td><td>{fmtDate(p.createdAt)}</td></tr>)}</tbody></table></div>}
-    <h2>Wallet transactions</h2>{transactions.length === 0 ? <Empty title="No wallet transactions" /> : <div className="table-wrap"><table><thead><tr><th>Type</th><th>Amount</th><th>Date</th></tr></thead><tbody>{transactions.map((t) => <tr key={t.id}><td>{t.type}</td><td>{fmtZMW(t.amount)}</td><td>{fmtDate(t.createdAt)}</td></tr>)}</tbody></table></div>}
+    <h2>Payment records</h2>{dataError || dataLoading ? null : pays.length === 0 ? <Empty title="No payments yet" hint="Manual payments you submit will appear here with their verification status." /> : <div className="table-wrap"><table><thead><tr><th>Ref</th><th>Type</th><th>Amount</th><th>Method</th><th>Reference</th><th>Status</th><th>Date</th></tr></thead><tbody>{pays.map((p) => <tr key={p.id}><td>{p.ref}</td><td>{p.type === "wallet_topup" ? "Wallet top-up" : "Trip / delivery"}</td><td>{fmtZMW(p.amount)}</td><td>{p.method.replaceAll("_", " ")}</td><td>{p.reference || "—"}</td><td><Badge tone={statusTone(p.status)}>{p.status.replaceAll("_", " ")}</Badge></td><td>{fmtDate(p.createdAt)}</td></tr>)}</tbody></table></div>}
+    <h2>Wallet transactions</h2>{dataError || dataLoading ? null : transactions.length === 0 ? <Empty title="No wallet transactions" /> : <div className="table-wrap"><table><thead><tr><th>Type</th><th>Amount</th><th>Date</th></tr></thead><tbody>{transactions.map((t) => <tr key={t.id}><td>{t.type}</td><td>{fmtZMW(t.amount)}</td><td>{fmtDate(t.createdAt)}</td></tr>)}</tbody></table></div>}
   </div>;
 }
 
@@ -220,7 +221,10 @@ export function SupportPage() {
 }
 
 export function NotificationsPage() {
-  const { user } = useAuth(); const [rows, setRows] = useState([]);
-  useEffect(() => { if (!user) return; return onSnapshot(query(collection(db, "notifications"), where("userId", "==", user.uid)), (s) => setRows(s.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byNewest))); }, [user]);
-  return <div className="page"><h1><Bell size={24} /> Notifications</h1><PushToggle />{rows.length === 0 ? <Empty title="No notifications" /> : rows.map((n) => <div key={n.id} className="card notif"><b>{n.title}</b><p>{n.body}</p><small className="muted">{fmtDate(n.createdAt)}</small><button className="link" onClick={() => updateDoc(doc(db, "notifications", n.id), { read: true })}>Mark read</button></div>)}</div>;
+  const { user } = useAuth();
+  const request = useFirestoreCollection("notifications", [["userId", "==", user?.uid]], { enabled: !!user });
+  const [err, setErr] = useState("");
+  const rows = [...request.rows].sort(byNewest);
+  const markRead = async (id) => { setErr(""); try { await updateDoc(doc(db, "notifications", id), { read: true }); } catch (error) { setErr(error.message); } };
+  return <div className="page"><h1><Bell size={24} /> Notifications</h1><PushToggle /><ErrorBox msg={err} /><ErrorBox msg={request.error} onRetry={request.retry} />{request.loading ? <p className="muted" role="status">Loading notifications…</p> : request.error ? null : rows.length === 0 ? <Empty title="No notifications" /> : rows.map((n) => <div key={n.id} className="card notif"><b>{n.title}</b><p>{n.body}</p><small className="muted">{fmtDate(n.createdAt)}</small><button className="link" onClick={() => markRead(n.id)}>Mark read</button></div>)}</div>;
 }
