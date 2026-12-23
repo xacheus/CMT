@@ -19,6 +19,7 @@
 #   ./scripts/setup-brevo.sh --dry-run    preview masked values, change nothing
 #   ./scripts/setup-brevo.sh --yes        skip the confirmation prompt
 #   ./scripts/setup-brevo.sh --pepper-only  generate + set only CMT_OTP_PEPPER
+#   ./scripts/setup-brevo.sh --check        verify sender vars (+ secret names if logged in)
 # Non-interactive: BREVO_API_KEY=... BREVO_SENDER_EMAIL=... ./scripts/setup-brevo.sh --yes
 # Overrides: FIREBASE_PROJECT (default cmt-97eeb), CMT_OTP_PEPPER (default: generated)
 
@@ -26,13 +27,15 @@ set -euo pipefail
 
 DRY_RUN=0
 PEPPER_ONLY=0
+CHECK_ONLY=0
 ASSUME_YES="${SETUP_BREVO_YES:-0}"
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
+    --check) CHECK_ONLY=1 ;;
     --pepper-only) PEPPER_ONLY=1 ;;
     --yes) ASSUME_YES=1 ;;
-    *) echo "Unknown option: $arg (usage: setup-brevo.sh [--dry-run] [--pepper-only] [--yes])" >&2; exit 2 ;;
+    *) echo "Unknown option: $arg (usage: setup-brevo.sh [--dry-run] [--check] [--pepper-only] [--yes])" >&2; exit 2 ;;
   esac
 done
 
@@ -40,6 +43,61 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 PROJECT="${FIREBASE_PROJECT:-cmt-97eeb}"
 SENDER_NAME_DEFAULT="CMT — Chama Mobility Transport"
+
+if [ "$CHECK_ONLY" = 1 ]; then
+  echo "CMT Brevo environment check — Firebase project: $PROJECT"
+  status=0
+  sender_email=""
+  sender_name=""
+  if [ -f "functions/.env" ]; then
+    line="$(grep -E '^BREVO_SENDER_EMAIL=' functions/.env | tail -1 || true)"
+    sender_email="${line#BREVO_SENDER_EMAIL=}"
+    sender_email="${sender_email%\"}"; sender_email="${sender_email#\"}"
+    sender_email="${sender_email%$'\r'}"
+    line="$(grep -E '^BREVO_SENDER_NAME=' functions/.env | tail -1 || true)"
+    sender_name="${line#BREVO_SENDER_NAME=}"
+    sender_name="${sender_name%\"}"; sender_name="${sender_name#\"}"
+    sender_name="${sender_name%$'\r'}"
+  else
+    echo "MISSING functions/.env — run ./scripts/setup-brevo.sh (or copy functions/.env.example) and set the sender vars."
+    status=1
+  fi
+  if [ -z "$sender_email" ]; then
+    echo "MISSING BREVO_SENDER_EMAIL in functions/.env"
+    if [ -n "${BREVO_SENDER_EMAIL:-}" ]; then
+      echo "  (it is set in your current shell environment, but firebase deploy reads functions/.env — run the setup script to persist it there)"
+    fi
+    status=1
+  elif ! printf '%s' "$sender_email" | grep -Eq '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$'; then
+    echo "INVALID BREVO_SENDER_EMAIL='$sender_email' in functions/.env"
+    status=1
+  else
+    echo "OK      BREVO_SENDER_EMAIL = $sender_email (functions/.env)"
+  fi
+  if [ -z "$sender_name" ]; then
+    echo "NOTE    BREVO_SENDER_NAME not set — code default applies: $SENDER_NAME_DEFAULT"
+  else
+    echo "OK      BREVO_SENDER_NAME  = $sender_name (functions/.env)"
+  fi
+  if command -v firebase >/dev/null 2>&1 && firebase projects:list --json >/dev/null 2>&1; then
+    listed="$(firebase functions:secrets:list --project "$PROJECT" 2>/dev/null || true)"
+    for secret_name in BREVO_API_KEY CMT_OTP_PEPPER; do
+      if printf '%s' "$listed" | grep -q "$secret_name"; then
+        echo "OK      secret present: $secret_name (Secret Manager)"
+      else
+        echo "MISSING secret: $secret_name — run ./scripts/setup-brevo.sh"
+        status=1
+      fi
+    done
+  else
+    echo "SKIP    remote secret check (Firebase CLI missing or not logged in — run: firebase login)"
+  fi
+  if [ "$status" = 0 ]; then
+    echo "Sender configuration present. Next: firebase deploy --only functions, then Admin dashboard -> Security -> Send Brevo test email."
+  fi
+  exit "$status"
+fi
+
 
 mask() {
   local v="$1"

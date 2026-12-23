@@ -11,6 +11,7 @@ After §1a — you have the Brevo API key and a Brevo-verified sender — run fr
 ```bash
 ./scripts/setup-brevo.sh            # interactive; secret entry is hidden
 ./scripts/setup-brevo.sh --dry-run  # preview masked values, changes nothing
+./scripts/setup-brevo.sh --check       # verify sender vars (+ secret names if logged in)
 ```
 
 Non-interactive equivalent:
