@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { addDoc, collection, doc, getDoc, onSnapshot, query, runTransaction, serverTimestamp, setDoc, updateDoc, where, writeBatch } from "firebase/firestore";
+import { addDoc, collection, doc, getDoc, getDocs, onSnapshot, query, runTransaction, serverTimestamp, setDoc, updateDoc, where, writeBatch } from "firebase/firestore";
 import { useNavigate } from "react-router-dom";
 import { db } from "../lib/firebase";
 import { useAuth } from "../context/AuthContext";
@@ -36,8 +36,12 @@ export default function PassengerHome() {
     return onSnapshot(query(collection(db, "bookings"), where("passengerId", "==", user.uid)), (s) => setBookings(s.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byNewest)));
   }, [user]);
   useEffect(() => {
-    if (!user) return;
-    return onSnapshot(query(collection(db, "saved_addresses"), where("userId", "==", user.uid)), (s) => setSaved(s.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byNewest)));
+    if (!user) { setSaved([]); return; }
+    let active = true;
+    getDocs(query(collection(db, "saved_addresses"), where("userId", "==", user.uid)))
+      .then((s) => { if (active) setSaved(s.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byNewest)); })
+      .catch(() => { if (active) setSaved([]); });
+    return () => { active = false; };
   }, [user]);
   useEffect(() => {
     let cancelled = false;
@@ -107,7 +111,11 @@ export default function PassengerHome() {
   };
   const saveAddress = async () => {
     if (!dest || !destName.trim()) return setErr("Enter a destination name and map location first.");
-    try { await addDoc(collection(db, "saved_addresses"), { userId: user.uid, name: destName.trim(), ...dest, createdAt: serverTimestamp() }); setInfo("Destination saved to your addresses."); } catch (e) { setErr(e.message); }
+    try {
+      const ref = await addDoc(collection(db, "saved_addresses"), { userId: user.uid, name: destName.trim(), ...dest, createdAt: serverTimestamp() });
+      setSaved((current) => [...current, { id: ref.id, name: destName.trim(), ...dest }]);
+      setInfo("Destination saved to your addresses.");
+    } catch (e) { setErr(e.message); }
   };
   const submitPayment = async () => {
     if (!booking) return; setBusy(true); setErr("");

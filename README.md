@@ -20,6 +20,15 @@ CMT is a responsive ride-hailing and parcel-delivery platform for Chama, Zambia,
 - Firestore transactions and security rules protect booking locks, request acceptance, state transitions, PIN verification, roles, and financial decisions.
 - `users/{firebaseAuthUid}` is the sole source of role/status authorization. `onSnapshot` updates access live when an administrator changes a role.
 
+### Performance and data usage
+
+- Firestore uses IndexedDB persistent caching where supported, with an in-memory fallback. Cached profiles are **not** treated as verified authorization: protected pages wait for a fresh server profile, and reconnecting refreshes it so stale admin roles cannot be used offline.
+- Place and route lookups use short-lived in-memory TTL caches and share duplicate requests. OSRM requests simplified geometry; data-saver/2G connections request less geometry and smaller map output.
+- Driver GPS updates are throttled to 30 seconds (60 seconds in data-saver mode), with movement thresholds and lower-power GPS settings. Location sharing still stops when the driver goes offline.
+- Delivery PINs are read individually only for listed deliveries instead of listening to the whole collection. Landing promotions and saved addresses use one-time reads; active bookings, payments, notifications, and roles remain live where needed.
+- Maps reuse layers and pan instead of recreating on every center update. Browser data-saver mode pauses map tiles while retaining map selection. Supplied branding is served as optimized WebP assets, and below-the-fold images use lazy loading.
+- FCM and its SDK are loaded only after the user explicitly enables push notifications.
+
 ## Run locally
 
 ```bash
@@ -120,7 +129,8 @@ Collections include `users`, `drivers`, `vehicles`, `bookings`, `deliveries`, `d
 
 - `npm run build` — production bundle succeeds with route-level code splitting.
 - `node --check functions/index.js` and `node --check functions/bootstrapAdmin.js` — backend syntax checks succeed.
-- Vite preview host and static service-worker/logo responses return HTTP 200.
+- Vite preview host, service worker, and optimized WebP branding responses return HTTP 200.
+- Cache deduplication/TTL and network-helper utility checks pass.
 - Static checks confirm no Firebase Storage imports and no Cloudinary API secret in frontend code.
 
 A Firebase CLI dry-run cannot authenticate in this sandbox, and no Firestore emulator/Java runtime is available here. Therefore live Firebase data workflows still need to be exercised after connecting Firebase credentials. Use the following pilot checklist against the deployed project or a local emulator:
