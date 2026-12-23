@@ -109,7 +109,7 @@ An unsigned preset can be used instead with `VITE_CLOUDINARY_UPLOAD_PRESET`, but
 
 Brevo is the primary transactional email provider. The backend sends branded OTP, booking, driver assignment, trip/delivery completion, receipt, payment-status, driver-review, and administrator support emails through Brevo's API. The API key and OTP pepper are Firebase backend secrets; sender configuration is backend-only. Run `./scripts/setup-brevo.sh` to insert the Brevo variables into the Firebase Functions environment/secrets (never Vercel), and see [EMAIL_SETUP.md](EMAIL_SETUP.md) for the Brevo dashboard steps, SPF/DKIM/DMARC authentication, deployment, and real-email validation.
 
-- Six-digit email verification and password-reset codes are issued and validated by trusted callable functions. Codes expire after 10 minutes and have resend, hourly-send, and validation-attempt limits.
+- Six-digit email verification and password-reset codes are issued and validated by trusted callable functions. Codes expire after 10 minutes and have resend, hourly-send, and validation-attempt limits. Validation is bound to the address the code was issued for — a mismatched request never consumes the code — and a failed delivery does not consume the hourly send quota.
 - Only successful backend OTP validation changes `users/{uid}.emailVerified`; legacy Firebase email-link flags are not accepted as CMT verification.
 - `email_otps` stores hashes, not raw codes. `email_deliveries` records pending/sent/failed attempts and sanitized failures. Client writes to both collections are denied.
 - Email triggers are isolated from booking/payment transactions so a provider outage does not block the underlying Firestore workflow.

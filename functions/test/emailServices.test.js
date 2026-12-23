@@ -92,6 +92,52 @@ function loadOtpService(database, sent) {
   });
 }
 
+function mockHttpsErrorClass() {
+  return class MockHttpsError extends Error { constructor(code, message) { super(message); this.code = code; } };
+}
+
+/** Load the OTP callable handlers with a fake Firestore, fake Auth and a controllable OTP service. */
+function loadEmailFunctions(database, overrides = {}) {
+  const authState = { users: new Map(), log: [] };
+  const auth = {
+    getUser: async (uid) => {
+      const user = authState.users.get(uid);
+      if (!user) { const error = new Error("user not found"); error.code = "auth/user-not-found"; throw error; }
+      return { ...user };
+    },
+    getUserByEmail: async (email) => {
+      for (const user of authState.users.values()) if (user.email === email) return { ...user };
+      const error = new Error("user not found"); error.code = "auth/user-not-found"; throw error;
+    },
+    updateUser: async (uid, data) => { authState.log.push({ type: data.password ? "password" : "profile", uid, data }); },
+    revokeRefreshTokens: async (uid) => { authState.log.push({ type: "revoke", uid }); },
+    createCustomToken: async (uid) => { authState.log.push({ type: "token", uid }); return `token-${uid}`; },
+  };
+  const otp = {
+    otpSecrets: [],
+    normalizeEmail: (value) => String(value || "").trim().toLowerCase(),
+    validEmail: (value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value || "").trim().toLowerCase()),
+    issueOtp: async () => {},
+    validateOtp: async () => ({ ok: true }),
+    ...overrides,
+  };
+  const functions = loadWithMocks("../emailFunctions.js", {
+    "firebase-functions/v2/https": { onCall: (options, handler) => handler, HttpsError: mockHttpsErrorClass() },
+    "firebase-functions/v2/firestore": { onDocumentCreated: () => async () => {}, onDocumentUpdated: () => async () => {} },
+    "firebase-admin": { firestore: firestoreMock(database), auth: () => auth },
+    "firebase-admin/firestore": { FieldValue },
+    "./emailService": {
+      brevoSecrets: [],
+      sendUserEmail: async () => ({ skipped: true }),
+      sendBrevoEmail: async () => ({ deliveryId: "delivery-test" }),
+      safeError: (error) => String(error?.message || error),
+    },
+    "./otpService": otp,
+    "./emailTemplates": { transactionalEmail: () => ({ subject: "CMT", html: "<p>CMT</p>", text: "CMT" }) },
+  });
+  return { functions, authState };
+}
+
 test("branded templates escape untrusted values and keep OTP codes out of subjects", () => {
   const templates = require("../emailTemplates.js");
   const otp = templates.otpEmail({ code: "012345", purpose: "password_reset", name: "<Driver>" });
@@ -257,4 +303,166 @@ test("Brevo test email is admin-only and sends through the configured sender pip
   const rerouted = await functions.testBrevoEmail({ auth: { uid: "admin-1" }, data: { email: "Ops@Example.com " } });
   assert.equal(rerouted.sent, true);
   assert.equal(sent[1].to, "ops@example.com");
+});
+
+test("OTP validation is bound to the issuing email and a mismatched request never consumes the code", async () => {
+  const database = new FakeFirestore(), sent = [];
+  const service = loadOtpService(database, sent);
+  await service.issueOtp({ uid: "user-4", email: "owner@example.com", purpose: "email_verification", name: "Owner" });
+  const code = sent[0].code;
+  const path = "email_otps/user-4_email_verification";
+  await assert.rejects(
+    service.validateOtp({ uid: "user-4", purpose: "email_verification", code, email: "someone-else@example.com" }),
+    /invalid or has expired/
+  );
+  let stored = database.documents.get(path);
+  assert.equal(stored.used, false);
+  assert.equal(stored.attempts, 0);
+  assert.ok(stored.codeHash);
+  const result = await service.validateOtp({ uid: "user-4", purpose: "email_verification", code, email: " OWNER@example.com " });
+  assert.equal(result.ok, true);
+  stored = database.documents.get(path);
+  assert.equal(stored.used, true);
+  assert.equal(stored.codeHash, undefined);
+});
+
+test("a failed OTP delivery refunds the hourly send quota but keeps the resend cooldown", async () => {
+  const database = new FakeFirestore();
+  let calls = 0;
+  const service = loadWithMocks("../otpService.js", {
+    "firebase-admin": { firestore: firestoreMock(database) },
+    "firebase-admin/firestore": { FieldValue },
+    "firebase-functions/params": { defineSecret: () => ({ value: () => "0123456789abcdef0123456789abcdef" }) },
+    "./emailService": {
+      brevoSecrets: [],
+      safeError: (error) => error.message,
+      sendOtpEmail: async () => {
+        calls += 1;
+        if (calls === 1) throw new Error("Brevo API 500: provider outage");
+        return { deliveryId: "delivery-test" };
+      },
+    },
+  });
+  const input = { uid: "user-9", email: "user@example.com", purpose: "email_verification" };
+  const path = "email_otps/user-9_email_verification";
+  await assert.rejects(service.issueOtp(input), /500/);
+  let stored = database.documents.get(path);
+  assert.equal(stored.deliveryStatus, "failed");
+  assert.equal(stored.resendCount, 0);
+  await assert.rejects(service.issueOtp(input), /wait one minute/);
+  stored.lastSentAt = timestamp(Date.now() - 61000);
+  await service.issueOtp(input);
+  stored = database.documents.get(path);
+  assert.equal(stored.deliveryStatus, "sent");
+  assert.equal(stored.resendCount, 1);
+});
+
+test("verification requests issue the code before marking the profile pending and skip already-verified accounts", async () => {
+  const database = new FakeFirestore();
+  database.documents.set("users/u1", { uid: "u1", email: "user@example.com", fullName: "CMT User", status: "active", emailVerified: false });
+  const issued = [];
+  let failFirst = true;
+  const cooldown = Object.assign(new Error("Please wait one minute before requesting another code"), { code: "resource-exhausted" });
+  const { functions, authState } = loadEmailFunctions(database, {
+    issueOtp: async (options) => {
+      if (failFirst) { failFirst = false; throw cooldown; }
+      issued.push(options);
+    },
+  });
+  authState.users.set("u1", { uid: "u1", email: "user@example.com" });
+  const request = { auth: { uid: "u1" }, data: {} };
+
+  await assert.rejects(functions.requestEmailVerificationOtp(request), (error) => error.code === "resource-exhausted" && /one minute/.test(error.message));
+  assert.equal(database.documents.get("users/u1").emailVerificationStatus, undefined);
+
+  const ok = await functions.requestEmailVerificationOtp(request);
+  assert.equal(ok.ok, true);
+  assert.equal(database.documents.get("users/u1").emailVerificationStatus, "pending");
+  assert.deepEqual(issued[0], { uid: "u1", email: "user@example.com", purpose: "email_verification", name: "CMT User" });
+
+  database.documents.set("users/u1", { ...database.documents.get("users/u1"), emailVerified: true });
+  const again = await functions.requestEmailVerificationOtp(request);
+  assert.equal(again.alreadyVerified, true);
+  assert.equal(issued.length, 1);
+});
+
+test("verifyEmailOtp binds the account email into validation and only verifies after it succeeds", async () => {
+  const database = new FakeFirestore();
+  database.documents.set("users/u1", { uid: "u1", email: "user@example.com", status: "active", emailVerified: false });
+  const seen = [];
+  let mode = "fail";
+  const { functions, authState } = loadEmailFunctions(database, {
+    validateOtp: async (options) => {
+      seen.push(options);
+      if (mode === "fail") { const error = new Error("Invalid code"); error.code = "invalid-argument"; throw error; }
+      return { ok: true, uid: options.uid, email: options.email, purpose: options.purpose };
+    },
+  });
+  authState.users.set("u1", { uid: "u1", email: "USER@example.com" });
+  const request = { auth: { uid: "u1" }, data: { code: "000000" } };
+
+  await assert.rejects(functions.verifyEmailOtp(request), (error) => error.code === "invalid-argument" && error.message === "Invalid code");
+  assert.equal(authState.log.length, 0);
+
+  mode = "ok";
+  const result = await functions.verifyEmailOtp(request);
+  assert.equal(result.ok, true);
+  assert.equal(seen[0].email, "user@example.com");
+  assert.equal(seen[0].purpose, "email_verification");
+  assert.deepEqual(authState.log, [{ type: "profile", uid: "u1", data: { emailVerified: true } }]);
+  const profile = database.documents.get("users/u1");
+  assert.equal(profile.emailVerified, true);
+  assert.equal(profile.emailVerificationStatus, "verified");
+});
+
+test("password reset binds the requested email and changes the password before revoking sessions", async () => {
+  const database = new FakeFirestore();
+  database.documents.set("users/u1", { uid: "u1", email: "ops@example.com", status: "active" });
+  const seen = [];
+  let mode = "fail";
+  const { functions, authState } = loadEmailFunctions(database, {
+    validateOtp: async (options) => {
+      seen.push(options);
+      if (mode === "fail") { const error = new Error("Too many attempts. Request a new code."); error.code = "resource-exhausted"; throw error; }
+      return { ok: true, uid: options.uid, email: options.email, purpose: options.purpose };
+    },
+  });
+  authState.users.set("u1", { uid: "u1", email: "ops@example.com" });
+  const data = { email: " Ops@Example.com ", code: "123456", newPassword: "a-longer-password" };
+
+  await assert.rejects(functions.verifyPasswordResetOtp({ data }), (error) => error.code === "resource-exhausted");
+  assert.equal(authState.log.length, 0);
+
+  mode = "ok";
+  const result = await functions.verifyPasswordResetOtp({ data });
+  assert.equal(result.ok, true);
+  assert.equal(seen[0].email, "ops@example.com");
+  assert.deepEqual(authState.log.map((entry) => entry.type), ["password", "revoke"]);
+  assert.equal(authState.log[0].data.password, "a-longer-password");
+});
+
+test("email-code sign-in validates the requested email before minting a token", async () => {
+  const database = new FakeFirestore();
+  database.documents.set("users/u1", { uid: "u1", email: "user@example.com", status: "active" });
+  const seen = [];
+  let mode = "fail";
+  const { functions, authState } = loadEmailFunctions(database, {
+    validateOtp: async (options) => {
+      seen.push(options);
+      if (mode === "fail") { const error = new Error("Invalid code"); error.code = "invalid-argument"; throw error; }
+      return { ok: true, uid: options.uid, email: options.email, purpose: options.purpose };
+    },
+  });
+  authState.users.set("u1", { uid: "u1", email: "user@example.com" });
+  const data = { email: "USER@example.com ", code: "654321" };
+
+  await assert.rejects(functions.verifyEmailLoginOtp({ data }), (error) => error.code === "invalid-argument");
+  assert.equal(authState.log.length, 0);
+
+  mode = "ok";
+  const result = await functions.verifyEmailLoginOtp({ data });
+  assert.equal(result.customToken, "token-u1");
+  assert.equal(seen[0].email, "user@example.com");
+  assert.equal(seen[0].purpose, "email_login");
+  assert.deepEqual(authState.log.map((entry) => entry.type), ["token"]);
 });
