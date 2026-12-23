@@ -6,7 +6,7 @@ CMT is a responsive ride-hailing and parcel-delivery platform for Chama, Zambia,
 
 ## Included applications
 
-- **Passenger:** email/password, six-digit email sign-in/verification codes, phone OTP, OTP password reset, profile/photo management, saved addresses, live maps, place search, route/distance estimates, car/moto/bicycle booking, delivery booking, trip tracking, private trip PINs, ratings, manual payments, wallet top-ups, support, complaints, and notifications.
+- **Passenger:** email/password, six-digit email sign-in/verification codes, OTP password reset, profile/photo management, saved addresses, live maps, place search, route/distance estimates, car/moto/bicycle booking, delivery booking, trip tracking, private trip PINs, ratings, manual payments, wallet top-ups, support, complaints, and notifications.
 - **Driver:** application and Cloudinary verification documents, vehicle details, approval workflow, online/offline availability, live location sharing only while online, incoming requests, accept/reject, arrival and PIN-verified trip states, completion, delivery handoff, earnings reports, and withdrawal requests.
 - **Administrator:** live role-based dashboard, user/role/status management, driver and vehicle review, ride/delivery management, manual payment verification, proof review, refunds, wallet top-up crediting, withdrawals, pricing, payment instructions, service areas, broadcasts, Cloudinary banners, reports/CSV export, support, and immutable audit logs.
 
@@ -52,7 +52,7 @@ npm run preview
 
 The supplied web configuration is centralized in `src/lib/firebase.js` and can also be supplied through the `VITE_FIREBASE_*` variables in `.env.example`.
 
-1. In Firebase Console, enable **Email/Password** and **Phone** authentication. Email verification/reset/sign-in codes use the trusted Brevo functions below; the old email-link flow is no longer used by the app.
+1. In Firebase Console, enable **Email/Password** authentication only. Phone-number OTP sign-in is not used — email verification/reset/sign-in codes use the trusted Brevo functions below; the old email-link flow is no longer used by the app.
 2. Create a Cloud Firestore database in a region appropriate for Zambia/users.
 3. Add the local, Firebase Hosting, and Vercel domains to Authentication → Settings → Authorized domains. Add any custom pilot domain as well.
 4. Deploy the rules and indexes:
@@ -165,7 +165,7 @@ Brevo code, templates, delivery logging, and an admin test-email check are imple
 
 A Firebase CLI dry-run cannot authenticate in this sandbox, and no Firestore emulator/Java runtime is available here. Therefore live Firebase data workflows still need to be exercised after connecting Firebase credentials. Use the following pilot checklist against the deployed project or a local emulator:
 
-1. Register/login with email, six-digit email codes, and phone OTP; verify email and reset a password through Brevo.
+1. Register/login with email and password or a six-digit email code; verify email and reset a password through Brevo. Phone-number OTP sign-in is not used.
 2. Change a Firestore user role `user → admin → user` and verify immediate access changes.
 3. Register/review/approve a driver; verify only approved online drivers appear.
 4. Book a ride, accept/reject requests, update location, verify the PIN, complete, and rate.
