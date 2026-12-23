@@ -33,8 +33,9 @@ const AdminSupport = lazy(() => import("./pages/Admin").then((m) => ({ default: 
 const AdminAudit = lazy(() => import("./pages/Admin").then((m) => ({ default: m.AdminAudit })));
 
 function RoleHome() {
-  const { user, role, loading } = useAuth();
-  if (loading) return <div className="center"><div className="spinner" /></div>;
+  const { user, role, loading, profileReady, profileError } = useAuth();
+  if (loading || (user && !profileReady && !profileError)) return <div className="center"><div className="spinner" /></div>;
+  if (user && profileError) return <div className="center"><div className="card" style={{ maxWidth: 420 }}><h2>Profile unavailable</h2><p className="muted">{profileError}</p></div></div>;
   if (!user) return <Landing />;
   if (role === "admin") return <Navigate to="/admin" replace />;
   if (role === "driver") return <Navigate to="/driver" replace />;

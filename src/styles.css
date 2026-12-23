@@ -147,6 +147,7 @@ td small { display: block; color: var(--muted); font-size: .7rem; margin-top: .2
 .chip { display: inline-flex; align-items: center; gap: .25rem; border: 1px solid var(--border); background: #F7F9FB; border-radius: 30px; padding: .35rem .55rem; margin: .2rem; color: var(--primary); cursor: pointer; font-size: .75rem; }
 .map-card { padding: .7rem; }
 .map-card .muted { padding: .5rem .25rem 0; margin: 0; display: flex; align-items: center; gap: .3rem; }
+.map-note { margin: .4rem .25rem 0; font-size: .75rem; }
 .leaflet-container { font: inherit; }
 .tracking { border-top: 4px solid var(--accent); }
 .pin { color: var(--accent); font-size: 1.2rem; letter-spacing: .12em; }

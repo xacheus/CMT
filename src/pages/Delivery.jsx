@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { collection, doc, onSnapshot, query, runTransaction, serverTimestamp, where } from "firebase/firestore";
+import { useEffect, useRef, useState } from "react";
+import { collection, doc, getDoc, onSnapshot, query, runTransaction, serverTimestamp, where } from "firebase/firestore";
 import { db } from "../lib/firebase";
 import { useAuth } from "../context/AuthContext";
 import { calcFare, fmtZMW, genPin, genRef, getPricingRules, getPaymentSettings, haversineKm, notify, PAYMENT_METHODS } from "../lib/domain";
@@ -22,13 +22,36 @@ export default function DeliveryPage() {
   const [method, setMethod] = useState("mtn_momo"), [reference, setReference] = useState(""), [proof, setProof] = useState(null);
   const [price, setPrice] = useState(null), [routeInfo, setRouteInfo] = useState(null), [deliveries, setDeliveries] = useState([]), [pins, setPins] = useState({}), [activeMap, setActiveMap] = useState("destination");
   const [err, setErr] = useState(""), [msg, setMsg] = useState(""), [busy, setBusy] = useState(false);
+  const loadedPins = useRef(new Set());
+  const [pinRefresh, setPinRefresh] = useState(0);
+  useEffect(() => {
+    const refresh = () => setPinRefresh((value) => value + 1);
+    window.addEventListener("online", refresh);
+    return () => window.removeEventListener("online", refresh);
+  }, []);
   useEffect(() => { getPricingRules().then(setPricing); getPaymentSettings().then(setPaymentSettings); }, []);
   useEffect(() => {
     if (!navigator.geolocation) { setCollectionPoint(CHAMA); return; }
     navigator.geolocation.getCurrentPosition((p) => setCollectionPoint({ lat: p.coords.latitude, lng: p.coords.longitude }), () => setCollectionPoint(CHAMA), { enableHighAccuracy: true });
   }, []);
   useEffect(() => { if (!user) return; return onSnapshot(query(collection(db, "deliveries"), where("passengerId", "==", user.uid)), (s) => setDeliveries(s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0)))); }, [user]);
-  useEffect(() => { if (!user) return; return onSnapshot(query(collection(db, "delivery_pins"), where("passengerId", "==", user.uid)), (s) => setPins(Object.fromEntries(s.docs.map((d) => [d.data().deliveryId, d.data().pin])))); }, [user]);
+  useEffect(() => {
+    if (!user || !deliveries.length) return;
+    let cancelled = false;
+    const missing = deliveries.filter((d) => !loadedPins.current.has(d.id));
+    if (!missing.length) return;
+    Promise.all(missing.map(async (d) => {
+      try {
+        const snap = await getDoc(doc(db, "delivery_pins", d.id));
+        return { id: d.id, pin: snap.exists() ? snap.data().pin : d.pin || "", loaded: true };
+      } catch { return { id: d.id, pin: d.pin || "", loaded: false }; }
+    })).then((entries) => {
+      if (cancelled) return;
+      entries.forEach(({ id, loaded }) => { if (loaded) loadedPins.current.add(id); });
+      setPins((current) => ({ ...current, ...Object.fromEntries(entries.map(({ id, pin }) => [id, pin])) }));
+    });
+    return () => { cancelled = true; };
+  }, [user, deliveries, pinRefresh]);
   useEffect(() => {
     let cancelled = false;
     if (collectionPoint && destination) {

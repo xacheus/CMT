@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { addDoc, arrayUnion, collection, doc, onSnapshot, query, serverTimestamp, setDoc, updateDoc, where, runTransaction, writeBatch } from "firebase/firestore";
+import { addDoc, arrayUnion, collection, doc, onSnapshot, query, serverTimestamp, setDoc, updateDoc, where, runTransaction } from "firebase/firestore";
 import { db } from "../lib/firebase";
 import { useAuth } from "../context/AuthContext";
-import { fmtZMW, notify } from "../lib/domain";
+import { fmtZMW, notify, haversineKm } from "../lib/domain";
+import { isLowData } from "../lib/network";
 import { fmtDate, Badge, Empty, ErrorBox, SuccessBox, Spinner, statusTone } from "../components/ui";
 import MapView from "../components/MapView";
 import { Car, Bike, Package, MapPin, Navigation, Power, Wallet, Star, CheckCircle2, XCircle, Clock, ArrowRight, ShieldCheck, LifeBuoy, CreditCard } from "lucide-react";
@@ -45,16 +46,40 @@ function useLocationTracking(driver) {
   const [location, setLocation] = useState(null);
   const watch = useRef(null);
   useEffect(() => {
-    if (!user || !driver?.isOnline || driver?.verificationStatus !== "approved") return;
+    if (!user || !driver?.isOnline || driver?.verificationStatus !== "approved") {
+      setLocation(null);
+      return;
+    }
     if (!navigator.geolocation) return;
+    let disposed = false;
+    let lastSavedAt = 0;
+    let lastSavedLocation = null;
+    const lowData = isLowData();
+    const interval = lowData ? 60000 : 30000;
+    const movementThresholdKm = lowData ? 0.05 : 0.025;
     const save = (p) => {
+      if (disposed) return;
       const next = { lat: p.coords.latitude, lng: p.coords.longitude };
+      const now = Date.now();
+      const moved = lastSavedLocation ? haversineKm(lastSavedLocation, next) : Infinity;
+      // The first fix is shared immediately; later fixes are batched to reduce
+      // Firestore writes and map tile requests without losing live tracking.
+      if (lastSavedLocation && now - lastSavedAt < interval && moved < movementThresholdKm) return;
+      lastSavedAt = now;
+      lastSavedLocation = next;
       setLocation(next);
       setDoc(doc(db, "driver_locations", user.uid), { uid: user.uid, ...next, category: driver.category, isOnline: true, verificationStatus: driver.verificationStatus, updatedAt: serverTimestamp() }, { merge: true }).catch(() => {});
     };
-    navigator.geolocation.getCurrentPosition(save, () => setLocation(CHAMA), { enableHighAccuracy: true });
-    watch.current = navigator.geolocation.watchPosition(save, () => {}, { enableHighAccuracy: true, maximumAge: 15000, timeout: 15000 });
-    return () => { if (watch.current != null) navigator.geolocation.clearWatch(watch.current); };
+    watch.current = navigator.geolocation.watchPosition(save, () => {}, {
+      enableHighAccuracy: !lowData,
+      maximumAge: lowData ? 60000 : 30000,
+      timeout: 20000,
+    });
+    return () => {
+      disposed = true;
+      if (watch.current != null) navigator.geolocation.clearWatch(watch.current);
+      watch.current = null;
+    };
   }, [user, driver?.isOnline, driver?.verificationStatus, driver?.category]);
   return location;
 }

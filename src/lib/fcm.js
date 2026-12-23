@@ -1,4 +1,3 @@
-import { getToken } from "firebase/messaging";
 import { arrayUnion, doc, updateDoc } from "firebase/firestore";
 import { auth, db, getFcmMessaging } from "./firebase";
 
@@ -10,7 +9,10 @@ export async function enablePushNotifications() {
   if (!messaging) throw new Error("Firebase Cloud Messaging is not supported in this browser");
   const vapidKey = import.meta.env.VITE_FCM_VAPID_KEY;
   if (!vapidKey) throw new Error("Add VITE_FCM_VAPID_KEY to enable web push");
-  const registration = await navigator.serviceWorker.register("/firebase-messaging-sw.js");
+  const [{ getToken }, registration] = await Promise.all([
+    import("firebase/messaging"),
+    navigator.serviceWorker.register("/firebase-messaging-sw.js"),
+  ]);
   const token = await getToken(messaging, { vapidKey, serviceWorkerRegistration: registration });
   if (!token) throw new Error("Could not obtain a push token");
   if (auth.currentUser) await updateDoc(doc(db, "users", auth.currentUser.uid), { fcmTokens: arrayUnion(token) });

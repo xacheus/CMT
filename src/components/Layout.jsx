@@ -7,7 +7,7 @@ import { db } from "../lib/firebase";
 import ConnectionStatus from "./ConnectionStatus";
 
 export function Logo({ light }) {
-  return <Link to="/" className="logo"><img src="/cmt-logo.png" alt="CMT" /><span className={light ? "light" : ""}>CMT<small>Chama Mobility Transport</small></span></Link>;
+  return <Link to="/" className="logo"><img src="/cmt-logo.webp" alt="CMT" /><span className={light ? "light" : ""}>CMT<small>Chama Mobility Transport</small></span></Link>;
 }
 export function Header() {
   const { user, profile, role, logout } = useAuth();
@@ -41,5 +41,5 @@ export function Header() {
     </header>
   );
 }
-export function Shell() { return <><Header /><ConnectionStatus /><main className="main"><Outlet /></main><footer className="footer"><img src="/cmt-wordmark.png" alt="CMT — Every Ride. One Platform." /><p>CMT · Chama Mobility Transport · Every Ride. One Platform. · Chama, Zambia</p></footer></>; }
+export function Shell() { return <><Header /><ConnectionStatus /><main className="main"><Outlet /></main><footer className="footer"><img src="/cmt-wordmark.webp" loading="lazy" decoding="async" alt="CMT — Every Ride. One Platform." /><p>CMT · Chama Mobility Transport · Every Ride. One Platform. · Chama, Zambia</p></footer></>; }
 export const AdminBadge = () => <span className="badge danger"><ShieldCheck size={12} /> Admin</span>;
