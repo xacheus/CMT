@@ -1,0 +1,280 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function owns(uid) { return signedIn() && request.auth.uid == uid; }
+    function profile(uid) { return get(/databases/$(database)/documents/users/$(uid)); }
+    function isAdmin() {
+      return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && profile(request.auth.uid).data.role == 'admin'
+        && profile(request.auth.uid).data.status == 'active';
+    }
+    function isDriver() {
+      return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && profile(request.auth.uid).data.role == 'driver'
+        && profile(request.auth.uid).data.status == 'active';
+    }
+    function approvedOnlineDriver(uid) {
+      return isDriver() && owns(uid)
+        && exists(/databases/$(database)/documents/drivers/$(uid))
+        && get(/databases/$(database)/documents/drivers/$(uid)).data.verificationStatus == 'approved'
+        && get(/databases/$(database)/documents/drivers/$(uid)).data.isOnline == true;
+    }
+    function activeBookingStatus(s) {
+      return s in ['requested', 'accepted', 'arriving_at_pickup', 'arrived_at_pickup', 'in_progress'];
+    }
+    function validBookingTransition(oldStatus, newStatus) {
+      return (oldStatus == 'requested' && newStatus == 'accepted')
+        || (oldStatus == 'accepted' && newStatus in ['arriving_at_pickup', 'arrived_at_pickup', 'cancelled'])
+        || (oldStatus == 'arriving_at_pickup' && newStatus in ['arrived_at_pickup', 'cancelled'])
+        || (oldStatus == 'arrived_at_pickup' && newStatus == 'in_progress')
+        || (oldStatus == 'in_progress' && newStatus in ['completed', 'cancelled']);
+    }
+    function immutableBookingFields() {
+      return request.resource.data.passengerId == resource.data.passengerId
+        && request.resource.data.category == resource.data.category
+        && request.resource.data.fare == resource.data.fare
+        && request.resource.data.pin == resource.data.pin
+        && request.resource.data.pickup == resource.data.pickup
+        && request.resource.data.destination == resource.data.destination;
+    }
+
+    match /users/{userId} {
+      allow create: if owns(userId)
+        && request.resource.data.uid == userId
+        && request.resource.data.role in ['user', 'driver']
+        && request.resource.data.status == 'active';
+      allow read: if owns(userId) || isAdmin();
+      allow update: if isAdmin() || (owns(userId)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.role == resource.data.role
+        && (request.resource.data.status == resource.data.status || request.resource.data.status == 'deleted'));
+      allow delete: if isAdmin() || (owns(userId) && !exists(/databases/$(database)/documents/drivers/$(userId)));
+    }
+
+    match /drivers/{driverId} {
+      allow create: if owns(driverId)
+        && request.resource.data.uid == driverId
+        && request.resource.data.verificationStatus == 'pending'
+        && request.resource.data.isOnline == false;
+      // Full driver documents contain identity and payment details: only the driver and admins may read them.
+      allow read: if owns(driverId) || isAdmin();
+      allow update: if isAdmin() || (owns(driverId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isOnline', 'lastOnlineAt'])
+        && request.resource.data.verificationStatus == 'approved'
+        && resource.data.verificationStatus == 'approved');
+      allow delete: if isAdmin();
+    }
+
+    match /vehicles/{vehicleId} {
+      allow create: if owns(vehicleId) && request.resource.data.uid == vehicleId && request.resource.data.verificationStatus == 'pending';
+      allow read: if owns(vehicleId) || isAdmin();
+      allow write: if isAdmin();
+    }
+
+    match /driver_locations/{driverId} {
+      // Location documents contain only coordinates, category and online state; no identity documents.
+      allow read: if signedIn() && (resource.data.isOnline == true || owns(driverId) || isAdmin());
+      allow create, update: if owns(driverId) && isDriver()
+        && request.resource.data.uid == driverId
+        && request.resource.data.category == get(/databases/$(database)/documents/drivers/$(driverId)).data.category
+        && (request.resource.data.isOnline == false
+          || get(/databases/$(database)/documents/drivers/$(driverId)).data.verificationStatus == 'approved');
+      allow delete: if owns(driverId) || isAdmin();
+    }
+
+    match /booking_pins/{bookingId} {
+      allow create: if signedIn() && request.resource.data.passengerId == request.auth.uid
+        && request.resource.data.bookingId == bookingId && request.resource.data.pin is string;
+      allow read: if isAdmin() || (signedIn() && resource.data.passengerId == request.auth.uid);
+      allow write: if isAdmin();
+    }
+
+    match /bookings/{bookingId} {
+      allow create: if signedIn()
+        && request.resource.data.passengerId == request.auth.uid
+        && request.resource.data.status == 'requested'
+        && request.resource.data.driverId == null
+        && request.resource.data.category in ['car', 'moto', 'bicycle']
+        && request.resource.data.fare is number && request.resource.data.fare >= 0
+        && request.resource.data.pin == null
+        && (!exists(/databases/$(database)/documents/booking_locks/$(request.auth.uid))
+          || get(/databases/$(database)/documents/booking_locks/$(request.auth.uid)).data.status != 'active');
+      allow read: if isAdmin() || owns(resource.data.passengerId) || owns(resource.data.driverId)
+        || (isDriver() && resource.data.status == 'requested');
+      allow update: if isAdmin() || (owns(resource.data.passengerId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelledBy', 'updatedAt'])
+          && activeBookingStatus(resource.data.status) && request.resource.data.status == 'cancelled')
+        || (owns(resource.data.passengerId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paymentStatus', 'paymentMethod', 'paymentReference', 'updatedAt'])
+          && request.resource.data.paymentStatus == 'pending')
+        || (isDriver() && resource.data.status == 'requested' && approvedOnlineDriver(request.auth.uid)
+          && immutableBookingFields()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rejectedDriverIds', 'updatedAt'])
+          && request.resource.data.status == 'requested' && request.resource.data.rejectedDriverIds is list
+          && get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.category == resource.data.category)
+        || (isDriver() && immutableBookingFields()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'driverId', 'driverName', 'driverPhone', 'driverPlate', 'driverPhoto', 'acceptedAt', 'arrivedAt', 'pinVerified', 'pinAttempt', 'startedAt', 'completedAt', 'cancelledBy', 'updatedAt'])
+          && validBookingTransition(resource.data.status, request.resource.data.status)
+          && (request.resource.data.status != 'in_progress' || (request.resource.data.pinVerified == true
+            && request.resource.data.pinAttempt is string
+            && ((resource.data.pin is string && request.resource.data.pinAttempt == resource.data.pin)
+              || (exists(/databases/$(database)/documents/booking_pins/$(bookingId))
+                && get(/databases/$(database)/documents/booking_pins/$(bookingId)).data.pin == request.resource.data.pinAttempt))))
+          && ((resource.data.status == 'requested' && approvedOnlineDriver(request.auth.uid) && request.resource.data.driverId == request.auth.uid
+               && get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.category == resource.data.category)
+              || (owns(resource.data.driverId) && request.resource.data.driverId == resource.data.driverId)));
+      allow delete: if isAdmin();
+    }
+
+    match /booking_locks/{userId} {
+      allow create: if owns(userId) && request.resource.data.passengerId == userId && request.resource.data.status == 'active' && request.resource.data.bookingId is string;
+      allow read: if owns(userId) || isAdmin() || isDriver();
+      allow update: if isAdmin() || (owns(userId) && request.resource.data.status == 'completed')
+        || (isDriver() && exists(/databases/$(database)/documents/bookings/$(resource.data.bookingId))
+          && get(/databases/$(database)/documents/bookings/$(resource.data.bookingId)).data.driverId == request.auth.uid
+          && request.resource.data.status in ['completed', 'cancelled']);
+      allow delete: if owns(userId) || isAdmin()
+        || (isDriver() && exists(/databases/$(database)/documents/bookings/$(resource.data.bookingId))
+          && get(/databases/$(database)/documents/bookings/$(resource.data.bookingId)).data.driverId == request.auth.uid);
+    }
+
+    match /delivery_locks/{userId} {
+      allow create: if owns(userId) && request.resource.data.passengerId == userId && request.resource.data.status == 'active' && request.resource.data.deliveryId is string;
+      allow read: if owns(userId) || isAdmin() || isDriver();
+      allow update: if isAdmin() || (owns(userId) && request.resource.data.status in ['delivered', 'cancelled'])
+        || (isDriver() && exists(/databases/$(database)/documents/deliveries/$(resource.data.deliveryId))
+          && get(/databases/$(database)/documents/deliveries/$(resource.data.deliveryId)).data.driverId == request.auth.uid
+          && request.resource.data.status in ['delivered', 'cancelled']);
+      allow delete: if owns(userId) || isAdmin()
+        || (isDriver() && exists(/databases/$(database)/documents/deliveries/$(resource.data.deliveryId))
+          && get(/databases/$(database)/documents/deliveries/$(resource.data.deliveryId)).data.driverId == request.auth.uid);
+    }
+
+    match /delivery_pins/{deliveryId} {
+      allow create: if signedIn() && request.resource.data.passengerId == request.auth.uid
+        && request.resource.data.deliveryId == deliveryId && request.resource.data.pin is string;
+      allow read: if isAdmin() || (signedIn() && resource.data.passengerId == request.auth.uid);
+      allow write: if isAdmin();
+    }
+
+    match /deliveries/{deliveryId} {
+      allow create: if signedIn() && request.resource.data.passengerId == request.auth.uid
+        && request.resource.data.status == 'pending' && request.resource.data.driverId == null
+        && request.resource.data.price is number && request.resource.data.price >= 0
+        && request.resource.data.pin == null && request.resource.data.paymentStatus == 'pending'
+        && (!exists(/databases/$(database)/documents/delivery_locks/$(request.auth.uid))
+          || get(/databases/$(database)/documents/delivery_locks/$(request.auth.uid)).data.status != 'active');
+      allow read: if isAdmin() || owns(resource.data.passengerId) || owns(resource.data.driverId)
+        || (isDriver() && resource.data.status == 'pending');
+      allow update: if isAdmin() || (owns(resource.data.passengerId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+          && resource.data.status == 'pending' && request.resource.data.status == 'cancelled')
+        || (isDriver()
+          && request.resource.data.passengerId == resource.data.passengerId
+          && request.resource.data.price == resource.data.price
+          && request.resource.data.pin == resource.data.pin
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'driverId', 'driverName', 'driverPhone', 'acceptedAt', 'collectedAt', 'dispatchedAt', 'deliveredAt', 'pinVerified', 'pinAttempt', 'updatedAt'])
+          && (request.resource.data.status != 'delivered' || (request.resource.data.pinVerified == true
+            && request.resource.data.pinAttempt is string
+            && ((resource.data.pin is string && request.resource.data.pinAttempt == resource.data.pin)
+              || (exists(/databases/$(database)/documents/delivery_pins/$(deliveryId))
+                && get(/databases/$(database)/documents/delivery_pins/$(deliveryId)).data.pin == request.resource.data.pinAttempt))))
+          && ((resource.data.status == 'pending' && approvedOnlineDriver(request.auth.uid) && request.resource.data.driverId == request.auth.uid
+               && get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.category in ['delivery', 'moto', 'bicycle'])
+              || (owns(resource.data.driverId) && request.resource.data.driverId == resource.data.driverId
+                  && ((resource.data.status == 'accepted' && request.resource.data.status in ['arriving_at_pickup', 'arrived_at_pickup'])
+                    || (resource.data.status in ['accepted', 'arriving_at_pickup'] && request.resource.data.status == 'arrived_at_pickup')
+                    || (resource.data.status == 'arrived_at_pickup' && request.resource.data.status == 'parcel_collected')
+                    || (resource.data.status == 'parcel_collected' && request.resource.data.status == 'in_transit')
+                    || (resource.data.status == 'in_transit' && request.resource.data.status == 'delivered')))));
+      allow delete: if isAdmin();
+    }
+
+    match /payments/{paymentId} {
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'pending' && request.resource.data.amount is number && request.resource.data.amount >= 0
+        && request.resource.data.method in ['cash', 'mtn_momo', 'airtel_money', 'zamtel_money', 'bank_transfer', 'cmt_wallet'];
+      allow read: if owns(resource.data.userId) || isAdmin();
+      allow write: if isAdmin();
+    }
+    match /wallets/{userId} {
+      allow read: if owns(userId) || isAdmin();
+      allow write: if isAdmin();
+    }
+    match /wallet_transactions/{transactionId} {
+      allow read: if signedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow write: if isAdmin();
+    }
+    match /withdrawals/{withdrawalId} {
+      allow create: if isDriver() && request.resource.data.driverId == request.auth.uid && request.resource.data.status == 'pending' && request.resource.data.amount is number && request.resource.data.amount > 0;
+      allow read: if isAdmin() || (signedIn() && resource.data.driverId == request.auth.uid);
+      allow update, delete: if isAdmin();
+    }
+    match /ratings/{ratingId} {
+      allow create: if signedIn() && request.resource.data.passengerId == request.auth.uid
+        && request.resource.data.bookingId is string && request.resource.data.driverId is string
+        && ratingId == request.resource.data.bookingId
+        && exists(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId))
+        && get(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId)).data.passengerId == request.auth.uid
+        && get(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId)).data.driverId == request.resource.data.driverId
+        && get(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId)).data.status == 'completed'
+        && request.resource.data.stars is number && request.resource.data.stars >= 1 && request.resource.data.stars <= 5;
+      allow read: if isAdmin() || (signedIn() && (resource.data.passengerId == request.auth.uid || resource.data.driverId == request.auth.uid));
+      allow write: if isAdmin();
+    }
+    match /notifications/{notificationId} {
+      allow create: if signedIn() && (request.resource.data.userId == request.auth.uid || isAdmin()
+        || (request.resource.data.data.bookingId is string
+          && exists(/databases/$(database)/documents/bookings/$(request.resource.data.data.bookingId))
+          && (get(/databases/$(database)/documents/bookings/$(request.resource.data.data.bookingId)).data.passengerId == request.auth.uid
+            || get(/databases/$(database)/documents/bookings/$(request.resource.data.data.bookingId)).data.driverId == request.auth.uid)
+          && (request.resource.data.userId == get(/databases/$(database)/documents/bookings/$(request.resource.data.data.bookingId)).data.passengerId
+            || request.resource.data.userId == get(/databases/$(database)/documents/bookings/$(request.resource.data.data.bookingId)).data.driverId)));
+      allow read: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
+      allow update: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']));
+      allow delete: if isAdmin();
+    }
+    match /support_tickets/{ticketId} {
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid && request.resource.data.status == 'open';
+      allow read: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
+      allow update, delete: if isAdmin();
+    }
+    match /complaints/{complaintId} {
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid && request.resource.data.status == 'open';
+      allow read: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
+      allow update, delete: if isAdmin();
+    }
+    match /saved_addresses/{addressId} {
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid;
+      allow read: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
+      allow update, delete: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
+    }
+    match /audit_logs/{logId} {
+      allow create: if isAdmin();
+      allow read: if isAdmin();
+      allow update, delete: if false;
+    }
+    match /pricing_rules/{ruleId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+    match /payment_settings/{settingsId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+    match /service_areas/{areaId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+    match /promotions/{promotionId} {
+      // Promotional banners are public marketing content; all other collections remain private.
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /admin_users/{adminId} {
+      allow read, write: if isAdmin();
+    }
+  }
+}

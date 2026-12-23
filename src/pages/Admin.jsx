@@ -1,0 +1,269 @@
+import { useEffect, useMemo, useState } from "react";
+import { addDoc, collection, doc, getDoc, getDocs, onSnapshot, query, runTransaction, serverTimestamp, setDoc, updateDoc, writeBatch } from "firebase/firestore";
+import { db } from "../lib/firebase";
+import { useAuth } from "../context/AuthContext";
+import { DEFAULT_PRICING, DEFAULT_PAYMENT_SETTINGS, PAYMENT_METHODS, fmtZMW, getPaymentSettings, getPricingRules, audit } from "../lib/domain";
+import { uploadToCloudinary, FOLDERS, optimized } from "../lib/cloudinary";
+import { Badge, Empty, ErrorBox, SuccessBox, Spinner, statusTone, fmtDate } from "../components/ui";
+import { Users, Car, Package, Wallet, CreditCard, Tag, Megaphone, BarChart3, ScrollText, ShieldCheck, Search, Download, CheckCircle2, XCircle, Eye, FileCheck, LifeBuoy, MapPin, Plus, Trash2 } from "lucide-react";
+
+function useCollection(name) {
+  const [rows, setRows] = useState([]), [error, setError] = useState(""), [loading, setLoading] = useState(true);
+  useEffect(() => onSnapshot(collection(db, name), (s) => { setRows(s.docs.map((d) => ({ id: d.id, ...d.data() }))); setLoading(false); }, (e) => { setError(e.message); setLoading(false); }), [name]);
+  return { rows, error, loading };
+}
+const sorted = (rows) => [...rows].sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+const dateOf = (value) => value?.toDate ? value.toDate() : value ? new Date(value) : null;
+const activeStatuses = ["requested", "accepted", "arriving_at_pickup", "arrived_at_pickup", "in_progress"];
+const deliveryActive = ["pending", "accepted", "arriving_at_pickup", "arrived_at_pickup", "parcel_collected", "in_transit"];
+
+async function adminTransaction(collectionName, id, patch, action, options = {}) {
+  const ref = doc(db, collectionName, id);
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error("Record not found");
+    // Run any related reads before the first write, as required by Firestore transactions.
+    if (typeof options.tx === "function") await options.tx(tx, snap.data());
+    tx.update(ref, { ...patch, updatedAt: serverTimestamp() });
+    const auditRef = doc(collection(db, "audit_logs"));
+    tx.set(auditRef, { adminUid: options.adminUid, action, targetType: collectionName, targetId: id, details: patch, createdAt: serverTimestamp() });
+  });
+}
+
+function Modal({ title, onClose, children }) {
+  return <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={(e) => e.target === e.currentTarget && onClose()}><div className="modal"><div className="row-between"><h2>{title}</h2><button className="icon-btn" onClick={onClose} aria-label="Close">×</button></div>{children}</div></div>;
+}
+function useSearch(rows, keys) {
+  const [term, setTerm] = useState("");
+  return { term, setTerm, filtered: rows.filter((r) => keys.some((k) => String(r[k] || "").toLowerCase().includes(term.toLowerCase()))) };
+}
+function SearchInput({ value, onChange, placeholder = "Search…" }) { return <div className="search"><Search size={16} /><input value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} /></div>; }
+function downloadCsv(filename, rows) {
+  if (!rows.length) return;
+  const keys = [...new Set(rows.flatMap((r) => Object.keys(r)))];
+  const esc = (v) => `"${String(v ?? "").replaceAll('"', '""')}"`;
+  const csv = [keys.map(esc).join(","), ...rows.map((r) => keys.map((k) => esc(typeof r[k] === "object" ? JSON.stringify(r[k]) : r[k])).join(","))].join("\n");
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); const a = document.createElement("a"); a.href = url; a.download = filename; a.click(); URL.revokeObjectURL(url);
+}
+
+export function AdminDashboard() {
+  const users = useCollection("users"), drivers = useCollection("drivers"), bookings = useCollection("bookings"), deliveries = useCollection("deliveries"), payments = useCollection("payments");
+  const loading = users.loading || drivers.loading || bookings.loading || deliveries.loading || payments.loading;
+  const error = users.error || drivers.error || bookings.error || deliveries.error || payments.error;
+  const approvedDrivers = drivers.rows.filter((d) => d.verificationStatus === "approved").length;
+  const pendingDrivers = drivers.rows.filter((d) => ["pending", "under_review"].includes(d.verificationStatus)).length;
+  const activeTrips = bookings.rows.filter((b) => activeStatuses.includes(b.status)).length;
+  const completed = bookings.rows.filter((b) => b.status === "completed");
+  const cancelled = bookings.rows.filter((b) => b.status === "cancelled").length;
+  const revenue = payments.rows.filter((p) => p.status === "approved").reduce((s, p) => s + (p.amount || 0), 0) + completed.filter((b) => b.paymentMethod === "cash" && b.paymentStatus !== "approved").reduce((s, b) => s + (b.fare || 0), 0);
+  const commission = completed.reduce((s, b) => s + (b.commission || 0), 0);
+  const pendingPayments = payments.rows.filter((p) => ["pending", "under_review"].includes(p.status)).length;
+  const stats = [
+    [Users, "Total users", users.rows.length], [Car, "Total drivers", drivers.rows.length], [FileCheck, "Approved drivers", approvedDrivers], [FileCheck, "Pending applications", pendingDrivers],
+    [Car, "Active trips", activeTrips], [CheckCircle2, "Completed trips", completed.length], [XCircle, "Cancelled trips", cancelled], [Package, "Active deliveries", deliveries.rows.filter((d) => deliveryActive.includes(d.status)).length],
+    [Wallet, "Recorded revenue", fmtZMW(revenue)], [CreditCard, "CMT commissions", fmtZMW(commission)], [CreditCard, "Pending payments", pendingPayments],
+  ];
+  return <div className="page"><div className="row-between"><div><h1>Administrator overview</h1><p className="muted">Live operational and financial totals from Firestore.</p></div><Badge tone="danger"><ShieldCheck size={13} /> Admin only</Badge></div><ErrorBox msg={error} />{loading ? <div className="stats-grid">{stats.map(([Icon, label], i) => <div className="stat skeleton" key={i} />)}</div> : <div className="stats-grid">{stats.map(([Icon, label, value]) => <div className="stat" key={label}><Icon size={22} /><span>{label}</span><b>{value}</b></div>)}</div>}
+    <div className="grid-2"><div className="card"><h2>Needs attention</h2><ul className="plain-list"><li>{pendingDrivers} driver application(s) awaiting review</li><li>{pendingPayments} manual payment(s) awaiting verification</li><li>{deliveries.rows.filter((d) => d.status === "pending").length} delivery request(s) waiting for a courier</li><li>{bookings.rows.filter((b) => b.status === "requested").length} ride request(s) waiting for a driver</li></ul></div><div className="card"><h2>Security</h2><p className="muted">Administrator access comes from <code>users/{'{uid}'}.role</code>. Role changes are observed live and every financial action is written to the audit log.</p></div></div>
+  </div>;
+}
+
+export function AdminUsers() {
+  const { user } = useAuth(); const { rows, error } = useCollection("users"); const { term, setTerm, filtered } = useSearch(rows, ["fullName", "email", "phone", "role"]);
+  const [selected, setSelected] = useState(null), [form, setForm] = useState({}), [msg, setMsg] = useState(""), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
+  const edit = (u) => { setSelected(u); setForm({ fullName: u.fullName || "", phone: u.phone || "", role: u.role || "user", status: u.status || "active" }); setMsg(""); setErr(""); };
+  const save = async () => {
+    if (!selected) return; setBusy(true); setErr("");
+    try {
+      if (selected.id === user.uid && (form.role !== selected.role || form.status !== selected.status)) throw new Error("You cannot change your own role or status. Ask another administrator.");
+      await adminTransaction("users", selected.id, { fullName: form.fullName, phone: form.phone, role: form.role, status: form.status }, "user.update", { adminUid: user.uid });
+      setMsg("User updated. Role changes take effect immediately for the signed-in user."); setSelected(null);
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  const quick = async (u, status) => { if (u.id === user.uid) return setErr("You cannot suspend or activate your own administrator account."); if (!confirm(`${status === "suspended" ? "Suspend" : "Activate"} ${u.fullName || u.email}?`)) return; try { await adminTransaction("users", u.id, { status }, "user.status", { adminUid: user.uid }); setMsg("Account status updated."); } catch (e) { setErr(e.message); } };
+  return <div className="page"><h1><Users size={25} /> User management</h1><ErrorBox msg={error} /><SuccessBox msg={msg} /><ErrorBox msg={err} /><SearchInput value={term} onChange={setTerm} placeholder="Search name, email, phone or role" />
+    <div className="table-wrap"><table><thead><tr><th>User</th><th>Contact</th><th>Role</th><th>Status</th><th>Joined</th><th>Actions</th></tr></thead><tbody>{filtered.map((u) => <tr key={u.id}><td><b>{u.fullName || "Unnamed"}</b><small>{u.id}</small></td><td>{u.email}<br />{u.phone}</td><td><Badge tone={u.role === "admin" ? "danger" : "info"}>{u.role}</Badge></td><td><Badge tone={statusTone(u.status)}>{u.status}</Badge></td><td>{fmtDate(u.createdAt)}</td><td><div className="row"><button className="btn ghost sm" onClick={() => edit(u)}>Edit</button><button className="btn danger-ghost sm" onClick={() => quick(u, u.status === "suspended" ? "active" : "suspended")}>{u.status === "suspended" ? "Activate" : "Suspend"}</button></div></td></tr>)}</tbody></table></div>
+    {selected && <Modal title="Edit user" onClose={() => setSelected(null)}><div className="form"><label>Full name<input value={form.fullName} onChange={(e) => setForm({ ...form, fullName: e.target.value })} /></label><label>Phone<input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} /></label><label>Role<select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}><option value="user">user</option><option value="driver">driver</option><option value="admin">admin</option></select></label><label>Status<select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}><option value="active">active</option><option value="suspended">suspended</option><option value="deleted">deleted</option></select></label><p className="muted">Roles are never set by the browser during registration. Only an administrator can change them.</p><button className="btn primary" onClick={save} disabled={busy}>{busy ? <Spinner /> : "Save & audit"}</button></div></Modal>}
+  </div>;
+}
+
+export function AdminDrivers() {
+  const { user } = useAuth(); const { rows, error } = useCollection("drivers"); const { term, setTerm, filtered } = useSearch(rows, ["fullName", "email", "phone", "plate", "verificationStatus"]);
+  const [selected, setSelected] = useState(null), [msg, setMsg] = useState(""), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
+  const review = async (status) => {
+    if (!selected) return; if (["rejected", "suspended", "deactivated"].includes(status) && !confirm(`Mark this driver ${status}?`)) return;
+    setBusy(true); setErr("");
+    try {
+      await adminTransaction("drivers", selected.id, { verificationStatus: status, reviewedBy: user.uid, reviewedAt: serverTimestamp(), ...(status === "suspended" ? { isOnline: false } : {}) }, `driver.${status}`, {
+        adminUid: user.uid,
+        tx: async (tx, data) => {
+          tx.update(doc(db, "users", selected.id), { status: status === "suspended" ? "suspended" : "active" });
+          const n = doc(collection(db, "notifications")); tx.set(n, { userId: selected.id, title: `Driver application ${status}`, body: `CMT updated your driver verification status to ${status}.`, read: false, createdAt: serverTimestamp() });
+        },
+      });
+      setMsg(`Driver marked ${status}.`); setSelected(null);
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  const reviewVehicle = async (status) => {
+    if (!selected) return;
+    try { await adminTransaction("vehicles", selected.id, { verificationStatus: status, reviewedBy: user.uid, reviewedAt: serverTimestamp() }, `vehicle.${status}`, { adminUid: user.uid }); setMsg(`Vehicle marked ${status}.`); } catch (e) { setErr(e.message); }
+  };
+  return <div className="page"><h1><FileCheck size={25} /> Driver management</h1><ErrorBox msg={error} /><SuccessBox msg={msg} /><ErrorBox msg={err} /><SearchInput value={term} onChange={setTerm} placeholder="Search drivers, plates or status" />
+    <div className="table-wrap"><table><thead><tr><th>Driver</th><th>Category / plate</th><th>Verification</th><th>Rating</th><th>Documents</th><th>Review</th></tr></thead><tbody>{filtered.map((d) => <tr key={d.id}><td><b>{d.fullName}</b><small>{d.email} · {d.phone}</small></td><td>{d.category}<br />{d.plate || "No plate"}</td><td><Badge tone={statusTone(d.verificationStatus)}>{d.verificationStatus}</Badge></td><td>{d.rating || "—"} ({d.ratingCount || 0})</td><td>{d.licenceDocUrl ? <a href={d.licenceDocUrl} target="_blank" rel="noreferrer">Licence / ID</a> : "—"}{d.vehiclePhotoUrl && <> · <a href={d.vehiclePhotoUrl} target="_blank" rel="noreferrer">Vehicle</a></>}</td><td><button className="btn ghost sm" onClick={() => setSelected(d)}>Review</button></td></tr>)}</tbody></table></div>
+    {selected && <Modal title={`Review ${selected.fullName}`} onClose={() => setSelected(null)}><div className="driver-review"><p><b>National ID:</b> {selected.nationalId || "—"}</p><p><b>Licence:</b> {selected.licenceNo || "—"}</p><p><b>Emergency contact:</b> {selected.emergencyContact || "—"}</p>{selected.profilePhotoUrl && <img className="review-photo" src={optimized(selected.profilePhotoUrl, 300)} alt="Driver profile" />}{selected.licenceDocUrl && <a className="btn secondary" href={selected.licenceDocUrl} target="_blank" rel="noreferrer"><Eye size={15} /> Open verification document</a>}<div className="row">{["approved", "under_review", "rejected", "suspended", "deactivated"].map((s) => <button key={s} className={s === "approved" ? "btn primary sm" : "btn ghost sm"} onClick={() => review(s)} disabled={busy}>{s.replaceAll("_", " ")}</button>)}</div><h3>Vehicle verification</h3><div className="row"><button className="btn primary sm" onClick={() => reviewVehicle("approved")}>Approve vehicle</button><button className="btn danger-ghost sm" onClick={() => reviewVehicle("rejected")}>Reject vehicle</button></div></div></Modal>}
+  </div>;
+}
+
+export function AdminBookings() {
+  const { user } = useAuth(); const { rows, error } = useCollection("bookings"); const { term, setTerm, filtered } = useSearch(rows, ["ref", "passengerName", "driverName", "destinationName"]);
+  const [status, setStatus] = useState("all"), [selected, setSelected] = useState(null), [selectedPin, setSelectedPin] = useState(""), [msg, setMsg] = useState(""), [err, setErr] = useState("");
+  const visible = filtered.filter((b) => status === "all" || b.status === status);
+  const open = async (b) => { setSelected(b); setSelectedPin(b.pin || ""); const snap = await getDoc(doc(db, "booking_pins", b.id)); if (snap.exists()) setSelectedPin(snap.data().pin); };
+  const cancel = async () => { if (!selected || !confirm("Cancel this booking?")) return; try { await adminTransaction("bookings", selected.id, { status: "cancelled", cancelledBy: user.uid, cancellationReason: "Administrator investigation" }, "booking.cancelled", { adminUid: user.uid, tx: async (tx, data) => { const lockRef = doc(db, "booking_locks", data.passengerId); const lock = await tx.get(lockRef); if (lock.exists() && lock.data().bookingId === selected.id) tx.update(lockRef, { status: "cancelled", updatedAt: serverTimestamp() }); } }); setMsg("Booking cancelled and audited."); setSelected(null); } catch (e) { setErr(e.message); } };
+  return <div className="page"><h1><Car size={25} /> Booking management</h1><ErrorBox msg={error} /><SuccessBox msg={msg} /><ErrorBox msg={err} /><div className="row"><SearchInput value={term} onChange={setTerm} placeholder="Search reference, passenger or driver" /><select value={status} onChange={(e) => setStatus(e.target.value)}><option value="all">All statuses</option>{["requested", "accepted", "arriving_at_pickup", "arrived_at_pickup", "in_progress", "completed", "cancelled"].map((s) => <option key={s}>{s}</option>)}</select></div>
+    <div className="table-wrap"><table><thead><tr><th>Reference</th><th>Passenger</th><th>Driver</th><th>Route</th><th>Fare</th><th>Status</th><th>Payment</th><th></th></tr></thead><tbody>{visible.map((b) => <tr key={b.id}><td>{b.ref}</td><td>{b.passengerName}</td><td>{b.driverName || "Unassigned"}</td><td>{b.destinationName || "—"}</td><td>{fmtZMW(b.fare)}</td><td><Badge tone={statusTone(b.status)}>{b.status.replaceAll("_", " ")}</Badge></td><td>{b.paymentStatus}</td><td><button className="btn ghost sm" onClick={() => open(b)}>Details</button></td></tr>)}</tbody></table></div>
+    {selected && <Modal title={`Booking ${selected.ref}`} onClose={() => setSelected(null)}><div className="details"><p><b>Status:</b> {selected.status}</p><p><b>Passenger:</b> {selected.passengerName} ({selected.passengerId})</p><p><b>Driver:</b> {selected.driverName || "Unassigned"} {selected.driverPhone && `· ${selected.driverPhone}`}</p><p><b>Pickup:</b> {selected.pickup?.lat}, {selected.pickup?.lng}</p><p><b>Destination:</b> {selected.destinationName || `${selected.destination?.lat}, ${selected.destination?.lng}`}</p><p><b>Distance / fare:</b> {selected.distanceKm} km · {fmtZMW(selected.fare)}</p><p><b>Trip PIN:</b> {selectedPin || selected.pin || "—"}</p><p><b>Payment:</b> {selected.paymentMethod} · {selected.paymentStatus}</p><p><b>Created:</b> {fmtDate(selected.createdAt)}</p>{selected.status !== "cancelled" && selected.status !== "completed" && <button className="btn danger" onClick={cancel}>Cancel booking</button>}</div></Modal>}
+  </div>;
+}
+
+export function AdminPayments() {
+  const { user } = useAuth(); const payments = useCollection("payments"), withdrawals = useCollection("withdrawals");
+  const { term, setTerm, filtered } = useSearch(payments.rows, ["ref", "reference", "userId", "method"]); const [method, setMethod] = useState("all"), [status, setStatus] = useState("all"), [selected, setSelected] = useState(null), [reason, setReason] = useState(""), [msg, setMsg] = useState(""), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
+  const visible = filtered.filter((p) => (method === "all" || p.method === method) && (status === "all" || p.status === status));
+  const decide = async (next) => {
+    if (!selected) return; if (next === "rejected" && !reason.trim()) return setErr("Enter a rejection reason."); if (!confirm(`Mark this payment ${next}? This will be audited.`)) return;
+    setBusy(true); setErr("");
+    try {
+      const payment = selected;
+      await runTransaction(db, async (tx) => {
+        const ref = doc(db, "payments", payment.id); const snap = await tx.get(ref); if (!snap.exists()) throw new Error("Payment not found");
+        const data = snap.data();
+        if (data.status === "refunded") throw new Error("A refunded payment cannot be changed");
+        if (data.status === "approved" && next !== "approved") throw new Error("Approved payments must be refunded instead of rejected");
+        const relatedRef = data.bookingId ? doc(db, "bookings", data.bookingId) : data.deliveryId ? doc(db, "deliveries", data.deliveryId) : null;
+        const relatedSnap = relatedRef ? await tx.get(relatedRef) : null;
+        const shouldCredit = data.type === "wallet_topup" && next === "approved" && data.status !== "approved";
+        const walletRef = shouldCredit ? doc(db, "wallets", data.userId) : null;
+        const walletSnap = walletRef ? await tx.get(walletRef) : null;
+        const patch = { status: next, reviewedBy: user.uid, reviewedAt: serverTimestamp(), ...(next === "rejected" ? { rejectionReason: reason } : {}) };
+        tx.update(ref, patch);
+        if (relatedSnap?.exists()) tx.update(relatedRef, { paymentStatus: next });
+        if (shouldCredit) {
+          tx.set(walletRef, { userId: data.userId, balance: (walletSnap.exists() ? walletSnap.data().balance || 0 : 0) + (data.amount || 0), updatedAt: serverTimestamp() }, { merge: true });
+          tx.set(doc(collection(db, "wallet_transactions")), { userId: data.userId, amount: data.amount, type: "wallet_topup", paymentId: payment.id, createdAt: serverTimestamp() });
+        }
+        const n = doc(collection(db, "notifications")); tx.set(n, { userId: data.userId, title: `Payment ${next}`, body: next === "approved" ? `Your payment for ${data.ref || "CMT"} was approved.` : `Your payment for ${data.ref || "CMT"} was rejected${reason ? `: ${reason}` : "."}`, read: false, createdAt: serverTimestamp() });
+        const a = doc(collection(db, "audit_logs")); tx.set(a, { adminUid: user.uid, action: `payment.${next}`, targetType: "payments", targetId: payment.id, details: { ...patch, bookingId: data.bookingId || null, deliveryId: data.deliveryId || null }, createdAt: serverTimestamp() });
+      });
+      setMsg(`Payment marked ${next}. Customer notified and action audited.`); setSelected(null); setReason("");
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  const refund = async (p) => {
+    if (!confirm(`Record a refund of ${fmtZMW(p.amount)} for ${p.ref}?`)) return;
+    setBusy(true); setErr("");
+    try {
+      await runTransaction(db, async (tx) => {
+        const ref = doc(db, "payments", p.id); const snap = await tx.get(ref); if (!snap.exists()) throw new Error("Payment not found");
+        const data = snap.data();
+        const walletRef = doc(db, "wallets", data.userId), ws = await tx.get(walletRef);
+        const bookingRef = data.bookingId ? doc(db, "bookings", data.bookingId) : data.deliveryId ? doc(db, "deliveries", data.deliveryId) : null;
+        const bookingSnap = bookingRef ? await tx.get(bookingRef) : null;
+        const isTopup = data.type === "wallet_topup";
+        const currentBalance = ws.exists() ? ws.data().balance || 0 : 0;
+        if (isTopup && currentBalance < (data.amount || 0)) throw new Error("Wallet balance is insufficient for this top-up reversal");
+        const delta = isTopup ? -(data.amount || 0) : (data.amount || 0);
+        tx.update(ref, { status: "refunded", refundedBy: user.uid, refundedAt: serverTimestamp() });
+        if (bookingSnap?.exists()) tx.update(bookingRef, { paymentStatus: "refunded" });
+        tx.set(walletRef, { userId: data.userId, balance: currentBalance + delta, updatedAt: serverTimestamp() }, { merge: true });
+        const wt = doc(collection(db, "wallet_transactions")); tx.set(wt, { userId: data.userId, amount: delta, type: isTopup ? "wallet_topup_refund" : "refund", paymentId: p.id, createdAt: serverTimestamp() });
+        const a = doc(collection(db, "audit_logs")); tx.set(a, { adminUid: user.uid, action: "payment.refunded", targetType: "payments", targetId: p.id, details: { amount: data.amount }, createdAt: serverTimestamp() });
+        const n = doc(collection(db, "notifications")); tx.set(n, { userId: data.userId, title: "Payment refunded", body: isTopup ? `Your wallet top-up of ${fmtZMW(data.amount)} was reversed.` : `${fmtZMW(data.amount)} was refunded to your CMT wallet.`, read: false, createdAt: serverTimestamp() });
+      });
+      setMsg("Refund recorded in the wallet and audit log.");
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  const reviewWithdrawal = async (w, next) => { if (!confirm(`Mark withdrawal ${next}?`)) return; try { await adminTransaction("withdrawals", w.id, { status: next, reviewedBy: user.uid, reviewedAt: serverTimestamp() }, `withdrawal.${next}`, { adminUid: user.uid }); setMsg("Withdrawal updated."); } catch (e) { setErr(e.message); } };
+  return <div className="page"><h1><CreditCard size={25} /> Payment management</h1><ErrorBox msg={payments.error} /><SuccessBox msg={msg} /><ErrorBox msg={err} />
+    <div className="row"><SearchInput value={term} onChange={setTerm} placeholder="Search reference, transaction ID or user" /><select value={method} onChange={(e) => setMethod(e.target.value)}><option value="all">All methods</option>{PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m.replaceAll("_", " ")}</option>)}</select><select value={status} onChange={(e) => setStatus(e.target.value)}><option value="all">All statuses</option>{["pending", "under_review", "approved", "rejected", "refunded", "cancelled"].map((s) => <option key={s}>{s}</option>)}</select><button className="btn secondary" onClick={() => downloadCsv("cmt-payments.csv", visible)}><Download size={16} /> Export CSV</button></div>
+    <div className="table-wrap"><table><thead><tr><th>Booking / ref</th><th>User</th><th>Amount</th><th>Method</th><th>Reference</th><th>Status</th><th>Proof</th><th>Actions</th></tr></thead><tbody>{visible.map((p) => <tr key={p.id}><td>{p.ref || p.id}</td><td>{p.userId}</td><td>{fmtZMW(p.amount)}</td><td>{p.method.replaceAll("_", " ")}</td><td>{p.reference || "—"}</td><td><Badge tone={statusTone(p.status)}>{p.status}</Badge></td><td>{p.proofUrl ? <a href={p.proofUrl} target="_blank" rel="noreferrer"><Eye size={15} /> View proof</a> : "—"}</td><td><div className="row"><button className="btn ghost sm" onClick={() => { setSelected(p); setReason(""); }}>Review</button>{p.status === "approved" && <button className="btn danger-ghost sm" onClick={() => refund(p)} disabled={busy}>Refund</button>}</div></td></tr>)}</tbody></table></div>
+    {selected && <Modal title={`Verify ${selected.ref || selected.id}`} onClose={() => setSelected(null)}><div className="details"><p><b>Amount:</b> {fmtZMW(selected.amount)} · <b>Method:</b> {selected.method.replaceAll("_", " ")}</p><p><b>User:</b> {selected.userId}</p><p><b>Reference:</b> {selected.reference || "—"}</p>{selected.proofUrl && <a className="btn secondary" href={selected.proofUrl} target="_blank" rel="noreferrer"><Eye size={15} /> Open payment proof</a>}<label>Rejection reason (required for rejection)<textarea rows={3} value={reason} onChange={(e) => setReason(e.target.value)} /></label><div className="row"><button className="btn primary" onClick={() => decide("approved")} disabled={busy}><CheckCircle2 size={15} /> Approve</button><button className="btn danger" onClick={() => decide("rejected")} disabled={busy}><XCircle size={15} /> Reject</button><button className="btn ghost" onClick={() => decide("under_review")} disabled={busy}>Under review</button></div><p className="muted">Approving never happens automatically. The decision, reviewer and reason are stored in audit_logs.</p></div></Modal>}
+    <h2>Driver withdrawals</h2><div className="table-wrap"><table><thead><tr><th>Driver</th><th>Amount</th><th>Status</th><th>Date</th><th>Actions</th></tr></thead><tbody>{sorted(withdrawals.rows).map((w) => <tr key={w.id}><td>{w.driverName || w.driverId}</td><td>{fmtZMW(w.amount)}</td><td><Badge tone={statusTone(w.status)}>{w.status}</Badge></td><td>{fmtDate(w.createdAt)}</td><td><div className="row"><button className="btn primary sm" onClick={() => reviewWithdrawal(w, "approved")}>Approve</button><button className="btn danger-ghost sm" onClick={() => reviewWithdrawal(w, "rejected")}>Reject</button></div></td></tr>)}</tbody></table></div>
+  </div>;
+}
+
+export function AdminPricing() {
+  const { user } = useAuth(); const [pricing, setPricing] = useState(DEFAULT_PRICING), [settings, setSettings] = useState(DEFAULT_PAYMENT_SETTINGS), [msg, setMsg] = useState(""), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [area, setArea] = useState({ name: "Chama", lat: -11.8333, lng: 31.9167, radiusKm: 15 });
+  useEffect(() => { getPricingRules().then((p) => setPricing({ ...DEFAULT_PRICING, ...p })); getPaymentSettings().then((s) => setSettings({ ...DEFAULT_PAYMENT_SETTINGS, ...s })); }, []);
+  const field = (cat, key, value) => setPricing((p) => ({ ...p, [cat]: { ...p[cat], [key]: Number(value) } }));
+  const save = async () => {
+    setBusy(true); setErr("");
+    try { await setDoc(doc(db, "pricing_rules", "default"), { ...pricing, updatedBy: user.uid, updatedAt: serverTimestamp() }, { merge: true }); await setDoc(doc(db, "payment_settings", "default"), { ...settings, updatedBy: user.uid, updatedAt: serverTimestamp() }, { merge: true }); await audit(user.uid, "pricing.payment_settings.updated", "settings", "default", { pricing: true, paymentSettings: true }); setMsg("Pricing and payment settings saved. New bookings use these rules."); } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  const addArea = async () => { try { await addDoc(collection(db, "service_areas"), { ...area, lat: Number(area.lat), lng: Number(area.lng), radiusKm: Number(area.radiusKm), active: true, createdAt: serverTimestamp() }); await audit(user.uid, "service_area.created", "service_areas", area.name, area); setMsg("Service area added."); } catch (e) { setErr(e.message); } };
+  return <div className="page"><h1><Tag size={25} /> Pricing &amp; payment settings</h1><ErrorBox msg={err} /><SuccessBox msg={msg} />
+    <div className="card"><h2>Category pricing (ZMW)</h2><div className="table-wrap"><table><thead><tr><th>Category</th><th>Base</th><th>Per km</th><th>Per minute</th><th>Minimum</th><th>Waiting / min</th><th>Cancellation</th><th>Commission %</th></tr></thead><tbody>{Object.keys(pricing).filter((k) => ["car", "moto", "bicycle", "delivery"].includes(k)).map((cat) => <tr key={cat}><td><b>{cat}</b></td>{[["baseFare", "Base"], ["perKm", "Km"], ["perMinute", "Minute"], ["minimumFare", "Minimum"], ["waitingPerMinute", "Waiting"], ["cancellationFee", "Cancellation"], ["commissionRate", "Commission"]].map(([key]) => <td key={key}><input className="table-input" type="number" step="0.01" value={pricing[cat]?.[key] ?? 0} onChange={(e) => field(cat, key, e.target.value)} /></td>)}</tr>)}</tbody></table></div><p className="muted">Commission is stored as a decimal (0.15 = 15%). Existing bookings keep their quoted fare.</p></div>
+    <div className="card"><h2>Manual payment instructions</h2><p className="muted">Only enter real CMT merchant details here. Private credentials must never be stored in the browser or Firestore.</p><div className="form"><label>Currency<input value={settings.currency} onChange={(e) => setSettings({ ...settings, currency: e.target.value })} /></label>{PAYMENT_METHODS.map((m) => <label key={m}>{m.replaceAll("_", " ")} instructions<textarea rows={2} value={settings.instructions?.[m] || ""} onChange={(e) => setSettings({ ...settings, instructions: { ...settings.instructions, [m]: e.target.value } })} /></label>)}<label className="check"><input type="checkbox" checked={!!settings.requireProof} onChange={(e) => setSettings({ ...settings, requireProof: e.target.checked })} /> Require payment proof</label><label className="check"><input type="checkbox" checked={!!settings.requireReference} onChange={(e) => setSettings({ ...settings, requireReference: e.target.checked })} /> Require payment reference</label><button className="btn primary" onClick={save} disabled={busy}>{busy ? <Spinner /> : "Save all settings & audit"}</button></div></div>
+    <div className="card"><h2>Service areas</h2><div className="form"><label>Area name<input value={area.name} onChange={(e) => setArea({ ...area, name: e.target.value })} /></label><div className="row"><label>Latitude<input type="number" step="any" value={area.lat} onChange={(e) => setArea({ ...area, lat: e.target.value })} /></label><label>Longitude<input type="number" step="any" value={area.lng} onChange={(e) => setArea({ ...area, lng: e.target.value })} /></label><label>Radius (km)<input type="number" value={area.radiusKm} onChange={(e) => setArea({ ...area, radiusKm: e.target.value })} /></label></div><button className="btn secondary" onClick={addArea}><Plus size={15} /> Add service area</button></div></div>
+  </div>;
+}
+
+export function AdminNotifications() {
+  const { user } = useAuth(); const [form, setForm] = useState({ audience: "all", title: "", body: "" }), [banner, setBanner] = useState(null), [msg, setMsg] = useState(""), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
+  const send = async () => {
+    if (!form.title.trim() || !form.body.trim()) return setErr("Title and message are required.");
+    setBusy(true); setErr("");
+    try {
+      const snap = await getDocs(collection(db, "users")); const recipients = snap.docs.map((d) => d.data()).filter((u) => u.uid && (form.audience === "all" || u.role === form.audience));
+      for (let i = 0; i < recipients.length; i += 400) { const batch = writeBatch(db); recipients.slice(i, i + 400).forEach((u) => { const ref = doc(collection(db, "notifications")); batch.set(ref, { userId: u.uid, title: form.title, body: form.body, audience: form.audience, read: false, createdAt: serverTimestamp() }); }); await batch.commit(); }
+      await audit(user.uid, "notification.broadcast", "notifications", form.audience, { title: form.title, recipients: recipients.length }); setMsg(`Announcement sent to ${recipients.length} recipient(s).`); setForm({ ...form, title: "", body: "" });
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  const uploadBanner = async () => {
+    if (!banner) return setErr("Choose a banner image first.");
+    setBusy(true); setErr("");
+    try {
+      const up = await uploadToCloudinary(banner, FOLDERS.banners);
+      await addDoc(collection(db, "promotions"), { type: "banner", title: form.title.trim() || "CMT promotion", body: form.body.trim(), imageUrl: up.url, publicId: up.publicId, active: true, createdAt: serverTimestamp() });
+      await audit(user.uid, "promotion.banner.created", "promotions", up.publicId, { title: form.title }); setMsg("Banner uploaded to Cloudinary and published."); setBanner(null);
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  return <div className="page"><h1><Megaphone size={25} /> Notifications &amp; announcements</h1><ErrorBox msg={err} /><SuccessBox msg={msg} /><div className="card" style={{ maxWidth: 640 }}><div className="form"><label>Audience<select value={form.audience} onChange={(e) => setForm({ ...form, audience: e.target.value })}><option value="all">All users</option><option value="user">Passengers</option><option value="driver">Drivers</option><option value="admin">Administrators</option></select></label><label>Title<input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} /></label><label>Message<textarea rows={5} value={form.body} onChange={(e) => setForm({ ...form, body: e.target.value })} /></label><button className="btn primary" onClick={send} disabled={busy}>{busy ? <Spinner /> : "Publish announcement"}</button><p className="muted">In-app notifications are stored in Firestore. FCM push is enabled where the browser supports it.</p></div></div><div className="card" style={{ maxWidth: 640 }}><h2>Promotional banner</h2><p className="muted">Upload an optimized image to Cloudinary. It will appear on the public CMT landing page.</p><div className="form"><label>Banner image<input type="file" accept="image/*" onChange={(e) => setBanner(e.target.files[0])} /></label><button className="btn secondary" onClick={uploadBanner} disabled={busy || !banner}>{busy ? <Spinner /> : "Upload & publish banner"}</button></div></div></div>;
+}
+
+export function AdminReports() {
+  const bookings = useCollection("bookings"), deliveries = useCollection("deliveries"), payments = useCollection("payments"), drivers = useCollection("drivers");
+  const [period, setPeriod] = useState("weekly"), [err, setErr] = useState("");
+  const since = useMemo(() => { const d = new Date(); if (period === "daily") d.setDate(d.getDate() - 1); else if (period === "weekly") d.setDate(d.getDate() - 7); else d.setMonth(d.getMonth() - 1); return d; }, [period]);
+  const inPeriod = (r) => { const d = dateOf(r.completedAt || r.deliveredAt || r.createdAt); return d && d >= since; };
+  const rides = bookings.rows.filter((b) => inPeriod(b) && b.status === "completed"), drops = deliveries.rows.filter((d) => inPeriod(d) && d.status === "delivered"), pays = payments.rows.filter((p) => inPeriod(p) && p.status === "approved");
+  const revenue = pays.reduce((s, p) => s + (p.amount || 0), 0) + rides.filter((r) => r.paymentMethod === "cash" && r.paymentStatus !== "approved").reduce((s, r) => s + (r.fare || 0), 0);
+  const commission = rides.reduce((s, r) => s + (r.commission || 0), 0) + drops.reduce((s, d) => s + (d.commission || 0), 0);
+  const performance = drivers.rows.map((d) => { const ts = rides.filter((r) => r.driverId === d.id); return { driver: d.fullName, trips: ts.length, gross: ts.reduce((s, r) => s + (r.fare || 0), 0), commission: ts.reduce((s, r) => s + (r.commission || 0), 0), rating: d.rating || 0 }; });
+  return <div className="page"><h1><BarChart3 size={25} /> Reports</h1><ErrorBox msg={err} /><div className="row"><label>Period<select value={period} onChange={(e) => setPeriod(e.target.value)}><option value="daily">Last 24 hours</option><option value="weekly">Last 7 days</option><option value="monthly">Last 30 days</option></select></label><button className="btn secondary" onClick={() => downloadCsv(`cmt-${period}-report.csv`, [{ period, rides: rides.length, deliveries: drops.length, revenue, commission }, ...performance.map((p) => ({ ...p, period }))])}><Download size={16} /> Export report</button></div>
+    <div className="stats-grid"><div className="stat"><span>Completed rides</span><b>{rides.length}</b></div><div className="stat"><span>Delivered parcels</span><b>{drops.length}</b></div><div className="stat"><span>Recorded revenue</span><b>{fmtZMW(revenue)}</b></div><div className="stat"><span>CMT commission</span><b>{fmtZMW(commission)}</b></div></div>
+    <h2>Driver performance</h2><div className="table-wrap"><table><thead><tr><th>Driver</th><th>Trips</th><th>Gross</th><th>Commission</th><th>Rating</th></tr></thead><tbody>{performance.map((p) => <tr key={p.driver}><td>{p.driver}</td><td>{p.trips}</td><td>{fmtZMW(p.gross)}</td><td>{fmtZMW(p.commission)}</td><td>{p.rating}</td></tr>)}</tbody></table></div>
+    <h2>Ride report</h2><div className="table-wrap"><table><thead><tr><th>Ref</th><th>Passenger</th><th>Driver</th><th>Fare</th><th>Payment</th><th>Date</th></tr></thead><tbody>{rides.map((r) => <tr key={r.id}><td>{r.ref}</td><td>{r.passengerName}</td><td>{r.driverName}</td><td>{fmtZMW(r.fare)}</td><td>{r.paymentStatus}</td><td>{fmtDate(r.createdAt)}</td></tr>)}</tbody></table></div>
+  </div>;
+}
+
+export function AdminSupport() {
+  const { user } = useAuth(); const tickets = useCollection("support_tickets"), complaints = useCollection("complaints"); const [msg, setMsg] = useState(""), [err, setErr] = useState("");
+  const update = async (kind, row, patch) => { try { await adminTransaction(kind, row.id, { ...patch, updatedAt: serverTimestamp() }, `${kind}.updated`, { adminUid: user.uid }); setMsg("Ticket updated."); } catch (e) { setErr(e.message); } };
+  return <div className="page"><h1><LifeBuoy size={25} /> Support &amp; complaints</h1><SuccessBox msg={msg} /><ErrorBox msg={err} /><h2>Support tickets</h2>{tickets.rows.length === 0 ? <Empty title="No tickets" /> : tickets.rows.map((t) => <div className="card" key={t.id}><div className="row-between"><b>{t.subject}</b><Badge tone={statusTone(t.status)}>{t.status}</Badge></div><p>{t.message}</p><small className="muted">{t.userId} · {fmtDate(t.createdAt)}</small><div className="row"><select value={t.status} onChange={(e) => update("support_tickets", t, { status: e.target.value })}><option value="open">open</option><option value="in_progress">in progress</option><option value="resolved">resolved</option><option value="closed">closed</option></select></div></div>)}<h2>Complaints</h2>{complaints.rows.length === 0 ? <Empty title="No complaints" /> : complaints.rows.map((c) => <div className="card" key={c.id}><b>{c.subject || "Complaint"}</b><p>{c.message}</p><Badge tone={statusTone(c.status)}>{c.status || "open"}</Badge><button className="btn ghost sm" onClick={() => update("complaints", c, { status: "investigating" })}>Start investigation</button><button className="btn ghost sm" onClick={() => update("complaints", c, { status: "resolved" })}>Resolve</button></div>)}</div>;
+}
+
+export function AdminDeliveries() {
+  const { user } = useAuth(); const { rows, error } = useCollection("deliveries");
+  const { term, setTerm, filtered } = useSearch(rows, ["ref", "passengerName", "recipientName", "driverName"]); const [status, setStatus] = useState("all"), [selected, setSelected] = useState(null), [selectedPin, setSelectedPin] = useState(""), [msg, setMsg] = useState(""), [err, setErr] = useState("");
+  const visible = filtered.filter((d) => status === "all" || d.status === status);
+  const open = async (d) => { setSelected(d); setSelectedPin(d.pin || ""); const snap = await getDoc(doc(db, "delivery_pins", d.id)); if (snap.exists()) setSelectedPin(snap.data().pin); };
+  const cancel = async () => { if (!selected || !confirm("Cancel this delivery?")) return; try { await adminTransaction("deliveries", selected.id, { status: "cancelled", cancelledBy: user.uid, cancellationReason: "Administrator investigation" }, "delivery.cancelled", { adminUid: user.uid, tx: async (tx, data) => { const lockRef = doc(db, "delivery_locks", data.passengerId); const lock = await tx.get(lockRef); if (lock.exists() && lock.data().deliveryId === selected.id) tx.update(lockRef, { status: "cancelled", updatedAt: serverTimestamp() }); } }); setMsg("Delivery cancelled and audited."); setSelected(null); } catch (e) { setErr(e.message); } };
+  return <div className="page"><h1><Package size={25} /> Delivery management</h1><ErrorBox msg={error} /><SuccessBox msg={msg} /><ErrorBox msg={err} /><div className="row"><SearchInput value={term} onChange={setTerm} placeholder="Search delivery, recipient or courier" /><select value={status} onChange={(e) => setStatus(e.target.value)}><option value="all">All statuses</option>{["pending", "accepted", "arriving_at_pickup", "arrived_at_pickup", "parcel_collected", "in_transit", "delivered", "cancelled"].map((s) => <option key={s}>{s}</option>)}</select></div><div className="table-wrap"><table><thead><tr><th>Reference</th><th>Passenger</th><th>Recipient</th><th>Courier</th><th>Price</th><th>Status</th><th>Payment</th><th></th></tr></thead><tbody>{visible.map((d) => <tr key={d.id}><td>{d.ref}</td><td>{d.passengerName}</td><td>{d.recipientName}<small>{d.recipientPhone}</small></td><td>{d.driverName || "Unassigned"}</td><td>{fmtZMW(d.price)}</td><td><Badge tone={statusTone(d.status)}>{d.status.replaceAll("_", " ")}</Badge></td><td>{d.paymentStatus}</td><td><button className="btn ghost sm" onClick={() => open(d)}>Details</button></td></tr>)}</tbody></table></div>
+    {selected && <Modal title={`Delivery ${selected.ref}`} onClose={() => setSelected(null)}><div className="details"><p><b>Status:</b> {selected.status}</p><p><b>Passenger:</b> {selected.passengerName} ({selected.passengerId})</p><p><b>Recipient:</b> {selected.recipientName} · {selected.recipientPhone}</p><p><b>Parcel:</b> {selected.parcelDescription}</p><p><b>Collection:</b> {selected.collectionName || `${selected.collectionPoint?.lat}, ${selected.collectionPoint?.lng}`}</p><p><b>Destination:</b> {selected.destinationName || `${selected.destination?.lat}, ${selected.destination?.lng}`}</p><p><b>Courier:</b> {selected.driverName || "Unassigned"}</p><p><b>Delivery PIN:</b> {selectedPin || selected.pin || "—"}</p><p><b>Price / payment:</b> {fmtZMW(selected.price)} · {selected.paymentStatus}</p>{selected.parcelPhotoUrl && <a className="btn secondary" href={selected.parcelPhotoUrl} target="_blank" rel="noreferrer"><Eye size={15} /> View parcel photo</a>}{selected.status !== "cancelled" && selected.status !== "delivered" && <button className="btn danger" onClick={cancel}>Cancel delivery</button>}</div></Modal>}
+  </div>;
+}
+
+export function AdminAudit() {
+  const { rows, error } = useCollection("audit_logs"); const { term, setTerm, filtered } = useSearch(rows, ["action", "targetType", "targetId", "adminUid"]);
+  return <div className="page"><h1><ScrollText size={25} /> Administrator audit log</h1><ErrorBox msg={error} /><SearchInput value={term} onChange={setTerm} placeholder="Search action, record or administrator" /><div className="table-wrap"><table><thead><tr><th>Date</th><th>Administrator</th><th>Action</th><th>Record</th><th>Details</th></tr></thead><tbody>{sorted(filtered).map((a) => <tr key={a.id}><td>{fmtDate(a.createdAt)}</td><td>{a.adminUid}</td><td><code>{a.action}</code></td><td>{a.targetType}/{a.targetId}</td><td><pre>{JSON.stringify(a.details || {}, null, 2)}</pre></td></tr>)}</tbody></table></div></div>;
+}
