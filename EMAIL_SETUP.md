@@ -4,6 +4,28 @@ CMT uses Brevo's transactional SMTP API from Firebase Cloud Functions. The brows
 
 ## 1. Configure backend values
 
+### Fastest path: setup script
+
+After §1a — you have the Brevo API key and a Brevo-verified sender — run from the repository root (requires the Firebase CLI and `firebase login`):
+
+```bash
+./scripts/setup-brevo.sh            # interactive; secret entry is hidden
+./scripts/setup-brevo.sh --dry-run  # preview masked values, changes nothing
+./scripts/setup-brevo.sh --check       # verify sender vars (+ secret names if logged in)
+```
+
+Non-interactive equivalent:
+
+```bash
+BREVO_API_KEY='paste-key-here' BREVO_SENDER_EMAIL='notifications@your-domain.tld' ./scripts/setup-brevo.sh --yes
+```
+
+The script inserts `BREVO_API_KEY` and a freshly generated `CMT_OTP_PEPPER` into Firebase Secret Manager for project `cmt-97eeb` (override with `FIREBASE_PROJECT=...`), writes only the non-secret sender email/name into the git-ignored `functions/.env`, and prints the deploy + test steps. It never prints secret values.
+
+Pepper only: `./scripts/setup-brevo.sh --pepper-only` generates and sets just `CMT_OTP_PEPPER` (no Brevo key or sender prompts). Replacing the pepper invalidates outstanding OTP codes (10-minute expiry), so users simply request new ones after rotation. Deploy Functions afterwards so they pick up the new secret version. The manual equivalent follows below.
+
+> **Do not add Brevo variables to Vercel.** CMT on Vercel is a static Vite build that only reads `VITE_*` variables, and anything `VITE_`-prefixed is baked into the public JavaScript bundle. `BREVO_API_KEY`, `CMT_OTP_PEPPER`, and `BREVO_SENDER_*` belong to the Firebase Functions environment/secrets only (see also the Vercel table in README).
+
 ### 1a. Brevo account, API key, and sender (Brevo dashboard)
 
 1. Create or sign in to the CMT Brevo account at brevo.com and complete account verification.
