@@ -40,10 +40,14 @@ export const genRef = (p) => `${p}-${Date.now().toString(36).toUpperCase()}${Mat
 export const genPin = () => String(Math.floor(1000 + Math.random() * 9000));
 
 export async function getPricingRules() {
-  try { const s = await getDoc(doc(db, "pricing_rules", "default")); return s.exists() ? s.data() : DEFAULT_PRICING; } catch { return DEFAULT_PRICING; }
+  // A missing settings document has a safe default; permission/network failures
+  // must reach the UI instead of silently quoting possibly stale prices.
+  const s = await getDoc(doc(db, "pricing_rules", "default"));
+  return s.exists() ? s.data() : DEFAULT_PRICING;
 }
 export async function getPaymentSettings() {
-  try { const s = await getDoc(doc(db, "payment_settings", "default")); return s.exists() ? s.data() : DEFAULT_PAYMENT_SETTINGS; } catch { return DEFAULT_PAYMENT_SETTINGS; }
+  const s = await getDoc(doc(db, "payment_settings", "default"));
+  return s.exists() ? s.data() : DEFAULT_PAYMENT_SETTINGS;
 }
 export async function notify(userId, title, body, data = {}) {
   if (!userId) return;

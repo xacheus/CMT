@@ -1,7 +1,7 @@
-import React, { lazy, Suspense } from "react";
+import React, { lazy } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
-import { AuthProvider, RequireRole, useAuth } from "./context/AuthContext";
+import { AuthProvider, AuthLoading, ProfileUnavailable, RequireRole, useAuth } from "./context/AuthContext";
 import { Shell } from "./components/Layout";
 import "./styles.css";
 
@@ -34,18 +34,17 @@ const AdminAudit = lazy(() => import("./pages/Admin").then((m) => ({ default: m.
 
 function RoleHome() {
   const { user, role, loading, profileReady, profileError } = useAuth();
-  if (loading || (user && !profileReady && !profileError)) return <div className="center"><div className="spinner" /></div>;
-  if (user && profileError) return <div className="center"><div className="card" style={{ maxWidth: 420 }}><h2>Profile unavailable</h2><p className="muted">{profileError}</p></div></div>;
+  if (loading || (user && !profileReady && !profileError)) return <AuthLoading />;
+  if (profileError) return <ProfileUnavailable message={profileError} />;
   if (!user) return <Landing />;
   if (role === "admin") return <Navigate to="/admin" replace />;
   if (role === "driver") return <Navigate to="/driver" replace />;
   return <RequireRole roles={["user"]}><PassengerHome /></RequireRole>;
 }
 const guard = (roles, element) => <RequireRole roles={roles}>{element}</RequireRole>;
-const loading = <div className="center"><div className="spinner" /></div>;
 
 function App() {
-  return <BrowserRouter><AuthProvider><Suspense fallback={loading}><Routes><Route element={<Shell />}>
+  return <BrowserRouter><AuthProvider><Routes><Route element={<Shell />}>
     <Route path="/" element={<RoleHome />} />
     <Route path="/login" element={<Login />} />
     <Route path="/register" element={<Register />} />
@@ -73,7 +72,7 @@ function App() {
     <Route path="/admin/support" element={guard(["admin"], <AdminSupport />)} />
     <Route path="/admin/audit" element={guard(["admin"], <AdminAudit />)} />
     <Route path="*" element={<Navigate to="/" replace />} />
-  </Route></Routes></Suspense></AuthProvider></BrowserRouter>;
+  </Route></Routes></AuthProvider></BrowserRouter>;
 }
 
 createRoot(document.getElementById("root")).render(<App />);
