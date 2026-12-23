@@ -18,18 +18,21 @@
 #   ./scripts/setup-brevo.sh              interactive (secret input hidden)
 #   ./scripts/setup-brevo.sh --dry-run    preview masked values, change nothing
 #   ./scripts/setup-brevo.sh --yes        skip the confirmation prompt
+#   ./scripts/setup-brevo.sh --pepper-only  generate + set only CMT_OTP_PEPPER
 # Non-interactive: BREVO_API_KEY=... BREVO_SENDER_EMAIL=... ./scripts/setup-brevo.sh --yes
 # Overrides: FIREBASE_PROJECT (default cmt-97eeb), CMT_OTP_PEPPER (default: generated)
 
 set -euo pipefail
 
 DRY_RUN=0
+PEPPER_ONLY=0
 ASSUME_YES="${SETUP_BREVO_YES:-0}"
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
+    --pepper-only) PEPPER_ONLY=1 ;;
     --yes) ASSUME_YES=1 ;;
-    *) echo "Unknown option: $arg (usage: setup-brevo.sh [--dry-run] [--yes])" >&2; exit 2 ;;
+    *) echo "Unknown option: $arg (usage: setup-brevo.sh [--dry-run] [--pepper-only] [--yes])" >&2; exit 2 ;;
   esac
 done
 
@@ -56,6 +59,7 @@ prompt_hidden() { # $1 = env var name, $2 = prompt label
 }
 
 # --- gather values (env first, prompt otherwise) ---
+if [ "$PEPPER_ONLY" = 0 ]; then
 prompt_hidden BREVO_API_KEY "Paste your Brevo API key (hidden)"
 if [ "${#BREVO_API_KEY}" -lt 10 ]; then
   echo "ERROR: BREVO_API_KEY looks too short — paste the full key from Brevo (Settings → SMTP & API → API Keys)." >&2
@@ -77,6 +81,7 @@ if [ -z "${BREVO_SENDER_NAME:-}" ]; then
   fi
   BREVO_SENDER_NAME="${BREVO_SENDER_NAME:-$SENDER_NAME_DEFAULT}"
 fi
+fi # PEPPER_ONLY gathering
 
 if [ -z "${CMT_OTP_PEPPER:-}" ]; then
   CMT_OTP_PEPPER="$(openssl rand -hex 32)"
@@ -87,17 +92,28 @@ fi
 
 # --- show the plan (masked) and confirm ---
 echo "Brevo environment setup — Firebase project: $PROJECT"
-echo "  BREVO_API_KEY       = $(mask "$BREVO_API_KEY")  -> Secret Manager"
+if [ "$PEPPER_ONLY" = 0 ]; then
+  echo "  BREVO_API_KEY       = $(mask "$BREVO_API_KEY")  -> Secret Manager"
+fi
 echo "  CMT_OTP_PEPPER      = $(mask "$CMT_OTP_PEPPER")  -> Secret Manager ($PEPPER_SOURCE)"
-echo "  BREVO_SENDER_EMAIL  = $BREVO_SENDER_EMAIL  -> functions/.env"
-echo "  BREVO_SENDER_NAME   = $BREVO_SENDER_NAME  -> functions/.env"
+if [ "$PEPPER_ONLY" = 1 ]; then
+  echo "  NOTE: this REPLACES any existing pepper. Outstanding OTP codes (10-minute expiry) become invalid; users request new ones."
+fi
+if [ "$PEPPER_ONLY" = 0 ]; then
+  echo "  BREVO_SENDER_EMAIL  = $BREVO_SENDER_EMAIL  -> functions/.env"
+  echo "  BREVO_SENDER_NAME   = $BREVO_SENDER_NAME  -> functions/.env"
+fi
 echo "Nothing is written to Vercel."
 
 if [ "$DRY_RUN" = 1 ]; then
   echo "[dry-run] Would run:"
-  echo "  firebase functions:secrets:set BREVO_API_KEY --project $PROJECT"
+  if [ "$PEPPER_ONLY" = 0 ]; then
+    echo "  firebase functions:secrets:set BREVO_API_KEY --project $PROJECT"
+  fi
   echo "  firebase functions:secrets:set CMT_OTP_PEPPER --project $PROJECT"
-  echo "  write BREVO_SENDER_EMAIL/BREVO_SENDER_NAME to functions/.env"
+  if [ "$PEPPER_ONLY" = 0 ]; then
+    echo "  write BREVO_SENDER_EMAIL/BREVO_SENDER_NAME to functions/.env"
+  fi
   exit 0
 fi
 
@@ -117,19 +133,25 @@ if ! firebase projects:list --json >/dev/null 2>&1; then
 fi
 
 # --- set secrets (values piped via stdin, never echoed, never in argv) ---
-printf '%s' "$BREVO_API_KEY" | firebase functions:secrets:set BREVO_API_KEY --project "$PROJECT"
+if [ "$PEPPER_ONLY" = 0 ]; then
+  printf '%s' "$BREVO_API_KEY" | firebase functions:secrets:set BREVO_API_KEY --project "$PROJECT"
+fi
 printf '%s' "$CMT_OTP_PEPPER" | firebase functions:secrets:set CMT_OTP_PEPPER --project "$PROJECT"
 unset BREVO_API_KEY CMT_OTP_PEPPER
 
 # --- write non-secret sender params to functions/.env (git-ignored) ---
-ENV_FILE="functions/.env"
-touch "$ENV_FILE"
-TMP_FILE="$(mktemp)"
-grep -vE '^(BREVO_SENDER_EMAIL|BREVO_SENDER_NAME)=' "$ENV_FILE" > "$TMP_FILE" || true
-{ cat "$TMP_FILE"; printf 'BREVO_SENDER_EMAIL=%s\nBREVO_SENDER_NAME=%s\n' "$BREVO_SENDER_EMAIL" "$BREVO_SENDER_NAME"; } > "$ENV_FILE"
-rm -f "$TMP_FILE"
-chmod 600 "$ENV_FILE"
-echo "Wrote sender params to $ENV_FILE (git-ignored; contains no secrets)."
+if [ "$PEPPER_ONLY" = 0 ]; then
+  ENV_FILE="functions/.env"
+  touch "$ENV_FILE"
+  TMP_FILE="$(mktemp)"
+  grep -vE '^(BREVO_SENDER_EMAIL|BREVO_SENDER_NAME)=' "$ENV_FILE" > "$TMP_FILE" || true
+  { cat "$TMP_FILE"; printf 'BREVO_SENDER_EMAIL=%s\nBREVO_SENDER_NAME=%s\n' "$BREVO_SENDER_EMAIL" "$BREVO_SENDER_NAME"; } > "$ENV_FILE"
+  rm -f "$TMP_FILE"
+  chmod 600 "$ENV_FILE"
+  echo "Wrote sender params to $ENV_FILE (git-ignored; contains no secrets)."
+else
+  echo "Pepper-only mode: functions/.env unchanged."
+fi
 
 cat <<'NEXT'
 
