@@ -21,7 +21,7 @@ export function Header() {
   const links = role === "admin"
     ? [["/admin", "Dashboard", LayoutDashboard], ["/admin/users", "Users", Users], ["/admin/drivers", "Drivers", FileCheck], ["/admin/bookings", "Bookings", Car], ["/admin/deliveries", "Deliveries", Package], ["/admin/payments", "Payments", CreditCard], ["/admin/pricing", "Pricing", Tag], ["/admin/notifications", "Broadcasts", Megaphone], ["/admin/reports", "Reports", BarChart3], ["/admin/support", "Support", LifeBuoy], ["/admin/audit", "Audit log", ScrollText]]
     : role === "driver"
-    ? [["/driver", "Dashboard", LayoutDashboard], ["/driver/trips", "Trips", Car], ["/driver/earnings", "Earnings", Wallet], ["/driver/deliveries", "Deliveries", Package], ["/driver/support", "Support", LifeBuoy]]
+    ? [["/driver", "Dashboard", LayoutDashboard], ["/driver/trips", "Trips", Car], ["/driver/earnings", "Earnings", Wallet], ["/driver/deliveries", "Deliveries", Package], ["/driver/support", "Support", LifeBuoy], ["/account", "Account", User]]
     : [["/", "Home", Home], ["/history", "My trips", History], ["/deliveries", "Deliveries", Package], ["/wallet", "Wallet & payments", Wallet], ["/support", "Support", LifeBuoy], ["/account", "Account", User]];
   return (
     <header className="header">
@@ -32,7 +32,7 @@ export function Header() {
         {user ? <>
           <Link to="/notifications" className="icon-btn" aria-label="Notifications"><Bell size={19} />{unread > 0 && <span className="dot">{unread}</span>}</Link>
           {notificationsRequest.error && <span className="nav-alert" role="alert">Alerts unavailable <button className="link" onClick={notificationsRequest.retry}>Retry</button></span>}
-          <span className="user-chip">{profile?.fullName || user.email}<small>{role}</small></span>
+          <Link to="/account" className="user-chip" aria-label="Your account" onClick={() => setOpen(false)}>{profile?.fullName || user.email}<small>{role}</small></Link>
           <button className="btn ghost sm" onClick={async () => { await logout(); navigate("/login"); }}><LogOut size={15} /> Logout</button>
         </> : <>
           <Link className="btn ghost sm" to="/login">Sign in</Link>
@@ -44,7 +44,7 @@ export function Header() {
 }
 export function Shell() {
   const location = useLocation();
-  return <><Header /><ConnectionStatus /><main className="main"><PageErrorBoundary key={location.pathname}><Suspense fallback={<AuthLoading label="Loading page…" message="The requested page is loading. Your navigation will remain available." />}><Outlet /></Suspense></PageErrorBoundary></main><footer className="footer"><img src="/cmt-wordmark.webp" loading="lazy" decoding="async" width={490} height={153} alt="CMT — Every Ride. One Platform." /><p>CMT · Chama Mobility Transport · Every Ride. One Platform. · Chama, Zambia</p><p><DataSaverToggle /></p></footer></>; }
+  return <><Header /><ConnectionStatus /><main className="main"><PageErrorBoundary key={location.pathname}><Suspense fallback={<AuthLoading label="Loading page…" message="The requested page is loading. Your navigation will remain available." />}><Outlet /></Suspense></PageErrorBoundary></main><footer className="footer"><img src="/cmt-wordmark.webp" loading="lazy" decoding="async" width={490} height={153} alt="CMT — Every Ride. One Platform." /><p>CMT · Chama Mobility Transport · Every Ride. One Platform. · Chama, Zambia</p><p><Link to="/privacy">Privacy policy</Link> · <Link to="/terms">Terms of service</Link></p><p><DataSaverToggle /></p></footer></>; }
 
 function DataSaverToggle() {
   const [state, setState] = useState(dataSaverState);

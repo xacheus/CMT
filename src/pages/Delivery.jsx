@@ -1,15 +1,17 @@
-import { useEffect, useRef, useState } from "react";
-import { collection, doc, getDoc, runTransaction, serverTimestamp } from "firebase/firestore";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { doc, getDoc } from "firebase/firestore";
 import { db } from "../lib/firebase";
 import { useAuth } from "../context/AuthContext";
-import { calcFare, fmtZMW, genPin, genRef, getPricingRules, getPaymentSettings, haversineKm, notify, PAYMENT_METHODS } from "../lib/domain";
+import { clearPricingCache, fmtZMW, getPricingRules, getPaymentSettings, getServiceAreas, notify, PAYMENT_METHODS } from "../lib/domain";
+import { inServiceArea, priceFor, quoteTrip } from "../lib/money";
+import { cancelDelivery, createDelivery } from "../lib/trips";
 import { uploadToCloudinary, FOLDERS } from "../lib/cloudinary";
 import MapView from "../components/MapView";
 import PlaceSearch from "../components/PlaceSearch";
 import { calculateRoute } from "../lib/maps";
 import { Badge, Empty, ErrorBox, SuccessBox, Spinner, statusTone, fmtDate } from "../components/ui";
-import { Package, MapPin, Navigation, CreditCard, User, Phone, ShieldCheck } from "lucide-react";
-import { useAsyncData, useFirestoreCollection } from "../lib/firestoreData";
+import { Package, MapPin, Navigation, ShieldCheck } from "lucide-react";
+import { useAsyncData, useFirestoreCollection, useFirestoreDocument } from "../lib/firestoreData";
 import { isLowData } from "../lib/network";
 
 const CHAMA = { lat: -11.8333, lng: 31.9167 };
@@ -25,10 +27,14 @@ export default function DeliveryPage() {
   const deliveriesRequest = useFirestoreCollection("deliveries", [["passengerId", "==", user?.uid]], { enabled: !!user, orderBy: ["createdAt", "desc"], limitTo: 50 });
   const deliveries = [...deliveriesRequest.rows].sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
   const [method, setMethod] = useState("mtn_momo"), [reference, setReference] = useState(""), [proof, setProof] = useState(null);
-  const [price, setPrice] = useState(null), [routeInfo, setRouteInfo] = useState(null), [activeMap, setActiveMap] = useState("destination");
+  const [routeInfo, setRouteInfo] = useState(null), [activeMap, setActiveMap] = useState("destination");
   const [err, setErr] = useState(""), [msg, setMsg] = useState(""), [busy, setBusy] = useState(false);
   const [pinRefresh, setPinRefresh] = useState(0);
-  const pricing = pricingRequest.data, paymentSettings = paymentRequest.data;
+  const areasRequest = useAsyncData(getServiceAreas, []);
+  const walletRequest = useFirestoreDocument(user ? `wallets/${user.uid}` : null, { enabled: !!user && method === "cmt_wallet" });
+  const pricing = pricingRequest.data, paymentSettings = paymentRequest.data, walletBalance = walletRequest.data?.balance || 0;
+  const served = !collectionPoint || inServiceArea(areasRequest.data, collectionPoint);
+  const needsReference = !["cash", "cmt_wallet"].includes(method);
   // PINs are immutable once issued, so cache them per delivery and only fetch
   // missing ones — previously every realtime snapshot re-fetched every PIN,
   // and one missing PIN failed the whole page. A missing PIN now degrades to
@@ -48,9 +54,9 @@ export default function DeliveryPage() {
     return { ...pinCacheRef.current };
   }, [user?.uid, deliveryIdsKey, pinRefresh]);
   const pins = pinRequest.data || {};
-  const dataError = pricingRequest.error || paymentRequest.error || deliveriesRequest.error || pinRequest.error;
-  const dataLoading = pricingRequest.loading || paymentRequest.loading || deliveriesRequest.loading || (deliveries.length > 0 && pinRequest.loading);
-  const retryData = () => { pricingRequest.retry(); paymentRequest.retry(); deliveriesRequest.retry(); pinRequest.retry(); };
+  const dataError = pricingRequest.error || paymentRequest.error || areasRequest.error || walletRequest.error || deliveriesRequest.error || pinRequest.error;
+  const dataLoading = pricingRequest.loading || paymentRequest.loading || areasRequest.loading || walletRequest.loading || deliveriesRequest.loading || (deliveries.length > 0 && pinRequest.loading);
+  const retryData = () => { pricingRequest.retry(); paymentRequest.retry(); areasRequest.retry(); walletRequest.retry(); deliveriesRequest.retry(); pinRequest.retry(); };
   useEffect(() => {
     const refresh = () => setPinRefresh((value) => value + 1);
     window.addEventListener("online", refresh);
@@ -65,70 +71,40 @@ export default function DeliveryPage() {
     let cancelled = false;
     if (collectionPoint && destination) {
       setRouteInfo(null);
-      calculateRoute(collectionPoint, destination).then((info) => { if (!cancelled) setRouteInfo(info); }).catch(() => { if (!cancelled) setRouteInfo({ points: [collectionPoint, destination], distanceKm: haversineKm(collectionPoint, destination), durationMinutes: 10, source: "straight-line estimate" }); });
+      calculateRoute(collectionPoint, destination).then((info) => { if (!cancelled) setRouteInfo(info); }).catch(() => { if (!cancelled) setRouteInfo({ points: [collectionPoint, destination], source: "straight-line estimate" }); });
     } else setRouteInfo(null);
     return () => { cancelled = true; };
   }, [collectionPoint?.lat, collectionPoint?.lng, destination?.lat, destination?.lng]);
-  useEffect(() => {
-    if (collectionPoint && destination && pricing) {
-      const km = routeInfo?.distanceKm ?? haversineKm(collectionPoint, destination), mins = Math.max(5, Math.round(routeInfo?.durationMinutes ?? (km / 25) * 60));
-      setPrice({ km: +km.toFixed(2), mins, amount: +calcFare(pricing.delivery, km, mins).toFixed(2) });
-    } else setPrice(null);
-  }, [collectionPoint, destination, pricing, routeInfo]);
+  const price = useMemo(() => (collectionPoint && destination && pricing ? quoteTrip(priceFor(pricing, "delivery"), collectionPoint, destination, routeInfo, 25) : null), [collectionPoint, destination, pricing, routeInfo]);
   const book = async () => {
     setErr(""); setMsg(""); setBusy(true);
     try {
       if (!collectionPoint || !destination || !price) throw new Error("Set both collection and destination on the map.");
+      if (!served) throw new Error("CMT does not collect from this location yet.");
       if (!parcel.description.trim() || !parcel.recipientName.trim() || !parcel.recipientPhone.trim()) throw new Error("Add a parcel description and recipient name/phone.");
-      if (method !== "cash" && paymentSettings?.requireReference !== false && !reference.trim()) throw new Error("Enter the mobile money or transfer reference.");
-      if (method !== "cash" && paymentSettings?.requireProof && !proof) throw new Error("Upload the required payment proof.");
-      let photoUrl = "", photoPublicId = "";
-      if (photo) { const up = await uploadToCloudinary(photo, FOLDERS.deliveries, { onProgress: setProgress }); photoUrl = up.url; photoPublicId = up.publicId; }
-      let proofUrl = "", proofPublicId = "";
-      if (proof) { const up = await uploadToCloudinary(proof, FOLDERS.payments, { onProgress: setProgress }); proofUrl = up.url; proofPublicId = up.publicId; }
-      const ref = genRef("DLV"), pin = genPin();
-      const deliveryRef = doc(collection(db, "deliveries")), lockRef = doc(db, "delivery_locks", user.uid), paymentRef = doc(collection(db, "payments"));
-      const data = {
-        ref, passengerId: user.uid, passengerName: profile?.fullName || "", passengerPhone: profile?.phone || "",
-        collectionPoint, destination, collectionName, destinationName, parcelDescription: parcel.description,
-        recipientName: parcel.recipientName, recipientPhone: parcel.recipientPhone, recipientWeight: parcel.weight,
-        parcelPhotoUrl: photoUrl, parcelPhotoPublicId: photoPublicId, pin: null,
-        distanceKm: price.km, etaMinutes: price.mins, price: price.amount, commission: +(price.amount * (pricing.delivery?.commissionRate || 0.15)).toFixed(2),
-        status: "pending", driverId: null, driverName: "", paymentMethod: method, paymentReference: reference,
-        paymentProofUrl: proofUrl, paymentProofPublicId: proofPublicId, paymentStatus: "pending",
-        createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
-      };
-      await runTransaction(db, async (tx) => {
-        const lock = await tx.get(lockRef);
-        if (lock.exists() && lock.data().status === "active") throw new Error("You already have an active delivery. Complete or cancel it first.");
-        tx.set(deliveryRef, data);
-        tx.set(lockRef, { passengerId: user.uid, deliveryId: deliveryRef.id, status: "active", createdAt: serverTimestamp() });
-        tx.set(doc(db, "delivery_pins", deliveryRef.id), { deliveryId: deliveryRef.id, passengerId: user.uid, pin, createdAt: serverTimestamp() });
-        tx.set(paymentRef, { deliveryId: deliveryRef.id, ref, userId: user.uid, amount: price.amount, method, reference, proofUrl, proofPublicId, status: "pending", createdAt: serverTimestamp() });
-      });
-      await notify(user.uid, "Delivery booked", `${ref} is waiting for a courier. Delivery PIN: ${pin}.`).catch((error) => setErr(`Delivery was created, but the notification could not be sent: ${error.message}`));
-      setMsg(`Delivery ${ref} created. Keep the recipient PIN ${pin} private and share it only when handing over the parcel.`);
+      if (needsReference && paymentSettings?.requireReference !== false && !reference.trim()) throw new Error("Enter the mobile money or transfer reference.");
+      if (needsReference && paymentSettings?.requireProof && !proof) throw new Error("Upload the required payment proof.");
+      if (method === "cmt_wallet" && walletBalance < price.amount) throw new Error(`Your wallet has ${fmtZMW(walletBalance)}. Top up first or choose another payment method.`);
+      const photoUpload = photo ? await uploadToCloudinary(photo, FOLDERS.deliveries, { onProgress: setProgress }) : {};
+      const proofUpload = proof ? await uploadToCloudinary(proof, FOLDERS.payments, { onProgress: setProgress }) : {};
+      const delivery = await createDelivery(db, { user, profile, collectionPoint, destination, collectionName, destinationName, parcel, route: routeInfo, shownAmount: price.amount, paymentMethod: method, reference: needsReference ? reference : "", photo: photoUpload, proof: proofUpload });
+      setMsg(`Delivery ${delivery.ref} created. Keep the recipient PIN ${delivery.pin} private and share it only when handing over the parcel.`);
       setParcel({ description: "", recipientName: "", recipientPhone: "", weight: "" }); setPhoto(null); setProof(null); setReference("");
-    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+      await notify(user.uid, "Delivery booked", `${delivery.ref} is waiting for a courier. Delivery PIN: ${delivery.pin}.`).catch((error) => setErr(`Delivery was created, but the notification could not be sent: ${error.message}`));
+    } catch (e) {
+      if (e.code === "price-changed") { clearPricingCache(); pricingRequest.retry(); }
+      setErr(e.message);
+    } finally { setBusy(false); }
   };
   const cancel = async (d) => {
     if (d.status !== "pending") return setErr("Only pending deliveries can be cancelled by the customer.");
-    try {
-      await runTransaction(db, async (tx) => {
-        const ref = doc(db, "deliveries", d.id), snap = await tx.get(ref);
-        if (!snap.exists() || snap.data().status !== "pending") throw new Error("This delivery is no longer pending");
-        const lockRef = doc(db, "delivery_locks", user.uid), lock = await tx.get(lockRef);
-        tx.update(ref, { status: "cancelled", updatedAt: serverTimestamp() });
-        if (lock.exists() && lock.data().deliveryId === d.id) tx.delete(lockRef);
-      });
-      setMsg("Delivery cancelled.");
-    } catch (e) { setErr(e.message); }
+    try { await cancelDelivery(db, { user, deliveryId: d.id }); setMsg("Delivery cancelled."); } catch (e) { setErr(e.message); }
   };
   const activeDelivery = deliveries.find((d) => ["pending", "accepted", "arriving_at_pickup", "arrived_at_pickup", "parcel_collected", "in_transit"].includes(d.status));
   const center = collectionPoint || destination || CHAMA;
   return <div className="page">
     <h1><Package size={26} /> CMT Delivery</h1><p className="muted">Book a motorcycle or bicycle courier for parcels and goods in Chama.</p>
-    <ErrorBox msg={err} /><ErrorBox msg={dataError} onRetry={retryData} /><SuccessBox msg={msg} />
+    <ErrorBox msg={dataError} onRetry={retryData} /><SuccessBox msg={msg} />
     {dataLoading && <p className="muted" role="status">Loading delivery data…</p>}
     <div className="grid-2">
       <div className="card"><h2>Parcel details</h2><div className="form">
@@ -152,11 +128,13 @@ export default function DeliveryPage() {
         {price && <div className="fare-box"><span>CMT Delivery</span><b>{fmtZMW(price.amount)}</b></div>}
         <div className="form">
           <label>Payment method<select value={method} onChange={(e) => setMethod(e.target.value)}>{PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m.replaceAll("_", " ")}</option>)}</select></label>
-          {paymentSettings?.instructions?.[method] && <div className="alert info">{paymentSettings.instructions[method]}</div>}
-          {method !== "cash" && <label>Payment reference<input value={reference} onChange={(e) => setReference(e.target.value)} placeholder="Transaction reference" /></label>}
+          {method === "cmt_wallet" ? <div className="alert info">Wallet balance: {walletRequest.loading ? "loading…" : fmtZMW(walletBalance)}. The price is taken from it when an administrator approves your payment.</div> : paymentSettings?.instructions?.[method] && <div className="alert info">{paymentSettings.instructions[method]}</div>}
+          {needsReference && <label>Payment reference<input value={reference} onChange={(e) => setReference(e.target.value)} placeholder="Transaction reference" /></label>}
           <label>Payment proof (optional unless required by CMT)<input type="file" accept="image/*" onChange={(e) => setProof(e.target.files[0])} /></label>
           <div className="alert warn"><ShieldCheck size={16} /> Payment stays pending until a CMT administrator verifies it. No automatic approval.</div>
-          <button className="btn primary block lg" onClick={book} disabled={busy || !price || !!activeDelivery || dataLoading || !!dataError}>{busy ? <Spinner /> : activeDelivery ? "Active delivery in progress" : "Book delivery"}</button>
+          {!served && <div className="alert warn">CMT does not collect from this location yet. We currently serve: {(areasRequest.data || []).filter((a) => a.active !== false).map((a) => a.name).join(", ")}.</div>}
+          <ErrorBox msg={err} />
+          <button className="btn primary block lg" onClick={book} disabled={busy || !price || !routeInfo || !served || !!activeDelivery || dataLoading || !!dataError}>{busy ? <Spinner /> : activeDelivery ? "Active delivery in progress" : "Book delivery"}</button>
         </div>
       </div>
     </div>

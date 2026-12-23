@@ -1,0 +1,309 @@
+// Runs the app's own Firestore code (src/lib/trips.js) against firestore.rules.
+// Needs a Firestore emulator that evaluates rules: see "Tests" in README.md.
+import { after, before, beforeEach, test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { assertFails, assertSucceeds, initializeTestEnvironment } from "@firebase/rules-unit-testing";
+import { addDoc, collection, doc, getDoc, getDocs, query, runTransaction, serverTimestamp, setDoc, setLogLevel, Timestamp, updateDoc, where, writeBatch } from "firebase/firestore";
+import { DEFAULT_PRICING, feeTerms, quoteTrip, rideTotal } from "../src/lib/money.js";
+import { adminCancelTrip, cancelDelivery, cancelRide, createDelivery, createRide, loadDriverBalance, recordSettlement, refundPayment, requestWithdrawal, reviewPayment, reviewWithdrawal, submitRidePayment, transitionTrip, waiveCancellationFee } from "../src/lib/trips.js";
+
+const A = { lat: -11.8333, lng: 31.9167 }, B = { lat: -11.8783, lng: 31.95 };
+const ROUTE = { distanceKm: 8.4, durationMinutes: 14 };
+let env;
+const as = (uid) => env.authenticatedContext(uid).firestore();
+const seed = (write) => env.withSecurityRulesDisabled((context) => write(context.firestore()));
+const read = async (path) => { let data; await seed(async (db) => { data = (await getDoc(doc(db, path))).data(); }); return data; };
+const rows = async (name) => { let data; await seed(async (db) => { data = (await getDocs(collection(db, name))).docs.map((d) => ({ id: d.id, ...d.data() })); }); return data; };
+
+const passenger = { uid: "pat" }, driver = { uid: "dan" };
+const quote = (category = "car", route = ROUTE) => quoteTrip(DEFAULT_PRICING[category], A, B, route);
+const bookRide = (overrides = {}, uid = "pat") => createRide(as(uid), { user: { uid }, profile: { fullName: "Pat", phone: "097" }, category: "car", pickup: A, destination: B, route: ROUTE, shownAmount: quote().amount, paymentMethod: "cash", ...overrides });
+const bookDelivery = (overrides = {}) => createDelivery(as("pat"), { user: passenger, profile: { fullName: "Pat" }, collectionPoint: A, destination: B, parcel: { description: "Box", recipientName: "Rae", recipientPhone: "096" }, route: ROUTE, shownAmount: quoteTrip(DEFAULT_PRICING.delivery, A, B, ROUTE, 25).amount, paymentMethod: "cash", ...overrides });
+const accept = (id, uid = "dan") => transitionTrip(as(uid), "bookings", id, ["requested"], { status: "accepted", driverId: uid, driverName: "Dan", driverPhone: "095", driverPlate: "ABC", driverPhoto: "", acceptedAt: serverTimestamp() });
+const move = (id, from, patch) => transitionTrip(as("dan"), "bookings", id, [from], patch);
+const start = async (ride) => {
+  await accept(ride.id);
+  await move(ride.id, "accepted", { status: "arriving_at_pickup" });
+  await move(ride.id, "arriving_at_pickup", { status: "arrived_at_pickup", arrivedAt: serverTimestamp() });
+  await move(ride.id, "arrived_at_pickup", { status: "in_progress", pinVerified: true, pinAttempt: ride.pin, startedAt: serverTimestamp() });
+};
+const finish = async (ride) => { await start(ride); await move(ride.id, "in_progress", { status: "completed", completedAt: serverTimestamp() }); };
+const ride = async (id) => ({ id, ...(await read(`bookings/${id}`)) });
+
+before(async () => {
+  setLogLevel("silent");
+  env = await initializeTestEnvironment({ projectId: "demo-cmt", firestore: { rules: readFileSync(new URL("../firestore.rules", import.meta.url), "utf8") } });
+});
+after(() => env?.cleanup());
+beforeEach(async () => {
+  await env.clearFirestore();
+  await seed(async (db) => {
+    const user = (uid, role) => setDoc(doc(db, "users", uid), { uid, role, status: "active", fullName: uid, email: `${uid}@x.zm` });
+    const drv = (uid, verificationStatus, category = "car") => setDoc(doc(db, "drivers", uid), { uid, verificationStatus, isOnline: verificationStatus === "approved", category, fullName: uid, phone: "095", nationalId: "123", emergencyContact: "", paymentMethod: "mtn_momo", paymentAccount: "" });
+    await Promise.all([user("pat", "user"), user("eve", "user"), user("dan", "driver"), user("new", "driver"), user("cyd", "driver"), user("adm", "admin"), drv("dan", "approved"), drv("new", "pending"), drv("cyd", "approved", "moto")]);
+  });
+});
+
+test("the emulator enforces rules", async () => {
+  await assertFails(getDoc(doc(env.unauthenticatedContext().firestore(), "users/pat")));
+  await assertSucceeds(getDoc(doc(as("pat"), "users/pat")));
+});
+
+test("a passenger can ride again after a completed trip", async () => {
+  const first = await bookRide();
+  await assert.rejects(bookRide(), /already have an active booking/);
+  await finish(first);
+  assert.equal((await read("booking_locks/pat")).status, "completed");
+  const second = await bookRide();
+  assert.notEqual(second.id, first.id);
+});
+
+test("a passenger can ride again after an administrator cancelled the last one", async () => {
+  const first = await bookRide();
+  await accept(first.id);
+  await assertFails(adminCancelTrip(as("eve"), { adminUid: "eve", collectionName: "bookings", id: first.id }));
+  await adminCancelTrip(as("adm"), { adminUid: "adm", collectionName: "bookings", id: first.id });
+  assert.equal((await read("booking_locks/pat")).feeDue, 0);
+  await assertSucceeds(bookRide());
+  const parcel = await bookDelivery();
+  await adminCancelTrip(as("adm"), { adminUid: "adm", collectionName: "deliveries", id: parcel.id });
+  await assertSucceeds(bookDelivery());
+});
+
+test("a customer can send another parcel after a delivery or a cancellation", async () => {
+  const first = await bookDelivery();
+  await assert.rejects(bookDelivery(), /already have an active delivery/);
+  const step = (from, patch) => transitionTrip(as("cyd"), "deliveries", first.id, [from], patch);
+  await step("pending", { status: "accepted", driverId: "cyd", driverName: "Cyd", driverPhone: "095", acceptedAt: serverTimestamp() });
+  await step("accepted", { status: "arriving_at_pickup" });
+  await step("arriving_at_pickup", { status: "arrived_at_pickup" });
+  await step("arrived_at_pickup", { status: "parcel_collected", collectedAt: serverTimestamp() });
+  await step("parcel_collected", { status: "in_transit", dispatchedAt: serverTimestamp() });
+  await assertFails(step("in_transit", { status: "delivered", deliveredAt: serverTimestamp(), pinVerified: true, pinAttempt: "nope" }));
+  await step("in_transit", { status: "delivered", deliveredAt: serverTimestamp(), pinVerified: true, pinAttempt: first.pin });
+  const second = await bookDelivery();
+  await cancelDelivery(as("pat"), { user: passenger, deliveryId: second.id });
+  await assertSucceeds(bookDelivery());
+});
+
+test("the lock cannot be released while the trip is running, or by a stranger", async () => {
+  const active = await bookRide();
+  for (const uid of ["pat", "eve", "dan"]) await assertFails(updateDoc(doc(as(uid), "booking_locks/pat"), { status: "completed", feeDue: 0, updatedAt: serverTimestamp() }));
+  await assertFails(updateDoc(doc(as("pat"), "booking_locks/pat"), { status: "cancelled", feeDue: 0, updatedAt: serverTimestamp() }));
+  await assertFails(setDoc(doc(as("eve"), "booking_locks/eve"), { passengerId: "eve", bookingId: active.id, status: "active", feeDue: 0, createdAt: serverTimestamp() }));
+});
+
+/** Write a ride the way createRide does, but with tampered booking fields. */
+const forgeRide = async (changes, uid = "pat") => {
+  const db = as(uid), ref = doc(collection(db, "bookings")), q = quote();
+  await runTransaction(db, async (tx) => {
+    tx.set(ref, { ref: "X", passengerId: uid, passengerName: "", passengerPhone: "", category: "car", isDelivery: false, pickup: A, destination: B, destinationName: "", distanceKm: q.km, etaMinutes: q.mins, fare: q.amount, commission: q.commission, fees: feeTerms(DEFAULT_PRICING.car), carriedFee: 0, status: "requested", pin: null, driverId: null, driverName: "", driverPhone: "", driverPlate: "", driverPhoto: "", paymentMethod: "cash", paymentStatus: "pending", createdAt: serverTimestamp(), updatedAt: serverTimestamp(), ...changes });
+    tx.set(doc(db, "booking_locks", uid), { passengerId: uid, bookingId: ref.id, status: "active", feeDue: 0, createdAt: serverTimestamp() });
+  });
+};
+
+test("fares set by a tampered browser are rejected", async () => {
+  await assertFails(forgeRide({ fare: 1, commission: 0.15 }));
+  await assertFails(forgeRide({ commission: 0 }));
+  const short = quoteTrip(DEFAULT_PRICING.car, A, A);
+  await assertFails(forgeRide({ distanceKm: short.km, etaMinutes: short.mins, fare: short.amount, commission: short.commission }));
+  await assertFails(forgeRide({ fees: { waitingPerMinute: 0, freeWaitingMinutes: 5, cancellation: 0 } }));
+  await assertFails(forgeRide({ paymentStatus: "approved" }));
+  await assertFails(forgeRide({ category: "helicopter" }));
+  await assertSucceeds(forgeRide({}));
+});
+
+test("every category and saved pricing produce a quote the rules accept", async () => {
+  for (const [uid, category] of [["pat", "moto"], ["eve", "bicycle"]]) await assertSucceeds(bookRide({ category, shownAmount: quote(category).amount }, uid));
+  const saved = { car: { baseFare: 40, perKm: 9.75, perMinute: 1.33, minimumFare: 60, waitingPerMinute: 3, cancellationFee: 12, commissionRate: 0.125 } };
+  await seed((db) => setDoc(doc(db, "pricing_rules/default"), saved));
+  await seed(async (db) => { await updateDoc(doc(db, "booking_locks/pat"), { status: "completed" }); });
+  await assert.rejects(bookRide(), { code: "price-changed" });
+  const amount = quoteTrip({ ...DEFAULT_PRICING.car, ...saved.car }, A, B, ROUTE).amount;
+  await assertSucceeds(bookRide({ shownAmount: amount }));
+});
+
+test("quotes near and far, with and without a route, are accepted", async () => {
+  const cases = [[A, { lat: A.lat + 0.0001, lng: A.lng }, null], [A, { lat: -12, lng: 32 }, null], [A, { lat: -12.8, lng: 28.2 }, null], [A, { lat: -15.4, lng: 28.3 }, { distanceKm: 1001.37, durationMinutes: 810 }], [{ lat: -12, lng: 32 }, { lat: -11, lng: 33 }, { distanceKm: 1, durationMinutes: 1 }]];
+  for (const [pickup, destination, route] of cases) {
+    await assertSucceeds(bookRide({ pickup, destination, route, shownAmount: quoteTrip(DEFAULT_PRICING.car, pickup, destination, route).amount }));
+    await seed((db) => updateDoc(doc(db, "booking_locks/pat"), { status: "completed" }));
+  }
+});
+
+test("cancelling is free before acceptance and costs the fee afterwards", async () => {
+  const free = await bookRide();
+  assert.equal(await cancelRide(as("pat"), { user: passenger, bookingId: free.id, expectedFee: 0 }), 0);
+  assert.equal((await read("booking_locks/pat")).feeDue, 0);
+
+  const late = await bookRide();
+  await accept(late.id);
+  await assertFails(updateDoc(doc(as("pat"), "bookings", late.id), { status: "cancelled", cancelledBy: "pat", cancellationFee: 0, updatedAt: serverTimestamp() }));
+  await assert.rejects(cancelRide(as("pat"), { user: passenger, bookingId: late.id, expectedFee: 0 }), /now costs K 10.00/);
+  assert.equal(await cancelRide(as("pat"), { user: passenger, bookingId: late.id, expectedFee: 10 }), 10);
+
+  await assertFails(forgeRide({ carriedFee: 0 }));
+  const next = await bookRide();
+  assert.equal((await ride(next.id)).carriedFee, 10);
+  await cancelRide(as("pat"), { user: passenger, bookingId: next.id, expectedFee: 0 });
+  assert.equal((await read("booking_locks/pat")).feeDue, 10, "cancelling the next ride does not erase the fee");
+});
+
+test("the fee cannot be dropped by skipping or faking the lock update", async () => {
+  const late = await bookRide(); await accept(late.id);
+  const db = as("pat"), batch = writeBatch(db);
+  batch.update(doc(db, "bookings", late.id), { status: "cancelled", cancelledBy: "pat", cancellationFee: 10, updatedAt: serverTimestamp() });
+  batch.update(doc(db, "booking_locks/pat"), { status: "cancelled", feeDue: 0, updatedAt: serverTimestamp() });
+  await assertFails(batch.commit());
+});
+
+test("an administrator can waive a cancellation fee until it is billed", async () => {
+  const late = await bookRide(); await accept(late.id);
+  await cancelRide(as("pat"), { user: passenger, bookingId: late.id, expectedFee: 10 });
+  await assertFails(waiveCancellationFee(as("pat"), { adminUid: "pat", bookingId: late.id }));
+  await waiveCancellationFee(as("adm"), { adminUid: "adm", bookingId: late.id });
+  assert.equal((await ride((await bookRide()).id)).carriedFee, 0);
+  await assert.rejects(waiveCancellationFee(as("adm"), { adminUid: "adm", bookingId: late.id }), /no cancellation fee/);
+});
+
+test("a rejected payment can be submitted again", async () => {
+  const trip = await bookRide(); await finish(trip);
+  const pay = async () => submitRidePayment(as("pat"), { user: passenger, ride: await ride(trip.id), method: "airtel_money", reference: "TX" });
+  await pay();
+  await decide((await rows("payments"))[0].id, "rejected", "Wrong reference");
+  await assertSucceeds(pay());
+});
+
+test("a passenger cannot cancel once the trip has started", async () => {
+  const active = await bookRide(); await start(active);
+  await assert.rejects(cancelRide(as("pat"), { user: passenger, bookingId: active.id, expectedFee: 10 }), /can no longer be cancelled/);
+  await assertFails(updateDoc(doc(as("pat"), "bookings", active.id), { status: "cancelled", cancelledBy: "pat", cancellationFee: 10, updatedAt: serverTimestamp() }));
+});
+
+test("waiting time is recorded with server time only", async () => {
+  const active = await bookRide(); await accept(active.id);
+  await assertFails(move(active.id, "accepted", { status: "arrived_at_pickup", arrivedAt: Timestamp.fromMillis(Date.now() - 3600000) }));
+  await move(active.id, "accepted", { status: "arrived_at_pickup", arrivedAt: serverTimestamp() });
+  await assertFails(move(active.id, "arrived_at_pickup", { status: "in_progress", pinVerified: true, pinAttempt: active.pin, startedAt: Timestamp.fromMillis(Date.now() + 3600000) }));
+  await assertFails(move(active.id, "arrived_at_pickup", { status: "in_progress", pinVerified: true, pinAttempt: "0000", startedAt: serverTimestamp() }));
+});
+
+test("payment amounts must match the trip, including waiting time", async () => {
+  const active = await bookRide();
+  await assertFails(submitRidePayment(as("pat"), { user: passenger, ride: await ride(active.id), method: "cash" }));
+  await start(active);
+  await seed((db) => updateDoc(doc(db, "bookings", active.id), { arrivedAt: Timestamp.fromMillis(1e12), startedAt: Timestamp.fromMillis(1e12 + 9.5 * 60000) }));
+  const current = await ride(active.id);
+  assert.equal(rideTotal(current), +(current.fare + 8).toFixed(2));
+  await assertFails(submitRidePayment(as("pat"), { user: passenger, ride: { ...current, fare: 1 }, method: "cash" }));
+  await assertFails(submitRidePayment(as("pat"), { user: passenger, ride: { ...current, arrivedAt: null }, method: "cash" }));
+  await assertFails(submitRidePayment(as("eve"), { user: { uid: "eve" }, ride: current, method: "cash" }));
+  await assertSucceeds(submitRidePayment(as("pat"), { user: passenger, ride: current, method: "mtn_momo", reference: "TX1" }));
+});
+
+const topUp = async (amount, method = "mtn_momo") => { await assertSucceeds(addDoc(collection(as("pat"), "payments"), { type: "wallet_topup", ref: "TOP", userId: "pat", amount, method, reference: "T", proofUrl: "", proofPublicId: "", status: "pending", createdAt: serverTimestamp() })); return (await rows("payments")).find((p) => p.type === "wallet_topup" && p.status === "pending").id; };
+const decide = (paymentId, decision, reason) => reviewPayment(as("adm"), { adminUid: "adm", paymentId, decision, reason });
+
+test("a wallet payment reduces the wallet, once, and only when it is covered", async () => {
+  const trip = await bookRide({ paymentMethod: "cmt_wallet" }); await finish(trip);
+  const total = rideTotal(await ride(trip.id));
+  const pay = async () => submitRidePayment(as("pat"), { user: passenger, ride: await ride(trip.id), method: "cmt_wallet" });
+  await pay();
+  await assertFails(pay());
+  const [first] = await rows("payments");
+  // Duplicates sent before this rule existed must still be handled safely.
+  const duplicate = { id: "dup" };
+  await seed((db) => setDoc(doc(db, "payments/dup"), { ...first, id: null }));
+  await assert.rejects(decide(first.id, "approved"), /does not cover/);
+  await decide(await topUp(500), "approved");
+  await decide(first.id, "approved");
+  assert.equal((await read("wallets/pat")).balance, +(500 - total).toFixed(2));
+  await assert.rejects(decide(first.id, "approved"), /already approved/);
+  await assert.rejects(decide(duplicate.id, "approved"), /already paid/);
+  await decide(duplicate.id, "rejected", "Duplicate");
+  assert.equal((await ride(trip.id)).paymentStatus, "approved", "rejecting a duplicate keeps the trip paid");
+  assert.equal((await read("wallets/pat")).balance, +(500 - total).toFixed(2));
+
+  await refundPayment(as("adm"), { adminUid: "adm", paymentId: first.id });
+  await assert.rejects(refundPayment(as("adm"), { adminUid: "adm", paymentId: first.id }), /Only approved/);
+  assert.equal((await read("wallets/pat")).balance, 500);
+});
+
+test("passengers cannot write wallets, self-approve, or top up from the wallet", async () => {
+  await assertFails(setDoc(doc(as("pat"), "wallets/pat"), { userId: "pat", balance: 1000 }));
+  await assertFails(topUpRaw({ status: "approved" }));
+  await assertFails(topUpRaw({ method: "cmt_wallet" }));
+  await assertFails(topUpRaw({ amount: -5 }));
+  await assertFails(topUpRaw({ userId: "eve" }));
+});
+const topUpRaw = (changes) => addDoc(collection(as("pat"), "payments"), { type: "wallet_topup", ref: "TOP", userId: "pat", amount: 5, method: "mtn_momo", reference: "", proofUrl: "", proofPublicId: "", status: "pending", createdAt: serverTimestamp(), ...changes });
+
+test("withdrawals follow the driver's real balance", async () => {
+  const cashTrip = await bookRide(); await finish(cashTrip);
+  const commission = (await ride(cashTrip.id)).commission;
+  assert.equal((await loadDriverBalance(as("dan"), "dan")).available, -commission);
+  await assertFails(recordSettlement(as("dan"), { adminUid: "dan", driverId: "dan", amount: 500 }));
+  await recordSettlement(as("adm"), { adminUid: "adm", driverId: "dan", amount: commission });
+  assert.equal((await loadDriverBalance(as("dan"), "dan")).available, 0);
+  await assert.rejects(requestWithdrawal(as("dan"), { driverId: "dan", amount: 10, available: -commission }), /no balance available/);
+
+  const paid = await bookRide({ paymentMethod: "mtn_momo" }); await finish(paid);
+  await submitRidePayment(as("pat"), { user: passenger, ride: await ride(paid.id), method: "mtn_momo", reference: "TX" });
+  await decide((await rows("payments"))[0].id, "approved");
+  const { available } = await loadDriverBalance(as("dan"), "dan");
+  assert.equal(available, +(quote().amount - commission).toFixed(2));
+
+  await requestWithdrawal(as("dan"), { driverId: "dan", driverName: "Dan", amount: available, available });
+  assert.equal((await loadDriverBalance(as("dan"), "dan")).available, 0);
+  const forged = await addDoc(collection(as("dan"), "withdrawals"), { driverId: "dan", driverName: "Dan", amount: 5000, status: "pending", createdAt: serverTimestamp() });
+  const review = (withdrawal, decision) => reviewWithdrawal(as("adm"), { adminUid: "adm", withdrawal, decision });
+  await assert.rejects(review({ id: forged.id, driverId: "dan", amount: 5000 }, "approved"), /does not cover/);
+  await review({ id: forged.id, driverId: "dan", amount: 5000 }, "rejected");
+  const real = (await rows("withdrawals")).find((w) => w.status === "pending");
+  await review(real, "approved");
+  await assert.rejects(review(real, "rejected"), /already approved/);
+  await assertFails(updateDoc(doc(as("dan"), "withdrawals", real.id), { status: "pending" }));
+});
+
+test("trips booked before this version still work", async () => {
+  const old = await bookRide(); await accept(old.id);
+  // Older bookings have no fees or carriedFee, and older locks have no feeDue.
+  await seed(async (db) => {
+    const { fees, carriedFee, id, ...rest } = await ride(old.id); await setDoc(doc(db, "bookings", old.id), rest);
+    await setDoc(doc(db, "booking_locks/pat"), { passengerId: "pat", bookingId: old.id, status: "active" });
+  });
+  await move(old.id, "accepted", { status: "arrived_at_pickup", arrivedAt: serverTimestamp() });
+  await move(old.id, "arrived_at_pickup", { status: "in_progress", pinVerified: true, pinAttempt: old.pin, startedAt: serverTimestamp() });
+  await move(old.id, "in_progress", { status: "completed", completedAt: serverTimestamp() });
+  await submitRidePayment(as("pat"), { user: passenger, ride: await ride(old.id), method: "cash" });
+  const next = await bookRide(); await accept(next.id);
+  await seed(async (db) => { const { fees, carriedFee, id, ...rest } = await ride(next.id); await setDoc(doc(db, "bookings", next.id), rest); });
+  assert.equal(await cancelRide(as("pat"), { user: passenger, bookingId: next.id, expectedFee: 0 }), 0);
+  await assertSucceeds(bookRide());
+});
+
+test("only approved drivers see waiting requests and customer details", async () => {
+  const waiting = await bookRide(); await bookDelivery();
+  const requests = (uid) => getDocs(query(collection(as(uid), "bookings"), where("status", "==", "requested")));
+  const parcels = (uid) => getDocs(query(collection(as(uid), "deliveries"), where("status", "==", "pending")));
+  for (const uid of ["new", "eve"]) {
+    await assertFails(requests(uid)); await assertFails(parcels(uid)); await assertFails(getDoc(doc(as(uid), "bookings", waiting.id)));
+  }
+  assert.equal((await requests("dan")).size, 1);
+  assert.equal((await parcels("dan")).size, 1);
+  await assertFails(accept(waiting.id, "new"));
+  await assertFails(accept(waiting.id, "cyd"));
+  await accept(waiting.id);
+  await assertFails(getDoc(doc(as("cyd"), "bookings", waiting.id)));
+});
+
+test("drivers can edit contact and payout details but nothing that was verified", async () => {
+  const edit = (patch, uid = "dan") => updateDoc(doc(as(uid), "drivers", uid), patch);
+  await assertSucceeds(edit({ phone: "0971", emergencyContact: "Ann", paymentMethod: "airtel_money", paymentAccount: "0977", updatedAt: serverTimestamp() }));
+  await assertSucceeds(edit({ phone: "0971", updatedAt: serverTimestamp() }, "new"));
+  await assertFails(edit({ nationalId: "999" }));
+  await assertFails(edit({ category: "moto" }));
+  await assertFails(edit({ verificationStatus: "approved" }, "new"));
+  await assertFails(updateDoc(doc(as("pat"), "drivers/dan"), { phone: "1" }));
+});

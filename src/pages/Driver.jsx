@@ -1,34 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { addDoc, arrayUnion, collection, doc, serverTimestamp, setDoc, updateDoc, runTransaction } from "firebase/firestore";
+import { useEffect, useRef, useState } from "react";
+import { arrayUnion, doc, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
 import { db } from "../lib/firebase";
 import { useAuth } from "../context/AuthContext";
-import { fmtZMW, notify, haversineKm } from "../lib/domain";
+import { fmtZMW, notify } from "../lib/domain";
+import { driverBalance, driverEarning, haversineKm, rideTotal, waitingFee } from "../lib/money";
+import { requestWithdrawal, transitionTrip } from "../lib/trips";
 import { isLowData } from "../lib/network";
 import { fmtDate, Badge, Empty, ErrorBox, SuccessBox, Spinner, statusTone } from "../components/ui";
 import MapView from "../components/MapView";
-import { Car, Bike, Package, MapPin, Navigation, Power, Wallet, Star, CheckCircle2, XCircle, Clock, ArrowRight, ShieldCheck, LifeBuoy, CreditCard } from "lucide-react";
+import { Car, Package, MapPin, Navigation, Power, Wallet, Star, CheckCircle2, XCircle, ArrowRight, ShieldCheck } from "lucide-react";
 import { useFirestoreCollection, useFirestoreDocument } from "../lib/firestoreData";
 
 const CHAMA = { lat: -11.8333, lng: 31.9167 };
+const finishedAt = (job) => { const at = job.completedAt || job.deliveredAt || job.createdAt; return at?.toDate ? at.toDate() : null; };
 const eligible = (driver, item) => item.category === driver?.category || (item.isDelivery && ["delivery", "moto", "bicycle"].includes(driver?.category));
-
-async function transition(collectionName, id, from, patch) {
-  const ref = doc(db, collectionName, id);
-  await runTransaction(db, async (tx) => {
-    const snap = await tx.get(ref);
-    if (!snap.exists()) throw new Error("Request not found");
-    if (!from.includes(snap.data().status)) throw new Error(`Status is ${snap.data().status}; refresh and try again`);
-    const data = snap.data();
-    const releasesLock = (collectionName === "bookings" && ["completed", "cancelled"].includes(patch.status)) || (collectionName === "deliveries" && ["delivered", "cancelled"].includes(patch.status));
-    const lockRef = releasesLock ? doc(db, collectionName === "bookings" ? "booking_locks" : "delivery_locks", data.passengerId) : null;
-    const lock = lockRef ? await tx.get(lockRef) : null;
-    tx.update(ref, { ...patch, updatedAt: serverTimestamp() });
-    if (lock?.exists()) {
-      const matches = collectionName === "bookings" ? lock.data().bookingId === id : lock.data().deliveryId === id;
-      if (matches) tx.update(lockRef, { status: patch.status === "completed" || patch.status === "delivered" ? (collectionName === "bookings" ? "completed" : "delivered") : "cancelled", updatedAt: serverTimestamp() });
-    }
-  });
-}
 
 function useDriver() {
   const { user } = useAuth();
@@ -85,7 +70,7 @@ function TripCard({ trip, driver, onChanged }) {
   const act = async (from, patch, message) => {
     setBusy(true); setErr("");
     try {
-      await transition("bookings", trip.id, from, patch);
+      await transitionTrip(db, "bookings", trip.id, from, patch);
       if (message) setMsg(message);
       onChanged?.();
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
@@ -94,7 +79,7 @@ function TripCard({ trip, driver, onChanged }) {
     if (!canAccept) return setErr("Go online with an approved driver account to accept requests.");
     setBusy(true); setErr("");
     try {
-      await transition("bookings", trip.id, ["requested"], {
+      await transitionTrip(db, "bookings", trip.id, ["requested"], {
         status: "accepted", driverId: user.uid, driverName: driver.fullName, driverPhone: driver.phone,
         driverPlate: driver.plate || "", driverPhoto: driver.profilePhotoUrl || "", acceptedAt: serverTimestamp(),
       });
@@ -106,7 +91,7 @@ function TripCard({ trip, driver, onChanged }) {
   const reject = async () => {
     if (!canAccept) return setErr("Go online with an approved driver account to reject requests.");
     setBusy(true); setErr("");
-    try { await transition("bookings", trip.id, ["requested"], { rejectedDriverIds: arrayUnion(user.uid) }); setMsg("Request declined. It remains available to other eligible drivers."); onChanged?.(); }
+    try { await transitionTrip(db, "bookings", trip.id, ["requested"], { rejectedDriverIds: arrayUnion(user.uid) }); setMsg("Request declined. It remains available to other eligible drivers."); onChanged?.(); }
     catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
   const verify = async () => {
@@ -116,13 +101,16 @@ function TripCard({ trip, driver, onChanged }) {
   return <div className="card trip-card">
     <div className="row-between"><div><b>{trip.ref}</b><span className="muted"> · {trip.category}</span></div><Badge tone={statusTone(trip.status)}>{trip.status.replaceAll("_", " ")}</Badge></div>
     <div className="route"><MapPin size={16} /><span>{trip.pickup?.lat?.toFixed(5)}, {trip.pickup?.lng?.toFixed(5)}</span><ArrowRight size={15} /><span>{trip.destinationName || `${trip.destination?.lat?.toFixed(5)}, ${trip.destination?.lng?.toFixed(5)}`}</span></div>
-    <p className="muted">{trip.distanceKm} km · {fmtZMW(trip.fare)} · Passenger: {trip.passengerName || "CMT passenger"}</p>
+    <p className="muted">{trip.distanceKm} km · {fmtZMW(trip.fare)} · Passenger: {trip.passengerName || "CMT passenger"}{trip.passengerPhone && !["completed", "cancelled"].includes(trip.status) && <> · <a href={`tel:${trip.passengerPhone}`}>{trip.passengerPhone}</a></>}</p>
     <ErrorBox msg={err} /><SuccessBox msg={msg} />
     {trip.status === "requested" && <div className="row"><button className="btn primary" disabled={!canAccept || busy} onClick={accept}>{busy ? <Spinner /> : <><CheckCircle2 size={16} /> Accept request</>}</button><button className="btn danger-ghost" disabled={!canAccept || busy} onClick={reject}><XCircle size={16} /> Reject</button></div>}
     {trip.status === "accepted" && <div className="row"><button className="btn secondary" onClick={() => act(["accepted"], { status: "arriving_at_pickup" }, "Driver is approaching pickup.")}>Mark approaching</button><button className="btn primary" onClick={() => act(["accepted", "arriving_at_pickup"], { status: "arrived_at_pickup", arrivedAt: serverTimestamp() }, "Marked arrived at pickup.")}>Mark arrived</button></div>}
+    {trip.status === "arriving_at_pickup" && <button className="btn primary" disabled={busy} onClick={() => act(["arriving_at_pickup"], { status: "arrived_at_pickup", arrivedAt: serverTimestamp() }, "Marked arrived at pickup.")}>Mark arrived</button>}
+    {trip.status === "arrived_at_pickup" && trip.fees && <p className="muted">Waiting is free for {trip.fees.freeWaitingMinutes} minutes, then {fmtZMW(trip.fees.waitingPerMinute)} a minute is added to the fare.</p>}
+    {["in_progress", "completed"].includes(trip.status) && <p><b>{trip.paymentMethod === "cash" ? "Collect in cash" : "Passenger pays CMT"}: {fmtZMW(rideTotal(trip))}</b>{(waitingFee(trip) > 0 || trip.carriedFee > 0) && <span className="muted"> — fare {fmtZMW(trip.fare)}{waitingFee(trip) > 0 && ` + waiting ${fmtZMW(waitingFee(trip))}`}{trip.carriedFee > 0 && ` + earlier cancellation fee owed to CMT ${fmtZMW(trip.carriedFee)}`}</span>}</p>}
     {trip.status === "arrived_at_pickup" && <div className="form inline-form"><label>Passenger trip PIN<input inputMode="numeric" maxLength={4} value={pin} onChange={(e) => setPin(e.target.value)} placeholder="4-digit PIN" /></label><button className="btn primary" onClick={verify} disabled={busy}>Verify PIN & start trip</button></div>}
-    {trip.status === "in_progress" && <button className="btn primary" onClick={() => act(["in_progress"], { status: "completed", completedAt: serverTimestamp() }, "Trip completed. Earnings are now available.")}>Complete trip</button>}
-    {trip.status === "completed" && <p className="success-text"><CheckCircle2 size={15} /> Completed · {fmtZMW(trip.fare)}</p>}
+    {trip.status === "in_progress" && <button className="btn primary" onClick={() => act(["in_progress"], { status: "completed", completedAt: serverTimestamp() }, "Trip completed.")}>Complete trip</button>}
+    {trip.status === "completed" && <p className="success-text"><CheckCircle2 size={15} /> Completed · you earned {fmtZMW(driverEarning(trip).net)}</p>}
   </div>;
 }
 
@@ -132,16 +120,20 @@ export default function DriverDashboard() {
   const { location, error: locationError } = useLocationTracking(driver);
   // Broadcast query: every online driver receives these. Cap at the newest 50
   // so the listener stays cheap as booking history grows.
-  const requestsRequest = useFirestoreCollection("bookings", [["status", "==", "requested"]], { enabled: !!user, orderBy: ["createdAt", "desc"], limitTo: 50 });
+  // Only approved drivers may read them: they contain passenger contact details.
+  const approved = driver?.verificationStatus === "approved";
+  const requestsRequest = useFirestoreCollection("bookings", [["status", "==", "requested"]], { enabled: !!user && approved, orderBy: ["createdAt", "desc"], limitTo: 50 });
   const assignedRequest = useFirestoreCollection("bookings", [["driverId", "==", user?.uid]], { enabled: !!user });
+  const deliveriesRequest = useFirestoreCollection("deliveries", [["driverId", "==", user?.uid]], { enabled: !!user });
   const requests = requestsRequest.rows.filter((b) => eligible(driver, b) && !b.rejectedDriverIds?.includes(user?.uid));
   const assigned = assignedRequest.rows.filter((b) => ["accepted", "arriving_at_pickup", "arrived_at_pickup", "in_progress"].includes(b.status));
-  const completed = assignedRequest.rows.filter((b) => b.status === "completed");
-  const dataError = requestsRequest.error || assignedRequest.error;
-  const dataLoading = requestsRequest.loading || assignedRequest.loading;
-  const retryData = () => { requestsRequest.retry(); assignedRequest.retry(); };
+  const completed = [...assignedRequest.rows.filter((b) => b.status === "completed"), ...deliveriesRequest.rows.filter((d) => d.status === "delivered")];
+  const dataError = requestsRequest.error || assignedRequest.error || deliveriesRequest.error;
+  const dataLoading = requestsRequest.loading || assignedRequest.loading || deliveriesRequest.loading;
+  const retryData = () => { requestsRequest.retry(); assignedRequest.retry(); deliveriesRequest.retry(); };
   const [err, setErr] = useState(""), [msg, setMsg] = useState(""), [busy, setBusy] = useState(false);
-  const today = useMemo(() => { const start = new Date(); start.setHours(0, 0, 0, 0); return completed.filter((b) => b.completedAt?.toDate && b.completedAt.toDate() >= start).reduce((sum, b) => sum + (b.fare || 0), 0); }, [completed]);
+  const startOfDay = new Date(); startOfDay.setHours(0, 0, 0, 0);
+  const today = completed.filter((job) => finishedAt(job) >= startOfDay).reduce((sum, job) => sum + driverEarning(job).gross, 0);
   const toggleOnline = async () => {
     if (!driver) return;
     if (driver.verificationStatus !== "approved") return setErr("Your driver application must be approved before you can go online.");
@@ -154,7 +146,6 @@ export default function DriverDashboard() {
       setMsg(next ? "You are online. Live location updates are active." : "You are offline. Location tracking has stopped.");
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
-  const approved = driver?.verificationStatus === "approved";
   if (driverLoading || driverError) return <div className="page"><h1>Driver dashboard</h1><ErrorBox msg={driverError} onRetry={retryDriver} />{driverLoading && <p className="muted" role="status">Loading driver profile…</p>}</div>;
   return <div className="page">
     <div className="row-between"><div><h1>Driver dashboard</h1><p className="muted">Welcome, {driver?.fullName || profile?.fullName || "Driver"} · {driver?.category || "category"}</p></div><Badge tone={approved ? "success" : "warn"}>{driver?.verificationStatus || "loading"}</Badge></div>
@@ -163,7 +154,7 @@ export default function DriverDashboard() {
     {!approved && <div className="alert warn"><ShieldCheck size={18} /> Your application is <b>{driver?.verificationStatus || "pending"}</b>. You can review your details, but paid requests unlock after CMT approves your documents.</div>}
     <div className="stats-grid">
       <div className="stat"><Power size={22} /><span>Availability</span><b>{driver?.isOnline ? "Online" : "Offline"}</b><button className="btn primary sm" onClick={toggleOnline} disabled={busy || !approved}>{busy ? <Spinner /> : driver?.isOnline ? "Go offline" : "Go online"}</button></div>
-      <div className="stat"><Wallet size={22} /><span>Today's gross</span><b>{dataError ? "—" : fmtZMW(today)}</b><small>{dataError ? "—" : completed.length} completed trips</small></div>
+      <div className="stat"><Wallet size={22} /><span>Today's gross</span><b>{dataError ? "—" : fmtZMW(today)}</b><small>{dataError ? "—" : completed.length} completed jobs</small></div>
       <div className="stat"><Star size={22} /><span>Rating</span><b>{driver?.rating || "—"}</b><small>{driver?.ratingCount || 0} ratings</small></div>
       <div className="stat"><Navigation size={22} /><span>Live location</span><b>{location ? "Sharing" : "Not sharing"}</b><small>Only while online</small></div>
     </div>
@@ -184,62 +175,62 @@ export function DriverTrips() {
   return <div className="page"><h1><Car size={24} /> Trip history</h1><p className="muted">All trips assigned to your driver account.</p><ErrorBox msg={error} onRetry={retry} />{loading ? <p className="muted" role="status">Loading trips…</p> : error ? null : trips.length === 0 ? <Empty title="No trips yet" /> : trips.map((t) => <TripCard key={t.id} trip={t} driver={driver} />)}</div>;
 }
 
+const PERIOD_DAYS = { daily: 1, weekly: 7, monthly: 30 };
+
 export function DriverEarnings() {
   const { user } = useAuth();
   const { driver, error: driverError, loading: driverLoading, retry: retryDriver } = useDriver();
-  const tripsRequest = useFirestoreCollection("bookings", [["driverId", "==", user?.uid]], { enabled: !!user });
-  const withdrawalsRequest = useFirestoreCollection("withdrawals", [["driverId", "==", user?.uid]], { enabled: !!user });
-  const trips = tripsRequest.rows.filter((t) => t.status === "completed"), withdrawals = withdrawalsRequest.rows;
-  const dataError = driverError || tripsRequest.error || withdrawalsRequest.error;
-  const dataLoading = driverLoading || tripsRequest.loading || withdrawalsRequest.loading;
-  const retryData = () => { retryDriver(); tripsRequest.retry(); withdrawalsRequest.retry(); };
+  const mine = [["driverId", "==", user?.uid]], options = { enabled: !!user };
+  const rides = useFirestoreCollection("bookings", mine, options), deliveries = useFirestoreCollection("deliveries", mine, options), withdrawalsRequest = useFirestoreCollection("withdrawals", mine, options);
+  const dataError = driverError || rides.error || deliveries.error || withdrawalsRequest.error;
+  const dataLoading = driverLoading || rides.loading || deliveries.loading || withdrawalsRequest.loading;
+  const ready = !dataError && !dataLoading;
+  const retryData = () => { retryDriver(); rides.retry(); deliveries.retry(); withdrawalsRequest.retry(); };
   const [amount, setAmount] = useState(""), [period, setPeriod] = useState("all"), [err, setErr] = useState(""), [msg, setMsg] = useState(""), [busy, setBusy] = useState(false);
-  const gross = trips.reduce((s, t) => s + (t.fare || 0), 0), commission = trips.reduce((s, t) => s + (t.commission || 0), 0), net = gross - commission;
-  const withdrawn = withdrawals.filter((w) => w.status === "approved").reduce((s, w) => s + (w.amount || 0), 0);
-  const available = Math.max(0, net - withdrawn);
-  const reportTrips = trips.filter((t) => {
-    if (period === "all") return true;
-    const date = t.completedAt?.toDate ? t.completedAt.toDate() : t.createdAt?.toDate ? t.createdAt.toDate() : null;
-    if (!date) return false;
-    const since = new Date(); if (period === "daily") since.setDate(since.getDate() - 1); else if (period === "weekly") since.setDate(since.getDate() - 7); else since.setMonth(since.getMonth() - 1);
-    return date >= since;
-  });
-  const reportGross = reportTrips.reduce((s, t) => s + (t.fare || 0), 0), reportCommission = reportTrips.reduce((s, t) => s + (t.commission || 0), 0);
+  const balance = driverBalance({ rides: rides.rows, deliveries: deliveries.rows, withdrawals: withdrawalsRequest.rows });
+  const since = period === "all" ? null : new Date(Date.now() - PERIOD_DAYS[period] * 86400000);
+  const inPeriod = (job) => !since || finishedAt(job) >= since;
+  const reported = { rides: rides.rows.filter(inPeriod), deliveries: deliveries.rows.filter(inPeriod) };
+  const report = driverBalance(reported);
+  const jobs = [...reported.rides.filter((r) => r.status === "completed"), ...reported.deliveries.filter((d) => d.status === "delivered")].sort((a, b) => finishedAt(b) - finishedAt(a));
+  const withdrawals = [...withdrawalsRequest.rows].sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+  const show = (value) => (ready ? fmtZMW(value) : "—");
   const request = async () => {
-    setBusy(true); setErr("");
+    setBusy(true); setErr(""); setMsg("");
     try {
-      const value = Number(amount);
-      if (!value || value <= 0 || value > available) throw new Error(`Enter an amount between K 0.01 and ${fmtZMW(available)}`);
-      await addDoc(collection(db, "withdrawals"), { driverId: user.uid, driverName: driver?.fullName || "", amount: value, status: "pending", createdAt: serverTimestamp() });
+      await requestWithdrawal(db, { driverId: user.uid, driverName: driver?.fullName || "", amount: Number(amount), available: balance.available });
       setMsg("Withdrawal request submitted for administrator review."); setAmount("");
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
   return <div className="page"><h1><Wallet size={24} /> Earnings</h1><ErrorBox msg={err} /><ErrorBox msg={dataError} onRetry={retryData} />{dataLoading && <p className="muted" role="status">Loading earnings…</p>}<SuccessBox msg={msg} />
     <label className="muted">Report period <select value={period} onChange={(e) => setPeriod(e.target.value)}><option value="all">All time</option><option value="daily">Last 24 hours</option><option value="weekly">Last 7 days</option><option value="monthly">Last 30 days</option></select></label>
-    <div className="stats-grid"><div className="stat"><span>Gross earnings ({period})</span><b>{dataError || dataLoading ? "—" : fmtZMW(reportGross)}</b></div><div className="stat"><span>CMT commission ({period})</span><b>{dataError || dataLoading ? "—" : fmtZMW(reportCommission)}</b></div><div className="stat"><span>Net earnings ({period})</span><b>{dataError || dataLoading ? "—" : fmtZMW(reportGross - reportCommission)}</b></div><div className="stat"><span>Available balance</span><b>{dataError || dataLoading ? "—" : fmtZMW(available)}</b></div></div>
-    <div className="grid-2"><div className="card"><h2>Request withdrawal</h2><p className="muted">Withdrawals are reviewed manually by CMT. No payment is marked paid automatically.</p><div className="form"><label>Amount (ZMW)<input type="number" min="0" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} /></label><button className="btn primary" onClick={request} disabled={busy || available <= 0 || dataLoading || !!dataError}>{busy ? <Spinner /> : "Submit withdrawal"}</button></div></div>
-      <div className="card"><h2>Withdrawal history</h2>{dataError || dataLoading ? null : withdrawals.length === 0 ? <Empty title="No withdrawals" /> : <div className="table-wrap"><table><thead><tr><th>Amount</th><th>Status</th><th>Date</th></tr></thead><tbody>{withdrawals.map((w) => <tr key={w.id}><td>{fmtZMW(w.amount)}</td><td><Badge tone={statusTone(w.status)}>{w.status}</Badge></td><td>{fmtDate(w.createdAt)}</td></tr>)}</tbody></table></div>}</div></div>
-    <h2>Completed trips</h2><div className="table-wrap"><table><thead><tr><th>Ref</th><th>Route</th><th>Gross</th><th>Commission</th><th>Net</th><th>Completed</th></tr></thead><tbody>{reportTrips.map((t) => <tr key={t.id}><td>{t.ref}</td><td>{t.destinationName || "—"}</td><td>{fmtZMW(t.fare)}</td><td>{fmtZMW(t.commission)}</td><td>{fmtZMW((t.fare || 0) - (t.commission || 0))}</td><td>{fmtDate(t.completedAt)}</td></tr>)}</tbody></table></div>
+    <div className="stats-grid"><div className="stat"><span>Gross earnings ({period})</span><b>{show(report.gross)}</b></div><div className="stat"><span>CMT commission ({period})</span><b>{show(report.commission)}</b></div><div className="stat"><span>Net earnings ({period})</span><b>{show(report.net)}</b></div><div className="stat"><span>{ready && balance.available < 0 ? "You owe CMT" : "Available to withdraw"}</span><b>{show(Math.abs(balance.available))}</b></div></div>
+    <div className="grid-2"><div className="card"><h2>Your balance</h2><p className="muted">You keep the cash passengers pay you, so CMT's commission on cash jobs comes off this balance. Other payments are added once CMT has confirmed them.</p>
+      <ul className="plain-list"><li>Confirmed non-cash earnings: <b>{show(balance.credited)}</b></li><li>Commission and fees owed on cash jobs: <b>−{show(balance.owedOnCash)}</b></li><li>Commission you have paid to CMT: <b>{show(balance.settled)}</b></li><li>Withdrawn: <b>−{show(balance.withdrawn)}</b></li><li>Withdrawals waiting for review: <b>−{show(balance.pending)}</b></li>{balance.awaiting > 0 && <li>Waiting for CMT to confirm customer payment (not included): <b>{show(balance.awaiting)}</b></li>}</ul></div>
+      <div className="card"><h2>Request withdrawal</h2><p className="muted">Withdrawals are reviewed manually by CMT. No payment is marked paid automatically.</p><div className="form"><label>Amount (ZMW)<input type="number" min="0" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} /></label><button className="btn primary" onClick={request} disabled={busy || balance.available <= 0 || !ready}>{busy ? <Spinner /> : "Submit withdrawal"}</button>{ready && balance.available < 0 && <p className="muted">Your balance is below zero. Pay CMT {fmtZMW(-balance.available)}, or it will be taken from your next non-cash jobs.</p>}</div></div></div>
+    <h2>Withdrawals and payments to CMT</h2>{!ready ? null : withdrawals.length === 0 ? <Empty title="No withdrawals" /> : <div className="table-wrap"><table><thead><tr><th>Type</th><th>Amount</th><th>Status</th><th>Date</th></tr></thead><tbody>{withdrawals.map((w) => <tr key={w.id}><td>{w.type === "settlement" ? "Paid to CMT" : "Withdrawal"}</td><td>{fmtZMW(w.amount)}</td><td><Badge tone={statusTone(w.status)}>{w.status}</Badge></td><td>{fmtDate(w.createdAt)}</td></tr>)}</tbody></table></div>}
+    <h2>Completed jobs</h2><div className="table-wrap"><table><thead><tr><th>Ref</th><th>Route</th><th>Paid by</th><th>Gross</th><th>Commission</th><th>Net</th><th>Completed</th></tr></thead><tbody>{jobs.map((t) => { const e = driverEarning(t); return <tr key={t.id}><td>{t.ref}</td><td>{t.destinationName || "—"}</td><td>{(t.paymentMethod || "").replaceAll("_", " ")}{!e.cash && !e.cleared && <small>not confirmed yet</small>}</td><td>{fmtZMW(e.gross)}</td><td>{fmtZMW(e.commission)}</td><td>{fmtZMW(e.net)}</td><td>{fmtDate(t.completedAt || t.deliveredAt)}</td></tr>; })}</tbody></table></div>
   </div>;
 }
 
 export function DriverDeliveries() {
   const { user } = useAuth();
   const { driver, error: driverError, loading: driverLoading, retry: retryDriver } = useDriver();
-  const pendingRequest = useFirestoreCollection("deliveries", [["status", "==", "pending"]], { enabled: !!user, orderBy: ["createdAt", "desc"], limitTo: 50 });
-  const assignedRequest = useFirestoreCollection("deliveries", [["driverId", "==", user?.uid]], { enabled: !!user, orderBy: ["createdAt", "desc"], limitTo: 50 });
   const canCourier = ["delivery", "moto", "bicycle"].includes(driver?.category);
+  const pendingRequest = useFirestoreCollection("deliveries", [["status", "==", "pending"]], { enabled: !!user && canCourier && driver?.verificationStatus === "approved", orderBy: ["createdAt", "desc"], limitTo: 50 });
+  const assignedRequest = useFirestoreCollection("deliveries", [["driverId", "==", user?.uid]], { enabled: !!user, orderBy: ["createdAt", "desc"], limitTo: 50 });
   const pending = pendingRequest.rows.filter(() => canCourier), assigned = assignedRequest.rows;
   const dataError = driverError || pendingRequest.error || assignedRequest.error;
   const dataLoading = driverLoading || pendingRequest.loading || assignedRequest.loading;
   const retryData = () => { retryDriver(); pendingRequest.retry(); assignedRequest.retry(); };
   const [err, setErr] = useState(""), [msg, setMsg] = useState(""), [pin, setPin] = useState(""), [busy, setBusy] = useState(false);
   const items = [...assigned, ...pending.filter((p) => !assigned.some((a) => a.id === p.id))];
-  const act = async (d, from, patch, message) => { setBusy(true); setErr(""); try { await transition("deliveries", d.id, from, patch); setMsg(message); } catch (e) { setErr(e.message); } finally { setBusy(false); } };
+  const act = async (d, from, patch, message) => { setBusy(true); setErr(""); try { await transitionTrip(db, "deliveries", d.id, from, patch); setMsg(message); } catch (e) { setErr(e.message); } finally { setBusy(false); } };
   const accept = async (d) => { if (driver?.verificationStatus !== "approved" || !driver?.isOnline || !canCourier) return setErr("Go online with an approved courier account first."); await act(d, ["pending"], { status: "accepted", driverId: user.uid, driverName: driver.fullName, driverPhone: driver.phone, acceptedAt: serverTimestamp() }, "Delivery accepted."); };
-  return <div className="page"><h1><Package size={24} /> Delivery jobs</h1><ErrorBox msg={err} /><ErrorBox msg={dataError} onRetry={retryData} />{dataLoading && <p className="muted" role="status">Loading delivery jobs…</p>}<SuccessBox msg={msg} />{dataError || dataLoading ? null : items.length === 0 ? <Empty title="No delivery jobs" /> : items.map((d) => <div className="card trip-card" key={d.id}><div className="row-between"><b>{d.ref}</b><Badge tone={statusTone(d.status)}>{d.status.replaceAll("_", " ")}</Badge></div><p>{d.parcelDescription} · {d.recipientName} · {fmtZMW(d.price)}</p><p className="muted">Collection: {d.collectionName || "map pin"} → Destination: {d.destinationName || "map pin"}</p>
+  return <div className="page"><h1><Package size={24} /> Delivery jobs</h1><ErrorBox msg={err} /><ErrorBox msg={dataError} onRetry={retryData} />{dataLoading && <p className="muted" role="status">Loading delivery jobs…</p>}<SuccessBox msg={msg} />{driver && driver.verificationStatus !== "approved" && <div className="alert warn"><ShieldCheck size={18} /> Delivery jobs appear here after CMT approves your documents.</div>}{dataError || dataLoading ? null : items.length === 0 ? <Empty title="No delivery jobs" /> : items.map((d) => <div className="card trip-card" key={d.id}><div className="row-between"><b>{d.ref}</b><Badge tone={statusTone(d.status)}>{d.status.replaceAll("_", " ")}</Badge></div><p>{d.parcelDescription} · {d.recipientName} · {fmtZMW(d.price)}</p><p className="muted">Collection: {d.collectionName || "map pin"} → Destination: {d.destinationName || "map pin"}</p>
     {d.status === "pending" && <button className="btn primary" onClick={() => accept(d)} disabled={busy}>Accept delivery</button>}
     {d.status === "accepted" && <div className="row"><button className="btn secondary" onClick={() => act(d, ["accepted"], { status: "arriving_at_pickup" }, "Courier approaching collection.")}>Approaching pickup</button><button className="btn primary" onClick={() => act(d, ["accepted", "arriving_at_pickup"], { status: "arrived_at_pickup" }, "Arrived at collection")}>Arrived at pickup</button></div>}
+    {d.status === "arriving_at_pickup" && <button className="btn primary" disabled={busy} onClick={() => act(d, ["arriving_at_pickup"], { status: "arrived_at_pickup" }, "Arrived at collection")}>Arrived at pickup</button>}
     {d.status === "arrived_at_pickup" && <button className="btn primary" onClick={() => act(d, ["arrived_at_pickup"], { status: "parcel_collected", collectedAt: serverTimestamp() }, "Parcel collected")}>Confirm parcel collected</button>}
     {d.status === "parcel_collected" && <button className="btn primary" onClick={() => act(d, ["parcel_collected"], { status: "in_transit", dispatchedAt: serverTimestamp() }, "Parcel in transit")}>Start transit</button>}
     {d.status === "in_transit" && <div className="form inline-form"><label>Recipient delivery PIN<input value={pin} onChange={(e) => setPin(e.target.value)} /></label><button className="btn primary" onClick={() => { if (!pin.trim()) return setErr("Enter the recipient delivery PIN."); act(d, ["in_transit"], { status: "delivered", deliveredAt: serverTimestamp(), pinVerified: true, pinAttempt: pin.trim() }, "Delivery confirmed."); }}>Verify PIN & deliver</button></div>}

@@ -3,7 +3,7 @@ export function createCachedRequest(ttlMs = 10 * 60 * 1000, maxEntries = 50) {
   const entries = new Map();
   const pending = new Map();
 
-  return function cachedRequest(key, loader) {
+  function cachedRequest(key, loader) {
     const now = Date.now();
     const hit = entries.get(key);
     if (hit && hit.expires > now) return Promise.resolve(hit.value);
@@ -20,7 +20,9 @@ export function createCachedRequest(ttlMs = 10 * 60 * 1000, maxEntries = 50) {
       .finally(() => pending.delete(key));
     pending.set(key, request);
     return request;
-  };
+  }
+  cachedRequest.clear = () => entries.clear();
+  return cachedRequest;
 }
 
 /**

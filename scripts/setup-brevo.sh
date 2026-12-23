@@ -80,12 +80,13 @@ if [ "$CHECK_ONLY" = 1 ]; then
     echo "OK      BREVO_SENDER_NAME  = $sender_name (functions/.env)"
   fi
   if command -v firebase >/dev/null 2>&1 && firebase projects:list --json >/dev/null 2>&1; then
-    listed="$(firebase functions:secrets:list --project "$PROJECT" 2>/dev/null || true)"
     for secret_name in BREVO_API_KEY CMT_OTP_PEPPER; do
-      if printf '%s' "$listed" | grep -q "$secret_name"; then
+      # secrets:get prints a table of versions and fails when the secret does not exist.
+      if details="$(firebase functions:secrets:get "$secret_name" --project "$PROJECT" 2>&1)" && printf '%s' "$details" | grep -q ENABLED; then
         echo "OK      secret present: $secret_name (Secret Manager)"
       else
         echo "MISSING secret: $secret_name — run ./scripts/setup-brevo.sh"
+        printf '%s\n' "$details" | grep -i error | sed 's/^/          /' || true
         status=1
       fi
     done
