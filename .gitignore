@@ -6,6 +6,7 @@ dist/
 .DS_Store
 firebase-debug.log*
 .firebase/
+.vercel/
 functions/node_modules/
 functions/lib/
 coverage/
