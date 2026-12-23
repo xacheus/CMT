@@ -1,0 +1,61 @@
+import { auth } from "./firebase";
+
+// Cloudinary upload service — the ONLY file-storage path in CMT.
+// Sensitive uploads use signed uploads via the trusted Cloud Function (functions/index.js);
+// otherwise an unsigned preset is used. API secrets are NEVER in frontend code.
+const CLOUD = import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || "";
+const PRESET = import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET || "";
+const SIGN_ENDPOINT = import.meta.env.VITE_CLOUDINARY_SIGN_ENDPOINT || "";
+export const FOLDERS = { passengers: "cmt/passengers", drivers: "cmt/drivers", vehicles: "cmt/vehicles", verification: "cmt/verification", deliveries: "cmt/deliveries", banners: "cmt/banners", payments: "cmt/payments" };
+const MAX_MB = 10;
+
+export function validateFile(file, { imagesOnly = true } = {}) {
+  if (!file) return "No file selected";
+  if (imagesOnly && !file.type.startsWith("image/")) return "Only image files are allowed";
+  if (file.size > MAX_MB * 1024 * 1024) return `File must be under ${MAX_MB} MB`;
+  return null;
+}
+
+async function signedHeaders() {
+  const token = await auth.currentUser?.getIdToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+function xhrUpload(url, form, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", url);
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable && onProgress) onProgress(Math.round((e.loaded / e.total) * 100)); };
+    xhr.onload = () => { try { const d = JSON.parse(xhr.responseText); xhr.status >= 200 && xhr.status < 300 ? resolve(d) : reject(new Error(d.error?.message || "Upload failed")); } catch { reject(new Error("Upload failed")); } };
+    xhr.onerror = () => reject(new Error("Network error during upload"));
+    xhr.send(form);
+  });
+}
+
+/** Upload a file to Cloudinary. Returns { url, publicId, secureUrl }. */
+export async function uploadToCloudinary(file, folder, { onProgress, resourceType = "image" } = {}) {
+  const err = validateFile(file); if (err) throw new Error(err);
+  if (!CLOUD) throw new Error("Cloudinary is not configured. Set VITE_CLOUDINARY_CLOUD_NAME in .env (see .env.example).");
+  const uid = auth.currentUser?.uid;
+  const targetFolder = uid && folder !== FOLDERS.banners ? `${folder}/${uid}` : folder;
+  const form = new FormData();
+  form.append("file", file); form.append("folder", targetFolder); form.append("resource_type", resourceType);
+  if (SIGN_ENDPOINT) {
+    const sigRes = await fetch(SIGN_ENDPOINT, { method: "POST", headers: { "Content-Type": "application/json", ...await signedHeaders() }, body: JSON.stringify({ folder: targetFolder, resourceType, ownerId: uid }) });
+    if (!sigRes.ok) throw new Error("Could not obtain a signed upload from the server");
+    const { timestamp, signature, apiKey } = await sigRes.json();
+    form.append("timestamp", timestamp); form.append("signature", signature); form.append("api_key", apiKey);
+  } else if (PRESET) {
+    form.append("upload_preset", PRESET);
+  } else throw new Error("Set VITE_CLOUDINARY_UPLOAD_PRESET (unsigned) or VITE_CLOUDINARY_SIGN_ENDPOINT (signed).");
+  const data = await xhrUpload(`https://api.cloudinary.com/v1_1/${CLOUD}/${resourceType}/upload`, form, onProgress);
+  return { url: data.secure_url, publicId: data.public_id, secureUrl: data.secure_url };
+}
+
+export async function deleteFromCloudinary(publicId, resourceType = "image") {
+  if (!SIGN_ENDPOINT) throw new Error("Deletion requires the signed-upload Cloud Function (VITE_CLOUDINARY_SIGN_ENDPOINT).");
+  const r = await fetch(SIGN_ENDPOINT, { method: "DELETE", headers: { "Content-Type": "application/json", ...await signedHeaders() }, body: JSON.stringify({ publicId, resourceType }) });
+  if (!r.ok) throw new Error("Could not delete file");
+  return r.json();
+}
+export const optimized = (url, w = 800) => url ? url.replace("/upload/", `/upload/w_${w},q_auto,f_auto/`) : "";

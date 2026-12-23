@@ -1,0 +1,275 @@
+const { onRequest, onCall, HttpsError } = require("firebase-functions/v2/https");
+const { onDocumentCreated, onDocumentUpdated } = require("firebase-functions/v2/firestore");
+const admin = require("firebase-admin");
+const cloudinary = require("cloudinary").v2;
+
+admin.initializeApp();
+const db = admin.firestore();
+const { FieldValue } = admin.firestore;
+
+cloudinary.config({
+  cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+  api_key: process.env.CLOUDINARY_API_KEY,
+  api_secret: process.env.CLOUDINARY_API_SECRET,
+  secure: true,
+});
+
+const ACTIVE_FOLDERS = new Set(["passengers", "drivers", "vehicles", "verification", "deliveries", "payments"]);
+const allowedOrigins = () => (process.env.CMT_ALLOWED_ORIGINS || "").split(",").map((s) => s.trim()).filter(Boolean);
+function originAllowed(origin) {
+  if (!origin) return true;
+  if (allowedOrigins().includes(origin)) return true;
+  if (/^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin)) return true;
+  if (/^https:\/\/[a-z0-9-]+\.e2b\.app$/i.test(origin)) return true;
+  if (["http://localhost:5173", "https://cmt-97eeb.web.app", "https://cmt-97eeb.firebaseapp.com"].includes(origin)) return true;
+  return false;
+}
+function cors(req, res) {
+  const origin = req.get("origin");
+  if (origin && originAllowed(origin)) {
+    res.set("Access-Control-Allow-Origin", origin);
+    res.set("Vary", "Origin");
+  }
+  res.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  res.set("Access-Control-Allow-Methods", "POST, DELETE, OPTIONS");
+  if (req.method === "OPTIONS") { res.status(204).send(""); return true; }
+  return false;
+}
+async function requestUser(req) {
+  const header = req.get("authorization") || "";
+  if (!header.startsWith("Bearer ")) throw new Error("A Firebase ID token is required");
+  const decoded = await admin.auth().verifyIdToken(header.slice(7));
+  const profile = await db.doc(`users/${decoded.uid}`).get();
+  if (!profile.exists || profile.data().status !== "active") throw new Error("Account is not active");
+  return { uid: decoded.uid, profile: profile.data() };
+}
+function httpError(res, status, message) { res.status(status).json({ error: { message } }); }
+
+/** Signed Cloudinary uploads/deletes. The API secret never leaves this function. */
+exports.cmtCloudinarySign = onRequest(async (req, res) => {
+  if (cors(req, res)) return;
+  try {
+    if (!process.env.CLOUDINARY_API_SECRET || !process.env.CLOUDINARY_API_KEY || !process.env.CLOUDINARY_CLOUD_NAME) return httpError(res, 503, "Cloudinary signed uploads are not configured");
+    const user = await requestUser(req);
+    if (req.method === "POST") {
+      const { folder, resourceType = "image", ownerId } = req.body || {};
+      if (!folder || !["image", "raw"].includes(resourceType)) return httpError(res, 400, "Invalid folder or resource type");
+      const parts = folder.split("/");
+      if (parts[0] !== "cmt" || parts.length < 2) return httpError(res, 400, "Invalid CMT folder");
+      if (parts[1] === "banners") {
+        if (user.profile.role !== "admin") return httpError(res, 403, "Only administrators can upload banners");
+      } else {
+        if (!ACTIVE_FOLDERS.has(parts[1]) || parts.length !== 3 || parts[2] !== user.uid || ownerId !== user.uid) return httpError(res, 403, "Upload folder does not belong to this user");
+      }
+      const timestamp = Math.floor(Date.now() / 1000);
+      const signature = cloudinary.utils.api_sign_request({ folder, timestamp }, process.env.CLOUDINARY_API_SECRET);
+      return res.json({ timestamp, signature, apiKey: process.env.CLOUDINARY_API_KEY });
+    }
+    if (req.method === "DELETE") {
+      const { publicId, resourceType = "image" } = req.body || {};
+      if (!publicId || !publicId.startsWith("cmt/") || publicId.includes("..") || !["image", "raw"].includes(resourceType)) return httpError(res, 400, "Invalid Cloudinary public ID");
+      if (user.profile.role !== "admin" && !publicId.includes(`/${user.uid}/`)) return httpError(res, 403, "You can only delete your own uploads");
+      const result = await cloudinary.uploader.destroy(publicId, { resource_type: resourceType });
+      return res.json({ result });
+    }
+    return httpError(res, 405, "Method not allowed");
+  } catch (error) {
+    return httpError(res, 401, error.message || "Unauthorized");
+  }
+});
+
+async function requireAdmin(request) {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in required");
+  const profile = await db.doc(`users/${request.auth.uid}`).get();
+  if (!profile.exists || profile.data().role !== "admin" || profile.data().status !== "active") throw new HttpsError("permission-denied", "Administrator role required");
+  return request.auth.uid;
+}
+async function notifyUsers(userIds, title, body, data = {}) {
+  const ids = [...new Set(userIds.filter(Boolean))];
+  for (let i = 0; i < ids.length; i += 400) {
+    const batch = db.batch();
+    ids.slice(i, i + 400).forEach((userId) => batch.set(db.collection("notifications").doc(), { userId, title, body, data, read: false, createdAt: FieldValue.serverTimestamp() }));
+    await batch.commit();
+  }
+}
+async function adminIds() {
+  const snap = await db.collection("users").where("role", "==", "admin").get();
+  return snap.docs.filter((d) => d.data().status === "active").map((d) => d.id);
+}
+async function audit(adminUid, action, targetType, targetId, details = {}) {
+  await db.collection("audit_logs").add({ adminUid, action, targetType, targetId, details, createdAt: FieldValue.serverTimestamp() });
+}
+
+exports.reviewPayment = onCall(async (request) => {
+  const adminUid = await requireAdmin(request);
+  const { paymentId, decision, reason = "" } = request.data || {};
+  if (!paymentId || !["approved", "rejected", "under_review"].includes(decision)) throw new HttpsError("invalid-argument", "Valid payment and decision required");
+  if (decision === "rejected" && !reason.trim()) throw new HttpsError("invalid-argument", "Rejection reason required");
+  const ref = db.doc(`payments/${paymentId}`);
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref); if (!snap.exists) throw new HttpsError("not-found", "Payment not found");
+    const payment = snap.data();
+    if (payment.status === "refunded" || (payment.status === "approved" && decision !== "approved")) throw new HttpsError("failed-precondition", "This payment is already finalized");
+    const booking = payment.bookingId ? db.doc(`bookings/${payment.bookingId}`) : payment.deliveryId ? db.doc(`deliveries/${payment.deliveryId}`) : null;
+    const bookingSnap = booking ? await tx.get(booking) : null;
+    const shouldCredit = payment.type === "wallet_topup" && decision === "approved" && payment.status !== "approved";
+    const wallet = shouldCredit ? db.doc(`wallets/${payment.userId}`) : null;
+    const walletSnap = wallet ? await tx.get(wallet) : null;
+    tx.update(ref, { status: decision, reviewedBy: adminUid, reviewedAt: FieldValue.serverTimestamp(), ...(decision === "rejected" ? { rejectionReason: reason } : {}) });
+    if (bookingSnap?.exists) tx.update(booking, { paymentStatus: decision });
+    if (shouldCredit) {
+      tx.set(wallet, { userId: payment.userId, balance: (walletSnap.exists ? walletSnap.data().balance || 0 : 0) + (payment.amount || 0), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+      tx.set(db.collection("wallet_transactions").doc(), { userId: payment.userId, amount: payment.amount, type: "wallet_topup", paymentId, createdAt: FieldValue.serverTimestamp() });
+    }
+    tx.set(db.collection("notifications").doc(), { userId: payment.userId, title: `Payment ${decision}`, body: decision === "approved" ? `Your payment for ${payment.ref || "CMT"} was approved.` : `Your payment was rejected: ${reason}`, read: false, createdAt: FieldValue.serverTimestamp() });
+    tx.set(db.collection("audit_logs").doc(), { adminUid, action: `payment.${decision}`, targetType: "payments", targetId: paymentId, details: { decision, reason, bookingId: payment.bookingId || null, deliveryId: payment.deliveryId || null }, createdAt: FieldValue.serverTimestamp() });
+  });
+  return { ok: true };
+});
+
+exports.refundPayment = onCall(async (request) => {
+  const adminUid = await requireAdmin(request);
+  const { paymentId } = request.data || {}; if (!paymentId) throw new HttpsError("invalid-argument", "paymentId required");
+  const ref = db.doc(`payments/${paymentId}`);
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref); if (!snap.exists) throw new HttpsError("not-found", "Payment not found");
+    const payment = snap.data(); if (payment.status !== "approved") throw new HttpsError("failed-precondition", "Only approved payments can be refunded");
+    const wallet = db.doc(`wallets/${payment.userId}`); const ws = await tx.get(wallet);
+    const booking = payment.bookingId ? db.doc(`bookings/${payment.bookingId}`) : payment.deliveryId ? db.doc(`deliveries/${payment.deliveryId}`) : null;
+    const bookingSnap = booking ? await tx.get(booking) : null;
+    const isTopup = payment.type === "wallet_topup";
+    const currentBalance = ws.exists ? ws.data().balance || 0 : 0;
+    if (isTopup && currentBalance < (payment.amount || 0)) throw new HttpsError("failed-precondition", "Insufficient wallet balance for top-up reversal");
+    const delta = isTopup ? -(payment.amount || 0) : (payment.amount || 0);
+    tx.update(ref, { status: "refunded", refundedBy: adminUid, refundedAt: FieldValue.serverTimestamp() });
+    if (bookingSnap?.exists) tx.update(booking, { paymentStatus: "refunded" });
+    tx.set(wallet, { userId: payment.userId, balance: currentBalance + delta, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    tx.set(db.collection("wallet_transactions").doc(), { userId: payment.userId, amount: delta, type: isTopup ? "wallet_topup_refund" : "refund", paymentId, createdAt: FieldValue.serverTimestamp() });
+    tx.set(db.collection("notifications").doc(), { userId: payment.userId, title: "Payment refunded", body: isTopup ? `Your wallet top-up of ${payment.amount || 0} ZMW was reversed.` : `Your CMT wallet was credited with ${payment.amount || 0} ZMW.`, read: false, createdAt: FieldValue.serverTimestamp() });
+    tx.set(db.collection("audit_logs").doc(), { adminUid, action: "payment.refunded", targetType: "payments", targetId: paymentId, details: { amount: payment.amount }, createdAt: FieldValue.serverTimestamp() });
+  });
+  return { ok: true };
+});
+
+exports.reviewDriver = onCall(async (request) => {
+  const adminUid = await requireAdmin(request);
+  const { driverId, status } = request.data || {};
+  if (!driverId || !["pending", "under_review", "approved", "rejected", "suspended", "deactivated"].includes(status)) throw new HttpsError("invalid-argument", "Valid driver and status required");
+  const ref = db.doc(`drivers/${driverId}`);
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref); if (!snap.exists) throw new HttpsError("not-found", "Driver not found");
+    tx.update(ref, { verificationStatus: status, reviewedBy: adminUid, reviewedAt: FieldValue.serverTimestamp(), ...(status === "suspended" ? { isOnline: false } : {}) });
+    tx.update(db.doc(`users/${driverId}`), { status: status === "suspended" ? "suspended" : "active" });
+    tx.set(db.collection("notifications").doc(), { userId: driverId, title: `Driver application ${status}`, body: `CMT updated your verification status to ${status}.`, read: false, createdAt: FieldValue.serverTimestamp() });
+    tx.set(db.collection("audit_logs").doc(), { adminUid, action: `driver.${status}`, targetType: "drivers", targetId: driverId, details: { status }, createdAt: FieldValue.serverTimestamp() });
+  });
+  return { ok: true };
+});
+
+exports.broadcastNotification = onCall(async (request) => {
+  const adminUid = await requireAdmin(request);
+  const { audience = "all", title, body } = request.data || {};
+  if (!title?.trim() || !body?.trim() || !["all", "user", "driver", "admin"].includes(audience)) throw new HttpsError("invalid-argument", "Audience, title and body required");
+  const snap = await db.collection("users").get();
+  const recipients = snap.docs.map((d) => d.data()).filter((u) => audience === "all" || u.role === audience);
+  await notifyUsers(recipients.map((u) => u.uid), title.trim(), body.trim(), { audience });
+  await audit(adminUid, "notification.broadcast", "notifications", audience, { recipients: recipients.length });
+  return { recipients: recipients.length };
+});
+
+// Server-side triggers notify eligible online drivers and administrators without trusting browser messages.
+exports.onBookingCreated = onDocumentCreated("bookings/{bookingId}", async (event) => {
+  const booking = event.data.data();
+  const drivers = await db.collection("drivers").where("isOnline", "==", true).get();
+  const eligible = drivers.docs.map((d) => d.data()).filter((d) => d.verificationStatus === "approved" && d.category === booking.category);
+  await notifyUsers(eligible.map((d) => d.uid), "New CMT ride request", `${booking.ref || "Ride"} · ${booking.distanceKm || ""} km · ${booking.fare || 0} ZMW`, { bookingId: event.params.bookingId });
+});
+exports.onDeliveryCreated = onDocumentCreated("deliveries/{deliveryId}", async (event) => {
+  const delivery = event.data.data();
+  const drivers = await db.collection("drivers").where("isOnline", "==", true).get();
+  const eligible = drivers.docs.map((d) => d.data()).filter((d) => d.verificationStatus === "approved" && ["delivery", "moto", "bicycle"].includes(d.category));
+  await notifyUsers(eligible.map((d) => d.uid), "New CMT delivery request", `${delivery.ref || "Delivery"} · ${delivery.parcelDescription || "Parcel"}`, { deliveryId: event.params.deliveryId });
+});
+exports.onDriverUpdated = onDocumentUpdated("drivers/{driverId}", async (event) => {
+  const driver = event.data.after.data();
+  if (driver.verificationStatus !== "approved" || driver.isOnline !== true) {
+    await db.doc(`driver_locations/${event.params.driverId}`).set({ uid: event.params.driverId, category: driver.category, isOnline: false, verificationStatus: driver.verificationStatus, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+  }
+});
+exports.onUserUpdated = onDocumentUpdated("users/{userId}", async (event) => {
+  const user = event.data.after.data();
+  if (user.status === "active" && user.role === "driver") return;
+  const driver = await db.doc(`drivers/${event.params.userId}`).get();
+  if (!driver.exists) return;
+  await db.doc(`drivers/${event.params.userId}`).update({ isOnline: false });
+  await db.doc(`driver_locations/${event.params.userId}`).set({ uid: event.params.userId, category: driver.data().category, isOnline: false, verificationStatus: driver.data().verificationStatus, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+});
+exports.onPaymentCreated = onDocumentCreated("payments/{paymentId}", async (event) => {
+  const payment = event.data.data(); await notifyUsers(await adminIds(), "New manual payment", `${payment.ref || "Payment"} · ${payment.amount || 0} ZMW · ${payment.method || ""}`, { paymentId: event.params.paymentId });
+});
+exports.onDriverCreated = onDocumentCreated("drivers/{driverId}", async (event) => {
+  const driver = event.data.data(); await notifyUsers(await adminIds(), "New driver application", `${driver.fullName || "Driver"} · ${driver.category || ""}`, { driverId: event.params.driverId });
+});
+for (const [name, collection] of [["onSupportTicketCreated", "support_tickets"], ["onComplaintCreated", "complaints"]]) {
+  exports[name] = onDocumentCreated(`${collection}/{documentId}`, async (event) => {
+    const ticket = event.data.data(); await notifyUsers(await adminIds(), `New CMT ${collection === "complaints" ? "complaint" : "support ticket"}`, ticket.subject || ticket.message || "New request", { ticketId: event.params.documentId });
+  });
+}
+exports.onBookingUpdated = onDocumentUpdated("bookings/{bookingId}", async (event) => {
+  const before = event.data.before.data(), after = event.data.after.data();
+  if (after.pinAttempt) await db.doc(`bookings/${event.params.bookingId}`).update({ pinAttempt: FieldValue.delete() });
+  if (before.status === after.status) return;
+  if (after.status === "cancelled" && before.driverId) await notifyUsers([before.driverId], "Booking cancelled", `${after.ref || "Your booking"} was cancelled.`, { bookingId: event.params.bookingId });
+  const messages = {
+    arriving_at_pickup: "Your driver is approaching the pickup.",
+    arrived_at_pickup: "Your driver has arrived at the pickup.",
+    in_progress: "Your trip has started.",
+    completed: "Your trip is complete. Please rate your driver and review your payment.",
+  };
+  if (messages[after.status] && after.passengerId) await notifyUsers([after.passengerId], `Booking ${after.status.replaceAll("_", " ")}`, messages[after.status], { bookingId: event.params.bookingId });
+});
+exports.onDeliveryUpdated = onDocumentUpdated("deliveries/{deliveryId}", async (event) => {
+  const before = event.data.before.data(), after = event.data.after.data();
+  if (after.pinAttempt) await db.doc(`deliveries/${event.params.deliveryId}`).update({ pinAttempt: FieldValue.delete() });
+  if (before.status === after.status) return;
+  const messages = {
+    accepted: "A courier accepted your delivery.",
+    arriving_at_pickup: "Your courier is approaching the collection point.",
+    arrived_at_pickup: "Your courier has arrived at the collection point.",
+    parcel_collected: "Your parcel has been collected.",
+    in_transit: "Your parcel is in transit.",
+    delivered: "Your parcel was delivered. Please confirm the recipient PIN was verified.",
+    cancelled: "Your delivery was cancelled.",
+  };
+  if (messages[after.status] && after.passengerId) await notifyUsers([after.passengerId], `Delivery ${after.status.replaceAll("_", " ")}`, messages[after.status], { deliveryId: event.params.deliveryId });
+  if (after.status === "cancelled" && before.driverId) await notifyUsers([before.driverId], "Delivery cancelled", `${after.ref || "Delivery"} was cancelled.`, { deliveryId: event.params.deliveryId });
+});
+exports.onRatingCreated = onDocumentCreated("ratings/{ratingId}", async (event) => {
+  const rating = event.data.data();
+  const booking = await db.doc(`bookings/${rating.bookingId}`).get();
+  if (!booking.exists || booking.data().status !== "completed" || booking.data().passengerId !== rating.passengerId || booking.data().driverId !== rating.driverId) return;
+  const driverRef = db.doc(`drivers/${rating.driverId}`);
+  await db.runTransaction(async (tx) => {
+    const driver = await tx.get(driverRef); if (!driver.exists) return;
+    const data = driver.data(), count = (data.ratingCount || 0) + 1;
+    tx.update(driverRef, { rating: +(((data.rating || 0) * (data.ratingCount || 0) + rating.stars) / count).toFixed(2), ratingCount: count });
+  });
+});
+exports.onNotificationCreated = onDocumentCreated("notifications/{notificationId}", async (event) => {
+  const notification = event.data.data();
+  const user = await db.doc(`users/${notification.userId}`).get();
+  const tokens = user.exists ? user.data().fcmTokens || [] : [];
+  if (!tokens.length) return;
+  const response = await admin.messaging().sendEachForMulticast({
+    tokens,
+    notification: { title: notification.title || "CMT", body: notification.body || "" },
+    data: Object.fromEntries(Object.entries(notification.data || {}).map(([k, v]) => [k, String(v)])),
+  });
+  if (response.failureCount) {
+    const invalid = [];
+    response.responses.forEach((r, i) => {
+      if (!r.success && ["messaging/registration-token-not-registered", "messaging/invalid-registration-token"].includes(r.error?.code)) invalid.push(tokens[i]);
+    });
+    if (invalid.length) await db.doc(`users/${notification.userId}`).update({ fcmTokens: FieldValue.arrayRemove(...invalid) });
+  }
+});
