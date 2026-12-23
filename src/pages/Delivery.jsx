@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { collection, doc, getDoc, runTransaction, serverTimestamp } from "firebase/firestore";
 import { db } from "../lib/firebase";
 import { useAuth } from "../context/AuthContext";
@@ -10,6 +10,7 @@ import { calculateRoute } from "../lib/maps";
 import { Badge, Empty, ErrorBox, SuccessBox, Spinner, statusTone, fmtDate } from "../components/ui";
 import { Package, MapPin, Navigation, CreditCard, User, Phone, ShieldCheck } from "lucide-react";
 import { useAsyncData, useFirestoreCollection } from "../lib/firestoreData";
+import { isLowData } from "../lib/network";
 
 const CHAMA = { lat: -11.8333, lng: 31.9167 };
 
@@ -21,23 +22,31 @@ export default function DeliveryPage() {
   const [photo, setPhoto] = useState(null), [progress, setProgress] = useState(0);
   const pricingRequest = useAsyncData(getPricingRules, []);
   const paymentRequest = useAsyncData(getPaymentSettings, []);
-  const deliveriesRequest = useFirestoreCollection("deliveries", [["passengerId", "==", user?.uid]], { enabled: !!user });
+  const deliveriesRequest = useFirestoreCollection("deliveries", [["passengerId", "==", user?.uid]], { enabled: !!user, orderBy: ["createdAt", "desc"], limitTo: 50 });
   const deliveries = [...deliveriesRequest.rows].sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
   const [method, setMethod] = useState("mtn_momo"), [reference, setReference] = useState(""), [proof, setProof] = useState(null);
   const [price, setPrice] = useState(null), [routeInfo, setRouteInfo] = useState(null), [activeMap, setActiveMap] = useState("destination");
   const [err, setErr] = useState(""), [msg, setMsg] = useState(""), [busy, setBusy] = useState(false);
   const [pinRefresh, setPinRefresh] = useState(0);
   const pricing = pricingRequest.data, paymentSettings = paymentRequest.data;
+  // PINs are immutable once issued, so cache them per delivery and only fetch
+  // missing ones — previously every realtime snapshot re-fetched every PIN,
+  // and one missing PIN failed the whole page. A missing PIN now degrades to
+  // "Unavailable" on that row only.
+  const pinCacheRef = useRef({});
+  const deliveryIdsKey = deliveriesRequest.rows.map((d) => d.id).sort().join(",");
   const pinRequest = useAsyncData(async () => {
-    if (!user || !deliveriesRequest.rows.length) return {};
-    const entries = await Promise.all(deliveriesRequest.rows.map(async (d) => {
-      const snap = await getDoc(doc(db, "delivery_pins", d.id));
-      const pin = snap.exists() ? snap.data().pin : d.pin;
-      if (!pin) throw new Error(`Delivery PIN for ${d.ref || d.id} was not found. Please retry.`);
-      return [d.id, pin];
+    if (!user) return {};
+    const missing = deliveriesRequest.rows.filter((d) => !(d.id in pinCacheRef.current));
+    await Promise.all(missing.map(async (d) => {
+      try {
+        const snap = await getDoc(doc(db, "delivery_pins", d.id));
+        const pin = (snap.exists() ? snap.data().pin : "") || d.pin || "";
+        if (pin) pinCacheRef.current[d.id] = pin;
+      } catch { /* leave uncached so a retry/online refresh can fetch it */ }
     }));
-    return Object.fromEntries(entries);
-  }, [user?.uid, deliveriesRequest.rows, pinRefresh]);
+    return { ...pinCacheRef.current };
+  }, [user?.uid, deliveryIdsKey, pinRefresh]);
   const pins = pinRequest.data || {};
   const dataError = pricingRequest.error || paymentRequest.error || deliveriesRequest.error || pinRequest.error;
   const dataLoading = pricingRequest.loading || paymentRequest.loading || deliveriesRequest.loading || (deliveries.length > 0 && pinRequest.loading);
@@ -49,7 +58,8 @@ export default function DeliveryPage() {
   }, []);
   useEffect(() => {
     if (!navigator.geolocation) { setCollectionPoint(CHAMA); return; }
-    navigator.geolocation.getCurrentPosition((p) => setCollectionPoint({ lat: p.coords.latitude, lng: p.coords.longitude }), () => setCollectionPoint(CHAMA), { enableHighAccuracy: true });
+    const lowData = isLowData();
+    navigator.geolocation.getCurrentPosition((p) => setCollectionPoint({ lat: p.coords.latitude, lng: p.coords.longitude }), () => setCollectionPoint(CHAMA), { enableHighAccuracy: !lowData, maximumAge: lowData ? 60000 : 10000, timeout: 10000 });
   }, []);
   useEffect(() => {
     let cancelled = false;

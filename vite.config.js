@@ -6,6 +6,11 @@ export default defineConfig({
   server: { host: '0.0.0.0', port: 5173, allowedHosts: true },
   preview: { host: '0.0.0.0', port: 5173, allowedHosts: true },
   build: {
+    // Modern mobile browsers (the CMT audience) all support ES2020 modules;
+    // targeting it drops transpilation helpers from every chunk.
+    target: 'es2020',
+    // modulepreload is universal in ES2020-era browsers; skip the polyfill.
+    modulePreload: { polyfill: false },
     rollupOptions: {
       output: {
         manualChunks(id) {
@@ -13,6 +18,9 @@ export default defineConfig({
           if (id.includes('node_modules/@firebase/auth') || id.includes('node_modules/firebase/auth')) return 'firebase-auth';
           if (id.includes('node_modules/@firebase/messaging') || id.includes('node_modules/firebase/messaging')) return 'firebase-messaging';
           if (id.includes('node_modules/@firebase') || id.includes('node_modules/firebase')) return 'firebase-core';
+          // Leaflet changes rarely; its own chunk stays cached across app deploys
+          // that only touch MapView code.
+          if (id.includes('node_modules/leaflet')) return 'map-vendor';
           if (id.includes('node_modules/react') || id.includes('node_modules/scheduler')) return 'react-vendor';
         },
       },

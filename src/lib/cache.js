@@ -22,3 +22,27 @@ export function createCachedRequest(ttlMs = 10 * 60 * 1000, maxEntries = 50) {
     return request;
   };
 }
+
+/**
+ * Persistent cache for PUBLIC data only (e.g. landing-page promotions).
+ * Never store anything user-specific here — use the in-memory cache above
+ * or Firestore's own IndexedDB cache for private data.
+ * Returns { value, fresh } or null when nothing usable is stored.
+ */
+export function readStoredCache(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || parsed.value === undefined) return null;
+    return { value: parsed.value, fresh: Date.now() < (parsed.expires || 0) };
+  } catch {
+    return null;
+  }
+}
+
+export function writeStoredCache(key, value, ttlMs = 30 * 60 * 1000) {
+  try {
+    localStorage.setItem(key, JSON.stringify({ value, expires: Date.now() + ttlMs }));
+  } catch { /* storage unavailable (private mode / quota): caching is best-effort */ }
+}

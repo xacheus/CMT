@@ -1,19 +1,22 @@
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { Home, History, Wallet, User, LayoutDashboard, Car, ShieldCheck, LogOut, Menu, X, Bell, Package, CreditCard, BarChart3, Users, FileCheck, Tag, Megaphone, ScrollText, LifeBuoy } from "lucide-react";
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { AuthLoading, useAuth } from "../context/AuthContext";
 import { useFirestoreCollection } from "../lib/firestoreData";
+import { dataSaverState, isLowData, setDataSaverOverride, watchDataSaver } from "../lib/network";
 import ConnectionStatus from "./ConnectionStatus";
 import PageErrorBoundary from "./PageErrorBoundary";
 
 export function Logo({ light }) {
-  return <Link to="/" className="logo"><img src="/cmt-logo.webp" alt="CMT" /><span className={light ? "light" : ""}>CMT<small>Chama Mobility Transport</small></span></Link>;
+  return <Link to="/" className="logo"><img src="/cmt-logo.webp" alt="CMT" width={46} height={46} decoding="async" /><span className={light ? "light" : ""}>CMT<small>Chama Mobility Transport</small></span></Link>;
 }
 export function Header() {
   const { user, profile, role, logout } = useAuth();
   const [open, setOpen] = useState(false);
   const navigate = useNavigate();
-  const notificationsRequest = useFirestoreCollection("notifications", [["userId", "==", user?.uid]], { enabled: !!user });
+  // Only the newest 50 notifications are needed for the unread badge; an
+  // unbounded listener re-downloaded the user's entire notification history.
+  const notificationsRequest = useFirestoreCollection("notifications", [["userId", "==", user?.uid]], { enabled: !!user, orderBy: ["createdAt", "desc"], limitTo: 50 });
   const unread = notificationsRequest.rows.filter((n) => !n.read).length;
   const links = role === "admin"
     ? [["/admin", "Dashboard", LayoutDashboard], ["/admin/users", "Users", Users], ["/admin/drivers", "Drivers", FileCheck], ["/admin/bookings", "Bookings", Car], ["/admin/deliveries", "Deliveries", Package], ["/admin/payments", "Payments", CreditCard], ["/admin/pricing", "Pricing", Tag], ["/admin/notifications", "Broadcasts", Megaphone], ["/admin/reports", "Reports", BarChart3], ["/admin/support", "Support", LifeBuoy], ["/admin/audit", "Audit log", ScrollText]]
@@ -41,5 +44,14 @@ export function Header() {
 }
 export function Shell() {
   const location = useLocation();
-  return <><Header /><ConnectionStatus /><main className="main"><PageErrorBoundary key={location.pathname}><Suspense fallback={<AuthLoading label="Loading page…" message="The requested page is loading. Your navigation will remain available." />}><Outlet /></Suspense></PageErrorBoundary></main><footer className="footer"><img src="/cmt-wordmark.webp" loading="lazy" decoding="async" alt="CMT — Every Ride. One Platform." /><p>CMT · Chama Mobility Transport · Every Ride. One Platform. · Chama, Zambia</p></footer></>; }
+  return <><Header /><ConnectionStatus /><main className="main"><PageErrorBoundary key={location.pathname}><Suspense fallback={<AuthLoading label="Loading page…" message="The requested page is loading. Your navigation will remain available." />}><Outlet /></Suspense></PageErrorBoundary></main><footer className="footer"><img src="/cmt-wordmark.webp" loading="lazy" decoding="async" width={490} height={153} alt="CMT — Every Ride. One Platform." /><p>CMT · Chama Mobility Transport · Every Ride. One Platform. · Chama, Zambia</p><p><DataSaverToggle /></p></footer></>; }
+
+function DataSaverToggle() {
+  const [state, setState] = useState(dataSaverState);
+  const [low, setLow] = useState(isLowData);
+  useEffect(() => watchDataSaver(() => { setState(dataSaverState()); setLow(isLowData()); }), []);
+  const cycle = () => setDataSaverOverride(state === "auto" ? "on" : state === "on" ? "off" : null);
+  const label = state === "auto" ? (low ? "on (auto)" : "off (auto)") : state;
+  return <button type="button" className="data-saver-toggle" onClick={cycle} aria-label="Change data saver setting">Data saver: {label} — tap to change</button>;
+}
 export const AdminBadge = () => <span className="badge danger"><ShieldCheck size={12} /> Admin</span>;

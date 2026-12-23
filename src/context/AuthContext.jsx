@@ -198,5 +198,5 @@ export function RequireRole({ roles, children }) {
 }
 
 function AuthGate() {
-  return <div className="center"><div className="card auth-state-card"><img src="/cmt-logo.webp" alt="CMT" style={{ width: 72 }} /><h2>Sign in required</h2><p className="muted">Please sign in to continue.</p><a className="btn primary block" href="/login">Go to sign in</a></div></div>;
+  return <div className="center"><div className="card auth-state-card"><img src="/cmt-logo.webp" alt="CMT" width={72} height={23} style={{ width: 72 }} /><h2>Sign in required</h2><p className="muted">Please sign in to continue.</p><a className="btn primary block" href="/login">Go to sign in</a></div></div>;
 }

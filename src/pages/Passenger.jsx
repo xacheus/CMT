@@ -13,6 +13,7 @@ import { MapPin, Navigation, X, Star, CreditCard, Package, History, Wallet, User
 import PushToggle from "../components/PushToggle";
 import EmailVerificationPanel from "../components/EmailVerificationPanel";
 import { useAsyncData, useFirestoreCollection, useFirestoreDocument } from "../lib/firestoreData";
+import { isLowData } from "../lib/network";
 
 const CHAMA = { lat: -11.8333, lng: 31.9167 }; // Chama, Zambia
 const ACTIVE = ["requested", "accepted", "arriving_at_pickup", "arrived_at_pickup", "in_progress"];
@@ -27,8 +28,16 @@ export default function PassengerHome() {
   const [rating, setRating] = useState(5), [payMethod, setPayMethod] = useState("cash"), [payRef, setPayRef] = useState(""), [proof, setProof] = useState(null);
   const pricingRequest = useAsyncData(getPricingRules, []);
   const paymentRequest = useAsyncData(getPaymentSettings, []);
-  const driverLocations = useFirestoreCollection("driver_locations", [["isOnline", "==", true]]);
-  const userBookings = useFirestoreCollection("bookings", [["passengerId", "==", user?.uid]], { enabled: !!user });
+  // Newest 50 bookings only: everything this page needs (the active booking --
+  // the lock guarantees it is the newest -- and the latest booking card) is
+  // within that window, without streaming the passenger's whole history.
+  const userBookings = useFirestoreCollection("bookings", [["passengerId", "==", user?.uid]], { enabled: !!user, orderBy: ["createdAt", "desc"], limitTo: 50 });
+  const hasActiveBooking = userBookings.rows.some((b) => ACTIVE.includes(b.status));
+  // The nearby-driver stream is only needed before a booking exists (once one
+  // does, the assigned driver's single doc is tracked separately below) and is
+  // paused in data-saver mode -- otherwise every GPS write by every online
+  // driver is downloaded by every passenger with this page open.
+  const driverLocations = useFirestoreCollection("driver_locations", [["isOnline", "==", true]], { enabled: !!user && !hasActiveBooking && !isLowData(), limitTo: 30 });
   const savedAddresses = useAsyncData(async () => {
     if (!user) return [];
     const snap = await getDocs(query(collection(db, "saved_addresses"), where("userId", "==", user.uid)));
@@ -41,7 +50,8 @@ export default function PassengerHome() {
   const watchRef = useRef(null);
   useEffect(() => {
     if (!navigator.geolocation) { setPickup(CHAMA); return; }
-    navigator.geolocation.getCurrentPosition((p) => setPickup({ lat: p.coords.latitude, lng: p.coords.longitude }), () => setPickup(CHAMA), { enableHighAccuracy: true, maximumAge: 10000, timeout: 10000 });
+    const lowData = isLowData();
+    navigator.geolocation.getCurrentPosition((p) => setPickup({ lat: p.coords.latitude, lng: p.coords.longitude }), () => setPickup(CHAMA), { enableHighAccuracy: !lowData, maximumAge: lowData ? 60000 : 10000, timeout: 10000 });
   }, []);
   useEffect(() => {
     let cancelled = false;
@@ -156,7 +166,7 @@ export default function PassengerHome() {
         </div>
         {saved.length > 0 && <div className="recent"><h3>Saved addresses</h3>{saved.map((a) => <button key={a.id} className="chip" onClick={() => { setDest({ lat: a.lat, lng: a.lng }); setDestName(a.name); }}><MapPin size={13} /> {a.name}</button>)}</div>}
       </div>
-      <div className="card map-card"><MapView center={pickup || CHAMA} markers={[{ ...(pickup || CHAMA), label: "Pickup" }, ...(dest ? [{ ...dest, label: "Destination" }] : []), ...(trackedDriver?.lat != null ? [{ lat: trackedDriver.lat, lng: trackedDriver.lng, label: "Your driver" }] : []), ...drivers.map((d) => ({ lat: d.lat, lng: d.lng, label: "Available driver" }))]} route={pickup && dest ? (routeInfo?.points || [pickup, dest]) : null} onMapClick={(p) => setDest(p)} /><p className="muted"><Navigation size={13} /> {drivers.length} nearby {cat} driver(s) online and approved. Tap the map to set your destination.{routeInfo && ` Route: ${routeInfo.source}.`}</p></div>
+      <div className="card map-card"><MapView center={pickup || CHAMA} markers={[{ ...(pickup || CHAMA), label: "Pickup" }, ...(dest ? [{ ...dest, label: "Destination" }] : []), ...(trackedDriver?.lat != null ? [{ lat: trackedDriver.lat, lng: trackedDriver.lng, label: "Your driver" }] : []), ...drivers.map((d) => ({ lat: d.lat, lng: d.lng, label: "Available driver" }))]} route={pickup && dest ? (routeInfo?.points || [pickup, dest]) : null} onMapClick={(p) => setDest(p)} /><p className="muted"><Navigation size={13} /> {activeBooking ? "Tracking your driver live." : `${drivers.length} nearby ${cat} driver(s) online and approved.`} Tap the map to set your destination.{routeInfo && ` Route: ${routeInfo.source}.`}</p></div>
     </div>
     {booking && <div className="card tracking">
       <div className="row-between"><h2>{ACTIVE.includes(booking.status) ? "Active" : "Latest"} booking · {booking.ref}</h2><Badge tone={statusTone(booking.status)}>{booking.status.replaceAll("_", " ")}</Badge></div>
@@ -171,7 +181,7 @@ export default function PassengerHome() {
 
 export function HistoryPage() {
   const { user } = useAuth();
-  const request = useFirestoreCollection("bookings", [["passengerId", "==", user?.uid]], { enabled: !!user });
+  const request = useFirestoreCollection("bookings", [["passengerId", "==", user?.uid]], { enabled: !!user, orderBy: ["createdAt", "desc"], limitTo: 50 });
   const rows = [...request.rows].sort(byNewest);
   return <div className="page"><h1><History size={24} /> Ride history</h1><ErrorBox msg={request.error} onRetry={request.retry} />{request.loading ? <p className="muted" role="status">Loading ride history…</p> : request.error ? null : rows.length === 0 ? <Empty title="No trips yet" hint="Book your first ride from the home page." /> : <div className="table-wrap"><table><thead><tr><th>Ref</th><th>Service</th><th>Route</th><th>Fare</th><th>Status</th><th>Payment</th><th>Date</th></tr></thead><tbody>{rows.map((r) => <tr key={r.id}><td>{r.ref}</td><td>{r.category}</td><td>{r.destinationName || "—"}</td><td>{fmtZMW(r.fare)}</td><td><Badge tone={statusTone(r.status)}>{r.status.replaceAll("_", " ")}</Badge></td><td>{r.paymentStatus}</td><td>{fmtDate(r.createdAt)}</td></tr>)}</tbody></table></div>}</div>;
 }
@@ -179,7 +189,9 @@ export function HistoryPage() {
 export function WalletPage() {
   const { user } = useAuth();
   const paymentsRequest = useFirestoreCollection("payments", [["userId", "==", user?.uid]], { enabled: !!user });
-  const transactionsRequest = useFirestoreCollection("wallet_transactions", [["userId", "==", user?.uid]], { enabled: !!user });
+  // Payments stay unbounded because the page sums them into a balance total;
+  // the transaction list below is display-only, so it is capped at the newest 50.
+  const transactionsRequest = useFirestoreCollection("wallet_transactions", [["userId", "==", user?.uid]], { enabled: !!user, orderBy: ["createdAt", "desc"], limitTo: 50 });
   const walletRequest = useFirestoreDocument(user ? `wallets/${user.uid}` : null, { enabled: !!user });
   const pays = [...paymentsRequest.rows].sort(byNewest), transactions = [...transactionsRequest.rows].sort(byNewest), wallet = walletRequest.data;
   const dataError = paymentsRequest.error || transactionsRequest.error || walletRequest.error;
@@ -222,7 +234,7 @@ export function SupportPage() {
 
 export function NotificationsPage() {
   const { user } = useAuth();
-  const request = useFirestoreCollection("notifications", [["userId", "==", user?.uid]], { enabled: !!user });
+  const request = useFirestoreCollection("notifications", [["userId", "==", user?.uid]], { enabled: !!user, orderBy: ["createdAt", "desc"], limitTo: 100 });
   const [err, setErr] = useState("");
   const rows = [...request.rows].sort(byNewest);
   const markRead = async (id) => { setErr(""); try { await updateDoc(doc(db, "notifications", id), { read: true }); } catch (error) { setErr(error.message); } };

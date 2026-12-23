@@ -32,14 +32,52 @@ function xhrUpload(url, form, onProgress) {
   });
 }
 
+/**
+ * Phone photos can be several MB at full sensor resolution, but CMT only ever
+ * displays them small (avatars, payment proofs, verification documents).
+ * Downscale on-device to a 1600px long edge and re-encode before upload —
+ * typically a fraction of the original size, which matters on metered data.
+ * Already-small files and anything the browser cannot process upload as-is.
+ */
+async function prepareForUpload(file) {
+  if (!file.type.startsWith("image/") || file.type === "image/gif" || typeof createImageBitmap !== "function") return file;
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+  } catch {
+    try { bitmap = await createImageBitmap(file); } catch { return file; }
+  }
+  try {
+    const MAX_EDGE = 1600;
+    const scale = Math.min(1, MAX_EDGE / Math.max(bitmap.width, bitmap.height));
+    if (scale === 1 && file.size < 600 * 1024) return file;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    const context = canvas.getContext("2d");
+    if (!context) return file;
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const isPng = file.type === "image/png";
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, isPng ? "image/png" : "image/jpeg", 0.82));
+    if (!blob) return file;
+    const name = `${file.name.replace(/\.[^.]+$/, "")}${isPng ? ".png" : ".jpg"}`;
+    return new File([blob], name, { type: blob.type || file.type });
+  } catch {
+    return file;
+  } finally {
+    bitmap.close?.();
+  }
+}
+
 /** Upload a file to Cloudinary. Returns { url, publicId, secureUrl }. */
 export async function uploadToCloudinary(file, folder, { onProgress, resourceType = "image" } = {}) {
   const err = validateFile(file); if (err) throw new Error(err);
+  const uploadFile = resourceType === "image" ? await prepareForUpload(file) : file;
   if (!CLOUD) throw new Error("Cloudinary is not configured. Set VITE_CLOUDINARY_CLOUD_NAME in .env (see .env.example).");
   const uid = auth.currentUser?.uid;
   const targetFolder = uid && folder !== FOLDERS.banners ? `${folder}/${uid}` : folder;
   const form = new FormData();
-  form.append("file", file); form.append("folder", targetFolder); form.append("resource_type", resourceType);
+  form.append("file", uploadFile); form.append("folder", targetFolder); form.append("resource_type", resourceType);
   if (SIGN_ENDPOINT) {
     const sigRes = await fetch(SIGN_ENDPOINT, { method: "POST", headers: { "Content-Type": "application/json", ...await signedHeaders() }, body: JSON.stringify({ folder: targetFolder, resourceType, ownerId: uid }) });
     if (!sigRes.ok) throw new Error("Could not obtain a signed upload from the server");
