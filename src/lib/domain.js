@@ -1,6 +1,7 @@
 // Shared domain constants, pricing, geo helpers and Firestore helpers.
-import { doc, getDoc, collection, query, where, getDocs, addDoc, serverTimestamp, runTransaction, updateDoc } from "firebase/firestore";
+import { doc, getDoc, collection, query, where, getDocs, addDoc, serverTimestamp, runTransaction, updateDoc, limit } from "firebase/firestore";
 import { db } from "./firebase";
+import { createCachedRequest } from "./cache";
 
 export const CATEGORIES = [
   { id: "car", label: "CMT Car", desc: "Cars & taxis", icon: "car" },
@@ -39,15 +40,25 @@ export const haversineKm = (a, b) => {
 export const genRef = (p) => `${p}-${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
 export const genPin = () => String(Math.floor(1000 + Math.random() * 9000));
 
-export async function getPricingRules() {
-  // A missing settings document has a safe default; permission/network failures
-  // must reach the UI instead of silently quoting possibly stale prices.
-  const s = await getDoc(doc(db, "pricing_rules", "default"));
-  return s.exists() ? s.data() : DEFAULT_PRICING;
+// Settings rarely change mid-session but were re-fetched (and re-billed)
+// on every Passenger/Delivery/Admin mount. A short in-memory cache dedupes
+// concurrent mounts; failed reads are never cached and still reach the UI.
+const pricingRequest = createCachedRequest(5 * 60 * 1000, 4);
+const paymentSettingsRequest = createCachedRequest(5 * 60 * 1000, 4);
+
+export function getPricingRules() {
+  return pricingRequest("pricing_rules/default", async () => {
+    // A missing settings document has a safe default; permission/network failures
+    // must reach the UI instead of silently quoting possibly stale prices.
+    const s = await getDoc(doc(db, "pricing_rules", "default"));
+    return s.exists() ? s.data() : DEFAULT_PRICING;
+  });
 }
-export async function getPaymentSettings() {
-  const s = await getDoc(doc(db, "payment_settings", "default"));
-  return s.exists() ? s.data() : DEFAULT_PAYMENT_SETTINGS;
+export function getPaymentSettings() {
+  return paymentSettingsRequest("payment_settings/default", async () => {
+    const s = await getDoc(doc(db, "payment_settings", "default"));
+    return s.exists() ? s.data() : DEFAULT_PAYMENT_SETTINGS;
+  });
 }
 export async function notify(userId, title, body, data = {}) {
   if (!userId) return;
@@ -70,6 +81,7 @@ export async function getUserDoc(uid) { const s = await getDoc(doc(db, "users", 
 export async function listCollection(name, filters = [], limitN = 50) {
   let q = collection(db, name);
   filters.forEach(([f, op, v]) => { q = query(q, where(f, op, v)); });
+  if (limitN) q = query(q, limit(limitN));
   const snap = await getDocs(q);
   return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 }

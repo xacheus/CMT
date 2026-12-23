@@ -42,6 +42,9 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflo
 .footer { padding: 1.5rem 1rem 2rem; text-align: center; color: #fff; border-top: 3px solid var(--accent); background: var(--footer); }
 .footer img { display: block; width: min(100%, 490px); max-height: 100px; object-fit: contain; margin: 0 auto .6rem; filter: brightness(0) invert(1); }
 .footer p, .footer a { margin: 0; color: #fff; font-size: .76rem; }
+.data-saver-toggle { font: inherit; margin-top: .6rem; padding: .3rem .8rem; color: #fff; background: transparent; border: 1px solid rgba(255,255,255,.45); border-radius: 999px; cursor: pointer; }
+.data-saver-toggle:hover { background: rgba(255,255,255,.12); }
+.map-placeholder { display: grid; place-items: center; width: 100%; border-radius: 12px; background: var(--background); color: var(--muted); font-size: .85rem; border: 1px solid var(--border); }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: 1.15rem; margin-bottom: 1rem; min-width: 0; }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.15rem; align-items: start; }
 .grid-2 > * { min-width: 0; }

@@ -130,7 +130,9 @@ export default function DriverDashboard() {
   const { user, profile } = useAuth();
   const { driver, error: driverError, loading: driverLoading, retry: retryDriver } = useDriver();
   const { location, error: locationError } = useLocationTracking(driver);
-  const requestsRequest = useFirestoreCollection("bookings", [["status", "==", "requested"]], { enabled: !!user });
+  // Broadcast query: every online driver receives these. Cap at the newest 50
+  // so the listener stays cheap as booking history grows.
+  const requestsRequest = useFirestoreCollection("bookings", [["status", "==", "requested"]], { enabled: !!user, orderBy: ["createdAt", "desc"], limitTo: 50 });
   const assignedRequest = useFirestoreCollection("bookings", [["driverId", "==", user?.uid]], { enabled: !!user });
   const requests = requestsRequest.rows.filter((b) => eligible(driver, b) && !b.rejectedDriverIds?.includes(user?.uid));
   const assigned = assignedRequest.rows.filter((b) => ["accepted", "arriving_at_pickup", "arrived_at_pickup", "in_progress"].includes(b.status));
@@ -224,8 +226,8 @@ export function DriverEarnings() {
 export function DriverDeliveries() {
   const { user } = useAuth();
   const { driver, error: driverError, loading: driverLoading, retry: retryDriver } = useDriver();
-  const pendingRequest = useFirestoreCollection("deliveries", [["status", "==", "pending"]], { enabled: !!user });
-  const assignedRequest = useFirestoreCollection("deliveries", [["driverId", "==", user?.uid]], { enabled: !!user });
+  const pendingRequest = useFirestoreCollection("deliveries", [["status", "==", "pending"]], { enabled: !!user, orderBy: ["createdAt", "desc"], limitTo: 50 });
+  const assignedRequest = useFirestoreCollection("deliveries", [["driverId", "==", user?.uid]], { enabled: !!user, orderBy: ["createdAt", "desc"], limitTo: 50 });
   const canCourier = ["delivery", "moto", "bicycle"].includes(driver?.category);
   const pending = pendingRequest.rows.filter(() => canCourier), assigned = assignedRequest.rows;
   const dataError = driverError || pendingRequest.error || assignedRequest.error;
