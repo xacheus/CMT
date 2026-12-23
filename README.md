@@ -6,7 +6,7 @@ CMT is a responsive ride-hailing and parcel-delivery platform for Chama, Zambia,
 
 ## Included applications
 
-- **Passenger:** email/password, email sign-in links, phone OTP, password reset, email verification, profile/photo management, saved addresses, live maps, place search, route/distance estimates, car/moto/bicycle booking, delivery booking, trip tracking, private trip PINs, ratings, manual payments, wallet top-ups, support, complaints, and notifications.
+- **Passenger:** email/password, six-digit email sign-in/verification codes, phone OTP, OTP password reset, profile/photo management, saved addresses, live maps, place search, route/distance estimates, car/moto/bicycle booking, delivery booking, trip tracking, private trip PINs, ratings, manual payments, wallet top-ups, support, complaints, and notifications.
 - **Driver:** application and Cloudinary verification documents, vehicle details, approval workflow, online/offline availability, live location sharing only while online, incoming requests, accept/reject, arrival and PIN-verified trip states, completion, delivery handoff, earnings reports, and withdrawal requests.
 - **Administrator:** live role-based dashboard, user/role/status management, driver and vehicle review, ride/delivery management, manual payment verification, proof review, refunds, wallet top-up crediting, withdrawals, pricing, payment instructions, service areas, broadcasts, Cloudinary banners, reports/CSV export, support, and immutable audit logs.
 
@@ -50,7 +50,7 @@ npm run preview
 
 The supplied web configuration is centralized in `src/lib/firebase.js` and can also be supplied through the `VITE_FIREBASE_*` variables in `.env.example`.
 
-1. In Firebase Console, enable **Email/Password**, **Phone**, and **Email link** authentication providers as needed.
+1. In Firebase Console, enable **Email/Password** and **Phone** authentication. Email verification/reset/sign-in codes use the trusted Brevo functions below; the old email-link flow is no longer used by the app.
 2. Create a Cloud Firestore database in a region appropriate for Zambia/users.
 3. Add the local, Firebase Hosting, and Vercel domains to Authentication → Settings → Authorized domains. Add any custom pilot domain as well.
 4. Deploy the rules and indexes:
@@ -99,6 +99,16 @@ Uploads are limited to 10 MB images/raw files and organized as `cmt/{passengers|
 
 An unsigned preset can be used instead with `VITE_CLOUDINARY_UPLOAD_PRESET`, but signed uploads are required for sensitive verification and payment documents.
 
+## Brevo transactional email and OTP
+
+Brevo is the primary transactional email provider. The backend sends branded OTP, booking, driver assignment, trip/delivery completion, receipt, payment-status, driver-review, and administrator support emails through Brevo's API. The API key and OTP pepper are Firebase backend secrets; sender configuration is backend-only. See [EMAIL_SETUP.md](EMAIL_SETUP.md) for secret setup, SPF/DKIM/DMARC authentication, deployment, and real-email validation.
+
+- Six-digit email verification and password-reset codes are issued and validated by trusted callable functions. Codes expire after 10 minutes and have resend, hourly-send, and validation-attempt limits.
+- Only successful backend OTP validation changes `users/{uid}.emailVerified`; legacy Firebase email-link flags are not accepted as CMT verification.
+- `email_otps` stores hashes, not raw codes. `email_deliveries` records pending/sent/failed attempts and sanitized failures. Client writes to both collections are denied.
+- Email triggers are isolated from booking/payment transactions so a provider outage does not block the underlying Firestore workflow.
+- No Brevo credential is included in frontend/Vercel environment variables, and email delivery does not use Firebase Storage.
+
 ## Maps and push notifications
 
 - Set `VITE_GOOGLE_MAPS_API_KEY` for Google Maps, Places, and Directions. Without it, the app uses the OpenStreetMap fallback.
@@ -115,7 +125,7 @@ vercel --prod
 
 ## Data and security notes
 
-Collections include `users`, `drivers`, `vehicles`, `bookings`, `deliveries`, `driver_locations`, `payments`, `wallets`, `wallet_transactions`, `withdrawals`, `ratings`, `notifications`, `support_tickets`, `complaints`, `promotions`, `pricing_rules`, `service_areas`, `payment_settings`, `audit_logs`, plus private `booking_pins`/`delivery_pins` and duplicate-prevention lock collections.
+Collections include `users`, `drivers`, `vehicles`, `bookings`, `deliveries`, `driver_locations`, `payments`, `wallets`, `wallet_transactions`, `withdrawals`, `ratings`, `notifications`, `support_tickets`, `complaints`, `promotions`, `pricing_rules`, `service_areas`, `payment_settings`, `audit_logs`, server-only `email_otps`/`email_deliveries`, plus private `booking_pins`/`delivery_pins` and duplicate-prevention lock collections.
 
 - Users cannot assign their own admin role or change their own role/status except soft-deleting their account.
 - Full driver identity/payment documents are readable only by that driver and admins.
@@ -128,14 +138,17 @@ Collections include `users`, `drivers`, `vehicles`, `bookings`, `deliveries`, `d
 ## Validation performed
 
 - `npm run build` — production bundle succeeds with route-level code splitting.
-- `node --check functions/index.js` and `node --check functions/bootstrapAdmin.js` — backend syntax checks succeed.
+- `cd functions && node --test test/emailServices.test.js` — six local tests pass for branded templates, hashed/single-use OTPs, expiry, resend/attempt limits, and Brevo delivery logging.
+- `node --check` passes for the Functions entry point, email/OTP modules, and admin bootstrap script.
 - Vite preview host, service worker, and optimized WebP branding responses return HTTP 200.
 - Cache deduplication/TTL and network-helper utility checks pass.
 - Static checks confirm no Firebase Storage imports and no Cloudinary API secret in frontend code.
 
+No real Brevo email or DNS authentication has been performed because provider/sender/DNS credentials were not supplied. Complete the external setup in [EMAIL_SETUP.md](EMAIL_SETUP.md) before production use.
+
 A Firebase CLI dry-run cannot authenticate in this sandbox, and no Firestore emulator/Java runtime is available here. Therefore live Firebase data workflows still need to be exercised after connecting Firebase credentials. Use the following pilot checklist against the deployed project or a local emulator:
 
-1. Register/login with email, email link, and phone OTP; reset a password.
+1. Register/login with email, six-digit email codes, and phone OTP; verify email and reset a password through Brevo.
 2. Change a Firestore user role `user → admin → user` and verify immediate access changes.
 3. Register/review/approve a driver; verify only approved online drivers appear.
 4. Book a ride, accept/reject requests, update location, verify the PIN, complete, and rate.

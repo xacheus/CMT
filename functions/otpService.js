@@ -1,0 +1,140 @@
+const crypto = require("crypto");
+const admin = require("firebase-admin");
+const { FieldValue } = require("firebase-admin/firestore");
+const { defineSecret } = require("firebase-functions/params");
+const { brevoSecrets, sendOtpEmail, safeError } = require("./emailService");
+
+const otpPepper = defineSecret("CMT_OTP_PEPPER");
+const otpSecrets = [...brevoSecrets, otpPepper];
+const OTP_PURPOSES = new Set(["email_verification", "password_reset", "email_login"]);
+const OTP_TTL_MS = 10 * 60 * 1000;
+const RESEND_COOLDOWN_MS = 60 * 1000;
+const MAX_SENDS_PER_HOUR = 3;
+const MAX_ATTEMPTS = 5;
+
+class OtpError extends Error {
+  constructor(message, code = "invalid-argument") {
+    super(message);
+    this.code = code;
+  }
+}
+
+function db() { return admin.firestore(); }
+function normalizeEmail(email) { return String(email || "").trim().toLowerCase(); }
+function validEmail(email) { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizeEmail(email)); }
+function toMillis(value) {
+  if (value?.toMillis) return value.toMillis();
+  if (value instanceof Date) return value.getTime();
+  return Number(value) || 0;
+}
+function hashCode(uid, purpose, code) {
+  const pepper = otpPepper.value();
+  if (typeof pepper !== "string" || pepper.length < 32) {
+    throw new Error("CMT_OTP_PEPPER must be configured with a long random backend secret");
+  }
+  return crypto.createHmac("sha256", pepper).update(`${uid}:${purpose}:${code}`).digest("hex");
+}
+function safeEqual(left, right) {
+  const a = Buffer.from(String(left || ""));
+  const b = Buffer.from(String(right || ""));
+  return a.length === b.length && a.length > 0 && crypto.timingSafeEqual(a, b);
+}
+
+/** Issue a single-use, hashed six-digit code and send it through Brevo. */
+async function issueOtp({ uid, email, purpose, name = "" }) {
+  if (!uid || !validEmail(email) || !OTP_PURPOSES.has(purpose)) throw new OtpError("A valid user, email and OTP purpose are required");
+  const normalizedEmail = normalizeEmail(email);
+  const ref = db().doc(`email_otps/${uid}_${purpose}`);
+  let code;
+  await db().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const data = snap.exists ? snap.data() : {};
+    const now = Date.now();
+    const lastSent = toMillis(data.lastSentAt);
+    if (lastSent && now - lastSent < RESEND_COOLDOWN_MS) {
+      throw new OtpError("Please wait one minute before requesting another code", "resource-exhausted");
+    }
+    let windowStarted = toMillis(data.windowStartedAt);
+    let sendCount = Number(data.resendCount) || 0;
+    if (!windowStarted || now - windowStarted >= 60 * 60 * 1000) {
+      windowStarted = now;
+      sendCount = 0;
+    }
+    if (sendCount >= MAX_SENDS_PER_HOUR) throw new OtpError("The hourly code limit has been reached. Please try again later.", "resource-exhausted");
+
+    code = crypto.randomInt(0, 1000000).toString().padStart(6, "0");
+    const nowTimestamp = admin.firestore.Timestamp.fromMillis(now);
+    tx.set(ref, {
+      uid,
+      email: normalizedEmail,
+      purpose,
+      codeHash: hashCode(uid, purpose, code),
+      expiresAt: admin.firestore.Timestamp.fromMillis(now + OTP_TTL_MS),
+      createdAt: data.createdAt || FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+      lastSentAt: nowTimestamp,
+      windowStartedAt: admin.firestore.Timestamp.fromMillis(windowStarted),
+      resendCount: sendCount + 1,
+      attempts: 0,
+      used: false,
+      verified: false,
+      deliveryStatus: "pending",
+      deliveryError: FieldValue.delete(),
+    }, { merge: true });
+  });
+
+  try {
+    const result = await sendOtpEmail({ uid, email: normalizedEmail, purpose, code, name });
+    await ref.update({ deliveryStatus: "sent", deliveryId: result.deliveryId, updatedAt: FieldValue.serverTimestamp() });
+    return result;
+  } catch (error) {
+    await ref.update({ deliveryStatus: "failed", deliveryError: safeError(error), updatedAt: FieldValue.serverTimestamp() }).catch(() => {});
+    throw error;
+  }
+}
+
+/** Validate and consume a code. Raw OTPs are never stored in Firestore. */
+async function validateOtp({ uid, purpose, code }) {
+  const normalizedCode = String(code || "").trim();
+  if (!uid || !OTP_PURPOSES.has(purpose) || !/^\d{6}$/.test(normalizedCode)) {
+    throw new OtpError("Enter a valid six-digit code", "invalid-argument");
+  }
+  const candidateHash = hashCode(uid, purpose, normalizedCode);
+  const ref = db().doc(`email_otps/${uid}_${purpose}`);
+  const result = await db().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) return { ok: false, error: "This code is invalid or has expired", code: "invalid-argument" };
+    const data = snap.data();
+    if (data.uid !== uid || data.purpose !== purpose) return { ok: false, error: "This code is invalid or has expired", code: "invalid-argument" };
+    if (data.used) return { ok: false, error: "This code has already been used. Request a new one.", code: "failed-precondition" };
+    if (toMillis(data.expiresAt) <= Date.now()) return { ok: false, error: "This code has expired. Request a new one.", code: "failed-precondition" };
+    const attempts = Number(data.attempts) || 0;
+    if (attempts >= MAX_ATTEMPTS) return { ok: false, error: "Too many attempts. Request a new code.", code: "resource-exhausted" };
+    tx.update(ref, { attempts: attempts + 1, lastAttemptAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+    if (!safeEqual(candidateHash, data.codeHash)) return { ok: false, error: "Invalid code", code: "invalid-argument" };
+    tx.update(ref, {
+      used: true,
+      verified: true,
+      verifiedAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+      codeHash: FieldValue.delete(),
+      deliveryError: FieldValue.delete(),
+    });
+    return { ok: true, uid, email: data.email, purpose };
+  });
+  if (!result.ok) throw new OtpError(result.error, result.code);
+  return result;
+}
+
+module.exports = {
+  otpSecrets,
+  OtpError,
+  OTP_TTL_MS,
+  RESEND_COOLDOWN_MS,
+  MAX_SENDS_PER_HOUR,
+  MAX_ATTEMPTS,
+  normalizeEmail,
+  validEmail,
+  issueOtp,
+  validateOtp,
+};
