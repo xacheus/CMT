@@ -5,7 +5,6 @@ firebase.initializeApp({
   apiKey: "AIzaSyC-j51pp64XIRtJ2WkBR58gzo1gRdT_6JA",
   authDomain: "cmt-97eeb.firebaseapp.com",
   projectId: "cmt-97eeb",
-  storageBucket: "cmt-97eeb.firebasestorage.app",
   messagingSenderId: "395336450736",
   appId: "1:395336450736:web:545efd727ee90842a2f175"
 });

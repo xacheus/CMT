@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { createUserWithEmailAndPassword, signInWithEmailAndPassword, sendEmailVerification, sendPasswordResetEmail, sendSignInLinkToEmail, isSignInWithEmailLink, signInWithEmailLink, RecaptchaVerifier, signInWithPhoneNumber, signOut } from "firebase/auth";
+import { createUserWithEmailAndPassword, signInWithEmailAndPassword, RecaptchaVerifier, signInWithPhoneNumber, signOut } from "firebase/auth";
 import { deleteDoc, doc, getDoc, setDoc, serverTimestamp, writeBatch } from "firebase/firestore";
 import { auth, db } from "../lib/firebase";
 import { ErrorBox, SuccessBox, Spinner } from "../components/ui";
 import { uploadToCloudinary, deleteFromCloudinary, FOLDERS } from "../lib/cloudinary";
 import { Logo } from "../components/Layout";
+import EmailVerificationPanel from "../components/EmailVerificationPanel";
+import PasswordResetOtp from "../components/PasswordResetOtp";
+import EmailLoginOtp from "../components/EmailLoginOtp";
 
 const shell = (title, sub, children) => <div className="auth-wrap"><div className="card auth-card"><Logo /><h1>{title}</h1><p className="muted">{sub}</p>{children}</div></div>;
 
@@ -30,7 +33,7 @@ function PhoneAuth({ mode = "login" }) {
       const cred = await confirmation.confirm(code);
       const profileRef = doc(db, "users", cred.user.uid), existing = await getDoc(profileRef);
       if (mode === "register" && !existing.exists()) {
-        await setDoc(profileRef, { uid: cred.user.uid, fullName: fullName.trim() || "CMT Passenger", email: cred.user.email || "", phone: cred.user.phoneNumber || phone, role: "user", status: "active", createdAt: serverTimestamp() });
+        await setDoc(profileRef, { uid: cred.user.uid, fullName: fullName.trim() || "CMT Passenger", email: cred.user.email || "", phone: cred.user.phoneNumber || phone, role: "user", status: "active", emailVerified: false, emailVerificationStatus: "unverified", createdAt: serverTimestamp() });
       } else if (!existing.exists()) {
         await signOut(auth); setInfo("No CMT profile was found for this phone. Use passenger registration to create one."); return;
       }
@@ -48,43 +51,36 @@ function PhoneAuth({ mode = "login" }) {
 
 export function Login() {
   const [email, setEmail] = useState(""), [password, setPassword] = useState(""), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [info, setInfo] = useState("");
-  const navigate = useNavigate(); const emailLink = isSignInWithEmailLink(window.location.href);
-  const completeLink = async (linkEmail) => {
-    if (!linkEmail) return setErr("Enter the email used to request the sign-in link.");
-    setBusy(true); setErr("");
-    try { await signInWithEmailLink(auth, linkEmail, window.location.href); localStorage.removeItem("cmtEmailForSignIn"); navigate("/"); } catch (e) { setErr(e.message); } finally { setBusy(false); }
-  };
-  useEffect(() => {
-    if (!emailLink) return;
-    const saved = localStorage.getItem("cmtEmailForSignIn");
-    if (saved) completeLink(saved); else setInfo("Enter your email above, then choose Complete sign-in link.");
-    // The link is single-use; run only on the initial login render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const [resetOpen, setResetOpen] = useState(false), [emailOtpOpen, setEmailOtpOpen] = useState(false);
+  const navigate = useNavigate();
   const submit = async (e) => { e.preventDefault(); setErr(""); setBusy(true); try { await signInWithEmailAndPassword(auth, email, password); navigate("/"); } catch (e2) { setErr(e2.message); } finally { setBusy(false); } };
-  const reset = async () => { if (!email) return setErr("Enter your email first"); try { await sendPasswordResetEmail(auth, email); setInfo("Password reset email sent."); } catch (e) { setErr(e.message); } };
-  const otp = async () => { if (!email) return setErr("Enter your email first"); try { localStorage.setItem("cmtEmailForSignIn", email); await sendSignInLinkToEmail(auth, email, { url: window.location.origin + "/login", handleCodeInUrl: true }); setInfo("Sign-in link sent. Open it on this device to finish signing in."); } catch (e) { setErr(e.message); } };
+  const openFlow = (flow) => { setErr(""); setInfo(""); setResetOpen(flow === "reset"); setEmailOtpOpen(flow === "email"); };
   return shell("Welcome back", "Sign in to CMT — your role is detected securely from your account.", <>
     <ErrorBox msg={err} /><SuccessBox msg={info} />
-    <form onSubmit={submit} className="form"><label>Email<input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></label><label>Password<input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} /></label><button className="btn primary block" disabled={busy}>{busy ? <Spinner /> : "Sign in"}</button></form>
-    <div className="row-between"><button className="link" onClick={reset}>Forgot password?</button><button className="link" onClick={otp}>Email me a sign-in link</button>{emailLink && <button className="link" onClick={() => completeLink(email)}>Complete sign-in link</button>}</div>
-    <PhoneAuth mode="login" />
+    {resetOpen ? <PasswordResetOtp initialEmail={email} onCancel={() => setResetOpen(false)} onDone={() => { setResetOpen(false); setInfo("Password reset successfully. Sign in with your new password."); }} />
+      : emailOtpOpen ? <EmailLoginOtp initialEmail={email} onCancel={() => setEmailOtpOpen(false)} onDone={() => navigate("/")} />
+      : <>
+        <form onSubmit={submit} className="form"><label>Email<input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></label><label>Password<input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} /></label><button className="btn primary block" disabled={busy}>{busy ? <Spinner /> : "Sign in"}</button></form>
+        <div className="row-between"><button className="link" onClick={() => openFlow("reset")}>Forgot password?</button><button className="link" onClick={() => openFlow("email")}>Email me a six-digit code</button></div>
+        <PhoneAuth mode="login" />
+      </>}
     <p className="muted center">New to CMT? <Link to="/register">Create a passenger account</Link> · <Link to="/driver-register">Apply as a driver</Link></p>
   </>);
 }
 
 export function Register() {
   const [f, setF] = useState({ fullName: "", email: "", phone: "", password: "" });
-  const [err, setErr] = useState(""), [busy, setBusy] = useState(false); const navigate = useNavigate();
+  const [err, setErr] = useState(""), [busy, setBusy] = useState(false), [registeredUser, setRegisteredUser] = useState(null); const navigate = useNavigate();
   const submit = async (e) => {
     e.preventDefault(); setErr(""); setBusy(true);
     try {
       const cred = await createUserWithEmailAndPassword(auth, f.email, f.password);
       // Registration can only create a passenger or driver application, never an administrator.
-      await setDoc(doc(db, "users", cred.user.uid), { uid: cred.user.uid, fullName: f.fullName, email: f.email, phone: f.phone, role: "user", status: "active", createdAt: serverTimestamp() });
-      await sendEmailVerification(cred.user).catch(() => {}); navigate("/");
+      await setDoc(doc(db, "users", cred.user.uid), { uid: cred.user.uid, fullName: f.fullName, email: f.email, phone: f.phone, role: "user", status: "active", emailVerified: false, emailVerificationStatus: "unverified", createdAt: serverTimestamp() });
+      setRegisteredUser(cred.user);
     } catch (e2) { setErr(e2.message); } finally { setBusy(false); }
   };
+  if (registeredUser) return shell("Verify your email", "Your passenger account is ready. Enter the six-digit code sent to your email to verify it.", <EmailVerificationPanel user={registeredUser} autoRequest onVerified={() => navigate("/")} />);
   return shell("Create your account", "Passenger account — cars, motos, bicycles & delivery.", <>
     <ErrorBox msg={err} /><form onSubmit={submit} className="form"><label>Full name<input required value={f.fullName} onChange={(e) => setF({ ...f, fullName: e.target.value })} /></label><label>Email<input type="email" required value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></label><label>Phone number (optional with email)<input value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} placeholder="+260 97X XXX XXX" /></label><label>Password<input type="password" required minLength={6} value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} /></label><button className="btn primary block" disabled={busy}>{busy ? <Spinner /> : "Create account"}</button></form>
     <PhoneAuth mode="register" /><p className="muted center">Already have an account? <Link to="/login">Sign in</Link></p>
@@ -94,12 +90,12 @@ export function Register() {
 export function DriverRegister() {
   const [f, setF] = useState({ fullName: "", email: "", phone: "", password: "", nationalId: "", licenceNo: "", category: "car", plate: "", vehicleMake: "", vehicleModel: "", insuranceNo: "", paymentMethod: "mtn_momo", paymentAccount: "", emergencyContact: "" });
   const [photo, setPhoto] = useState(null), [vehiclePhoto, setVehiclePhoto] = useState(null), [docFile, setDocFile] = useState(null);
-  const [progress, setProgress] = useState(0), [err, setErr] = useState(""), [busy, setBusy] = useState(false); const navigate = useNavigate();
+  const [progress, setProgress] = useState(0), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [registeredUser, setRegisteredUser] = useState(null); const navigate = useNavigate();
   const submit = async (e) => {
     e.preventDefault(); setErr(""); setBusy(true); let cred = null; const uploaded = [];
     try {
       cred = await createUserWithEmailAndPassword(auth, f.email, f.password); const uid = cred.user.uid;
-      await setDoc(doc(db, "users", uid), { uid, fullName: f.fullName, email: f.email, phone: f.phone, role: "driver", status: "active", createdAt: serverTimestamp() });
+      await setDoc(doc(db, "users", uid), { uid, fullName: f.fullName, email: f.email, phone: f.phone, role: "driver", status: "active", emailVerified: false, emailVerificationStatus: "unverified", createdAt: serverTimestamp() });
       const profilePhoto = photo ? await uploadToCloudinary(photo, FOLDERS.drivers, { onProgress: setProgress }) : null;
       if (profilePhoto) uploaded.push(profilePhoto.publicId);
       const vPhoto = vehiclePhoto ? await uploadToCloudinary(vehiclePhoto, FOLDERS.vehicles, { onProgress: setProgress }) : null;
@@ -115,7 +111,7 @@ export function DriverRegister() {
         verificationStatus: "pending", isOnline: false, rating: 0, ratingCount: 0, tripsCompleted: 0, earnings: 0, createdAt: serverTimestamp(),
       });
       batch.set(doc(db, "vehicles", uid), { uid, driverId: uid, category: f.category, plate: f.plate, make: f.vehicleMake, model: f.vehicleModel, insuranceNo: f.insuranceNo, photoUrl: vPhoto?.url || "", photoPublicId: vPhoto?.publicId || "", verificationStatus: "pending", createdAt: serverTimestamp() });
-      await batch.commit(); navigate("/driver");
+      await batch.commit(); setRegisteredUser(cred.user);
     } catch (e2) {
       await Promise.all(uploaded.map((id) => deleteFromCloudinary(id).catch(() => {})));
       if (cred?.user) {
@@ -125,6 +121,7 @@ export function DriverRegister() {
       setErr(e2.message);
     } finally { setBusy(false); }
   };
+  if (registeredUser) return shell("Verify your email", "Your driver application was submitted. Verify your email with the six-digit code sent to you.", <EmailVerificationPanel user={registeredUser} autoRequest onVerified={() => navigate("/driver")} />);
   return shell("Driver application", "Uploads go to Cloudinary (never Firebase Storage). An admin verifies your documents before you can accept paid trips.", <>
     <ErrorBox msg={err} /><form onSubmit={submit} className="form">
       <label>Full name<input required value={f.fullName} onChange={(e) => setF({ ...f, fullName: e.target.value })} /></label><label>Email<input type="email" required value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></label><label>Phone<input required value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></label><label>Password<input type="password" required minLength={6} value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} /></label>

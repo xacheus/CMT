@@ -3,6 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "main": "index.js",
+  "scripts": { "test": "node --test test/*.test.js" },
   "engines": { "node": "22" },
   "dependencies": {
     "cloudinary": "^2.5.1",

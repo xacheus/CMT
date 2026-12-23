@@ -255,6 +255,10 @@ exports.onRatingCreated = onDocumentCreated("ratings/{ratingId}", async (event) 
     tx.update(driverRef, { rating: +(((data.rating || 0) * (data.ratingCount || 0) + rating.stars) / count).toFixed(2), ratingCount: count });
   });
 });
+// Brevo transactional email and trusted OTP endpoints are registered separately
+// so email failures never interrupt the existing booking/payment workflows.
+Object.assign(exports, require("./emailFunctions"));
+
 exports.onNotificationCreated = onDocumentCreated("notifications/{notificationId}", async (event) => {
   const notification = event.data.data();
   const user = await db.doc(`users/${notification.userId}`).get();

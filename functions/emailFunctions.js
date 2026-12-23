@@ -1,0 +1,298 @@
+const { onCall, HttpsError } = require("firebase-functions/v2/https");
+const { onDocumentCreated, onDocumentUpdated } = require("firebase-functions/v2/firestore");
+const admin = require("firebase-admin");
+const { FieldValue } = require("firebase-admin/firestore");
+const { brevoSecrets, sendUserEmail, safeError } = require("./emailService");
+const { otpSecrets, normalizeEmail, validEmail, issueOtp, validateOtp } = require("./otpService");
+
+function db() { return admin.firestore(); }
+function callable(handler) {
+  return async (request) => {
+    try { return await handler(request); } catch (error) {
+      if (error instanceof HttpsError) throw error;
+      const allowed = new Set(["invalid-argument", "unauthenticated", "permission-denied", "not-found", "resource-exhausted", "failed-precondition", "internal"]);
+      const code = allowed.has(error?.code) ? error.code : "internal";
+      const message = code === "internal" ? "Email request failed. Please try again." : (error?.message || "Email request failed");
+      throw new HttpsError(code, message);
+    }
+  };
+}
+function requireAuth(request) {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in required");
+  return request.auth.uid;
+}
+async function activeProfile(uid) {
+  const profile = await db().doc(`users/${uid}`).get();
+  if (!profile.exists) throw new HttpsError("not-found", "CMT profile not found");
+  if (profile.data().status !== "active") throw new HttpsError("permission-denied", "Account is not active");
+  return profile.data();
+}
+async function userByEmail(email) {
+  try { return await admin.auth().getUserByEmail(email); } catch (error) {
+    if (error.code === "auth/user-not-found") return null;
+    throw error;
+  }
+}
+async function publicOtpRequest(purpose, email) {
+  const normalized = normalizeEmail(email);
+  if (!validEmail(normalized)) throw new HttpsError("invalid-argument", "Enter a valid email address");
+  try {
+    const user = await userByEmail(normalized);
+    if (!user?.email || user.disabled) return { ok: true };
+    const profile = await db().doc(`users/${user.uid}`).get();
+    if (!profile.exists || profile.data().status !== "active" || normalizeEmail(profile.data().email) !== normalized) return { ok: true };
+    await issueOtp({ uid: user.uid, email: normalized, purpose, name: profile.data().fullName || "" });
+  } catch (error) {
+    // Public requests deliberately return the same response for unknown emails,
+    // rate limits and provider failures to avoid account enumeration.
+    console.warn(`CMT public OTP request was not sent (${purpose}): ${safeError(error)}`);
+  }
+  return { ok: true };
+}
+
+async function requestEmailVerification(request) {
+  const uid = requireAuth(request);
+  const profile = await activeProfile(uid);
+  const authUser = await admin.auth().getUser(uid);
+  const email = normalizeEmail(authUser.email || profile.email);
+  if (!validEmail(email) || (profile.email && normalizeEmail(profile.email) !== email)) throw new HttpsError("invalid-argument", "The account email does not match the CMT profile");
+  if (profile.emailVerified) return { ok: true, alreadyVerified: true };
+  await db().doc(`users/${uid}`).update({ emailVerified: false, emailVerificationStatus: "pending", emailVerificationRequestedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+  await issueOtp({ uid, email, purpose: "email_verification", name: profile.fullName || "" });
+  return { ok: true };
+}
+
+async function verifyEmail(request) {
+  const uid = requireAuth(request);
+  await activeProfile(uid);
+  const result = await validateOtp({ uid, purpose: "email_verification", code: request.data?.code });
+  const authUser = await admin.auth().getUser(uid);
+  if (normalizeEmail(authUser.email) !== normalizeEmail(result.email)) throw new HttpsError("permission-denied", "The verification email does not match this account");
+  await admin.auth().updateUser(uid, { emailVerified: true });
+  await db().doc(`users/${uid}`).update({
+    emailVerified: true,
+    emailVerificationStatus: "verified",
+    emailVerifiedAt: FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp(),
+  });
+  return { ok: true };
+}
+
+async function verifyPasswordReset(request) {
+  const email = normalizeEmail(request.data?.email);
+  const newPassword = String(request.data?.newPassword || "");
+  if (!validEmail(email)) throw new HttpsError("invalid-argument", "Enter a valid email address");
+  if (newPassword.length < 8 || newPassword.length > 128) throw new HttpsError("invalid-argument", "Password must be between 8 and 128 characters");
+  const user = await userByEmail(email);
+  if (!user || user.disabled) throw new HttpsError("invalid-argument", "Invalid or expired code. Request a new one.");
+  const profile = await db().doc(`users/${user.uid}`).get();
+  if (!profile.exists || profile.data().status !== "active" || normalizeEmail(profile.data().email) !== email) throw new HttpsError("invalid-argument", "Invalid or expired code. Request a new one.");
+  try {
+    const result = await validateOtp({ uid: user.uid, purpose: "password_reset", code: request.data?.code });
+    if (normalizeEmail(result.email) !== email) throw new Error("OTP email mismatch");
+  } catch (error) {
+    throw new HttpsError(error?.code === "resource-exhausted" ? "resource-exhausted" : "invalid-argument", error?.message || "Invalid or expired code");
+  }
+  try {
+    await admin.auth().revokeRefreshTokens(user.uid);
+    await admin.auth().updateUser(user.uid, { password: newPassword });
+  } catch (error) {
+    throw new HttpsError("internal", "Could not reset the password. Request a new code and try again.");
+  }
+  await db().doc(`users/${user.uid}`).update({ passwordResetAt: FieldValue.serverTimestamp(), passwordResetMethod: "otp", updatedAt: FieldValue.serverTimestamp() });
+  return { ok: true };
+}
+
+async function verifyEmailLogin(request) {
+  const email = normalizeEmail(request.data?.email);
+  if (!validEmail(email)) throw new HttpsError("invalid-argument", "Enter a valid email address");
+  const user = await userByEmail(email);
+  if (!user || user.disabled) throw new HttpsError("invalid-argument", "Invalid or expired code");
+  const profile = await db().doc(`users/${user.uid}`).get();
+  if (!profile.exists || profile.data().status !== "active" || normalizeEmail(profile.data().email) !== email) throw new HttpsError("permission-denied", "Account is not active");
+  try {
+    const result = await validateOtp({ uid: user.uid, purpose: "email_login", code: request.data?.code });
+    if (normalizeEmail(result.email) !== email) throw new Error("OTP email mismatch");
+  } catch (error) {
+    throw new HttpsError(error?.code === "resource-exhausted" ? "resource-exhausted" : "invalid-argument", error?.message || "Invalid or expired code");
+  }
+  const customToken = await admin.auth().createCustomToken(user.uid);
+  return { customToken };
+}
+
+const requestEmailVerificationOtp = onCall({ secrets: otpSecrets }, callable(requestEmailVerification));
+const verifyEmailOtp = onCall({ secrets: otpSecrets }, callable(verifyEmail));
+const requestPasswordResetOtp = onCall({ secrets: otpSecrets }, callable((request) => publicOtpRequest("password_reset", request.data?.email)));
+const verifyPasswordResetOtp = onCall({ secrets: otpSecrets }, callable(verifyPasswordReset));
+const requestEmailLoginOtp = onCall({ secrets: otpSecrets }, callable((request) => publicOtpRequest("email_login", request.data?.email)));
+const verifyEmailLoginOtp = onCall({ secrets: otpSecrets }, callable(verifyEmailLogin));
+
+function emailTrigger(handler) {
+  return async (event) => {
+    try { await handler(event); } catch (error) { console.error(`CMT email trigger failed: ${safeError(error)}`); }
+  };
+}
+async function sendSafely(options) {
+  try { return await sendUserEmail(options); } catch (error) { console.error(`CMT email delivery failed: ${safeError(error)}`); return null; }
+}
+async function sendTransactional(userId, title, message, details = [], relatedId = null, relatedType = null) {
+  if (!userId) return null;
+  return sendSafely({ userId, template: "transactional", data: { title, message, details }, relatedId, relatedType });
+}
+async function sendToUsers(userIds, optionsFor) {
+  const ids = [...new Set((userIds || []).filter(Boolean))];
+  // Limit concurrent Brevo requests so recipient batches cannot exhaust sandbox
+  // connections or trigger unnecessary provider rate limiting.
+  for (let index = 0; index < ids.length; index += 10) {
+    await Promise.all(ids.slice(index, index + 10).map(async (uid) => {
+      try { await sendSafely(optionsFor(uid)); } catch (error) { console.error(`CMT email delivery failed: ${safeError(error)}`); }
+    }));
+  }
+}
+async function adminIds() {
+  const snap = await db().collection("users").where("role", "==", "admin").get();
+  return snap.docs.filter((doc) => doc.data().status === "active").map((doc) => doc.id);
+}
+function dateString(value) {
+  const date = value?.toDate ? value.toDate() : value ? new Date(value) : new Date();
+  return date.toISOString();
+}
+function amount(value) { return `K ${Number(value || 0).toFixed(2)}`; }
+
+const emailOnUserCreated = onDocumentCreated({ document: "users/{userId}", secrets: brevoSecrets }, emailTrigger(async (event) => {
+  const user = event.data.data();
+  await sendTransactional(event.params.userId, "Welcome to CMT", `Your ${user.role === "driver" ? "driver" : user.role === "admin" ? "administrator" : "passenger"} account has been created. Every Ride. One Platform.`, [["Account", user.email || "CMT account"]], event.params.userId, "user");
+}));
+
+const emailOnBookingCreated = onDocumentCreated({ document: "bookings/{bookingId}", secrets: brevoSecrets }, emailTrigger(async (event) => {
+  const booking = event.data.data(), bookingId = event.params.bookingId;
+  const details = [["Reference", booking.ref || bookingId], ["Category", booking.category || "ride"], ["Fare", amount(booking.fare)], ["Status", "Requested"]];
+  await sendTransactional(booking.passengerId, `Booking received: ${booking.ref || "CMT ride"}`, `Your ${booking.category || "ride"} booking has been received and is waiting for a driver.`, details, bookingId, "booking");
+  await sendToUsers(await adminIds(), (uid) => ({ userId: uid, template: "transactional", data: { title: "New CMT booking", message: "A new passenger booking was created.", details }, relatedId: bookingId, relatedType: "booking" }));
+}));
+
+const emailOnDeliveryCreated = onDocumentCreated({ document: "deliveries/{deliveryId}", secrets: brevoSecrets }, emailTrigger(async (event) => {
+  const delivery = event.data.data(), deliveryId = event.params.deliveryId;
+  const details = [["Reference", delivery.ref || deliveryId], ["Price", amount(delivery.price)], ["Status", "Pending"]];
+  await sendTransactional(delivery.passengerId, `Delivery received: ${delivery.ref || "CMT delivery"}`, "Your parcel delivery has been received and is waiting for a courier.", details, deliveryId, "delivery");
+  await sendToUsers(await adminIds(), (uid) => ({ userId: uid, template: "transactional", data: { title: "New CMT delivery", message: "A new parcel delivery was created.", details }, relatedId: deliveryId, relatedType: "delivery" }));
+}));
+
+const emailOnBookingUpdated = onDocumentUpdated({ document: "bookings/{bookingId}", secrets: brevoSecrets }, emailTrigger(async (event) => {
+  const before = event.data.before.data(), after = event.data.after.data(), bookingId = event.params.bookingId;
+  const statusChanged = before.status !== after.status, assignmentChanged = before.driverId !== after.driverId;
+  if (!statusChanged && !assignmentChanged) return;
+  const details = [["Reference", after.ref || bookingId], ["Fare", amount(after.fare)], ["Status", String(after.status).replaceAll("_", " ")]];
+  if (assignmentChanged && after.driverId) {
+    await sendTransactional(after.passengerId, "Driver assigned", `${after.driverName || "Your CMT driver"} accepted your booking.`, details, bookingId, "booking");
+    await sendTransactional(after.driverId, "Ride request accepted", `You accepted booking ${after.ref || bookingId}.`, details, bookingId, "booking");
+  }
+  if (!statusChanged) return;
+  if (after.status === "completed") {
+    await sendTransactional(after.passengerId, "Trip completed", "Your CMT trip is complete. Your receipt is included in a separate email.", details, bookingId, "booking");
+    const commission = Number(after.commission || 0);
+    await sendTransactional(after.driverId, "Trip completed", `Booking ${after.ref || bookingId} is complete. Your earnings summary is ready.`, [...details, ["Gross", amount(after.fare)], ["Commission", amount(commission)], ["Net earnings", amount(Number(after.fare || 0) - commission)]], bookingId, "booking_driver_completion");
+    await sendSafely({ userId: after.passengerId, template: "receipt", data: { reference: after.ref || bookingId, amount: after.fare, status: after.paymentStatus || "pending", method: after.paymentMethod, kind: "Trip", date: dateString(after.completedAt) }, relatedId: bookingId, relatedType: "booking_receipt" });
+  } else if (after.status === "cancelled") {
+    await sendTransactional(after.passengerId, "Booking cancelled", "Your CMT booking was cancelled.", details, bookingId, "booking");
+    if (before.driverId) await sendTransactional(before.driverId, "Booking cancelled", `Booking ${after.ref || bookingId} was cancelled.`, details, bookingId, "booking");
+  } else if (!(after.status === "accepted" && assignmentChanged)) {
+    const messages = { arriving_at_pickup: "Your driver is approaching the pickup.", arrived_at_pickup: "Your driver has arrived at the pickup.", in_progress: "Your trip has started." };
+    if (messages[after.status]) await sendTransactional(after.passengerId, `Booking ${String(after.status).replaceAll("_", " ")}`, messages[after.status], details, bookingId, "booking");
+  }
+}));
+
+const emailOnDeliveryUpdated = onDocumentUpdated({ document: "deliveries/{deliveryId}", secrets: brevoSecrets }, emailTrigger(async (event) => {
+  const before = event.data.before.data(), after = event.data.after.data(), deliveryId = event.params.deliveryId;
+  const statusChanged = before.status !== after.status, assignmentChanged = before.driverId !== after.driverId;
+  if (!statusChanged && !assignmentChanged) return;
+  const details = [["Reference", after.ref || deliveryId], ["Price", amount(after.price)], ["Status", String(after.status).replaceAll("_", " ")]];
+  if (assignmentChanged && after.driverId) {
+    await sendTransactional(after.passengerId, "Courier assigned", `${after.driverName || "Your CMT courier"} accepted your delivery.`, details, deliveryId, "delivery");
+    await sendTransactional(after.driverId, "Delivery request accepted", `You accepted delivery ${after.ref || deliveryId}.`, details, deliveryId, "delivery");
+  }
+  if (!statusChanged) return;
+  if (after.status === "delivered") {
+    await sendTransactional(after.passengerId, "Delivery completed", "Your parcel was delivered after recipient PIN verification.", details, deliveryId, "delivery");
+    const commission = Number(after.commission || 0);
+    await sendTransactional(after.driverId, "Delivery completed", `Delivery ${after.ref || deliveryId} is complete. Your earnings summary is ready.`, [...details, ["Gross", amount(after.price)], ["Commission", amount(commission)], ["Net earnings", amount(Number(after.price || 0) - commission)]], deliveryId, "delivery_driver_completion");
+    await sendSafely({ userId: after.passengerId, template: "receipt", data: { reference: after.ref || deliveryId, amount: after.price, status: after.paymentStatus || "pending", method: after.paymentMethod, kind: "Delivery", date: dateString(after.deliveredAt) }, relatedId: deliveryId, relatedType: "delivery_receipt" });
+  } else if (after.status === "cancelled") {
+    await sendTransactional(after.passengerId, "Delivery cancelled", "Your CMT delivery was cancelled.", details, deliveryId, "delivery");
+    if (before.driverId) await sendTransactional(before.driverId, "Delivery cancelled", `Delivery ${after.ref || deliveryId} was cancelled.`, details, deliveryId, "delivery");
+  } else if (!(after.status === "accepted" && assignmentChanged)) {
+    const messages = { arriving_at_pickup: "Your courier is approaching the collection point.", arrived_at_pickup: "Your courier has arrived at the collection point.", parcel_collected: "Your parcel has been collected.", in_transit: "Your parcel is in transit." };
+    if (messages[after.status]) await sendTransactional(after.passengerId, `Delivery ${String(after.status).replaceAll("_", " ")}`, messages[after.status], details, deliveryId, "delivery");
+  }
+}));
+
+const emailOnPaymentCreated = onDocumentCreated({ document: "payments/{paymentId}", secrets: brevoSecrets }, emailTrigger(async (event) => {
+  const payment = event.data.data(), paymentId = event.params.paymentId;
+  const paymentStatus = String(payment.status || "pending").replaceAll("_", " ");
+  const details = [["Reference", payment.ref || paymentId], ["Amount", amount(payment.amount)], ["Method", String(payment.method || "").replaceAll("_", " ")], ["Status", paymentStatus]];
+  await sendToUsers(await adminIds(), (uid) => ({ userId: uid, template: "transactional", data: { title: "New manual payment for review", message: `A CMT manual payment is ${paymentStatus}.`, details }, relatedId: paymentId, relatedType: "payment" }));
+  await sendTransactional(payment.userId, "Payment submitted", `Your manual payment was submitted with status ${paymentStatus}. Administrator verification is required before approval.`, details, paymentId, "payment");
+}));
+
+const emailOnPaymentUpdated = onDocumentUpdated({ document: "payments/{paymentId}", secrets: brevoSecrets }, emailTrigger(async (event) => {
+  const before = event.data.before.data(), after = event.data.after.data();
+  if (before.status === after.status) return;
+  const paymentId = event.params.paymentId;
+  const details = [["Reference", after.ref || paymentId], ["Amount", amount(after.amount)], ["Status", String(after.status).replaceAll("_", " ")]];
+  await sendTransactional(after.userId, `Payment ${String(after.status).replaceAll("_", " ")}`, `Your CMT payment status is now ${String(after.status).replaceAll("_", " ")}.`, details, paymentId, "payment");
+  if (after.status === "approved") await sendSafely({ userId: after.userId, template: "receipt", data: { reference: after.ref || paymentId, amount: after.amount, status: after.status, method: after.method, kind: after.type === "wallet_topup" ? "Wallet top-up" : "Payment", date: dateString(after.reviewedAt) }, relatedId: paymentId, relatedType: "payment_receipt" });
+}));
+
+const emailOnDriverCreated = onDocumentCreated({ document: "drivers/{driverId}", secrets: brevoSecrets }, emailTrigger(async (event) => {
+  const driver = event.data.data(), driverId = event.params.driverId;
+  const details = [["Driver", driver.fullName || driverId], ["Category", driver.category || "—"], ["Status", "Pending review"]];
+  await sendToUsers(await adminIds(), (uid) => ({ userId: uid, template: "transactional", data: { title: "New CMT driver application", message: "A driver application is waiting for review.", details }, relatedId: driverId, relatedType: "driver" }));
+  const ownerId = driver.uid || event.params.driverId;
+  await sendTransactional(ownerId, "Driver application received", "Your CMT driver application was submitted. An administrator will review your documents.", details, driverId, "driver");
+}));
+
+const emailOnDriverUpdated = onDocumentUpdated({ document: "drivers/{driverId}", secrets: brevoSecrets }, emailTrigger(async (event) => {
+  const before = event.data.before.data(), after = event.data.after.data();
+  if (before.verificationStatus === after.verificationStatus) return;
+  const driverId = after.uid || event.params.driverId;
+  await sendTransactional(driverId, `Driver application ${String(after.verificationStatus).replaceAll("_", " ")}`, `CMT updated your driver application status to ${String(after.verificationStatus).replaceAll("_", " ")}.`, [["Status", String(after.verificationStatus).replaceAll("_", " ")]], event.params.driverId, "driver");
+}));
+
+async function supportEmail(collection, event) {
+  const ticket = event.data.data(), ticketId = event.params.ticketId || event.params.complaintId || event.params.documentId;
+  await sendToUsers(await adminIds(), (uid) => ({ userId: uid, template: "transactional", data: { title: `New CMT ${collection === "complaints" ? "complaint" : "support ticket"}`, message: ticket.subject || ticket.message || "A new CMT request was submitted.", details: [["Reference", ticketId], ["Status", ticket.status || "open"]] }, relatedId: ticketId, relatedType: collection }));
+}
+const emailOnSupportTicketCreated = onDocumentCreated({ document: "support_tickets/{ticketId}", secrets: brevoSecrets }, emailTrigger((event) => supportEmail("support_tickets", event)));
+const emailOnComplaintCreated = onDocumentCreated({ document: "complaints/{complaintId}", secrets: brevoSecrets }, emailTrigger((event) => supportEmail("complaints", event)));
+
+async function supportStatusEmail(collection, event) {
+  const before = event.data.before.data(), after = event.data.after.data();
+  if (before.status === after.status) return;
+  const ticketId = event.params.ticketId || event.params.complaintId;
+  const status = String(after.status || "updated").replaceAll("_", " ");
+  await sendTransactional(after.userId, `CMT ${collection === "complaints" ? "complaint" : "support ticket"} ${status}`, `Your CMT ${collection === "complaints" ? "complaint" : "support ticket"} status is now ${status}.`, [["Reference", ticketId], ["Status", status]], ticketId, collection);
+}
+const emailOnSupportTicketUpdated = onDocumentUpdated({ document: "support_tickets/{ticketId}", secrets: brevoSecrets }, emailTrigger((event) => supportStatusEmail("support_tickets", event)));
+const emailOnComplaintUpdated = onDocumentUpdated({ document: "complaints/{complaintId}", secrets: brevoSecrets }, emailTrigger((event) => supportStatusEmail("complaints", event)));
+
+module.exports = {
+  requestEmailVerificationOtp,
+  verifyEmailOtp,
+  requestPasswordResetOtp,
+  verifyPasswordResetOtp,
+  requestEmailLoginOtp,
+  verifyEmailLoginOtp,
+  emailOnUserCreated,
+  emailOnBookingCreated,
+  emailOnDeliveryCreated,
+  emailOnBookingUpdated,
+  emailOnDeliveryUpdated,
+  emailOnPaymentCreated,
+  emailOnPaymentUpdated,
+  emailOnDriverCreated,
+  emailOnDriverUpdated,
+  emailOnSupportTicketCreated,
+  emailOnComplaintCreated,
+  emailOnSupportTicketUpdated,
+  emailOnComplaintUpdated,
+};

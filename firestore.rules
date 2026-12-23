@@ -43,12 +43,20 @@ service cloud.firestore {
       allow create: if owns(userId)
         && request.resource.data.uid == userId
         && request.resource.data.role in ['user', 'driver']
-        && request.resource.data.status == 'active';
+        && request.resource.data.status == 'active'
+        && request.resource.data.get('emailVerified', false) == false
+        && request.resource.data.get('emailVerificationStatus', 'unverified') in ['unverified', 'pending']
+        && request.resource.data.get('emailVerifiedAt', null) == null;
       allow read: if owns(userId) || isAdmin();
       allow update: if isAdmin() || (owns(userId)
         && request.resource.data.uid == resource.data.uid
         && request.resource.data.email == resource.data.email
         && request.resource.data.role == resource.data.role
+        && request.resource.data.get('emailVerified', false) == resource.data.get('emailVerified', false)
+        && request.resource.data.get('emailVerificationStatus', 'unverified') == resource.data.get('emailVerificationStatus', 'unverified')
+        && request.resource.data.get('emailVerifiedAt', null) == resource.data.get('emailVerifiedAt', null)
+        && request.resource.data.get('passwordResetAt', null) == resource.data.get('passwordResetAt', null)
+        && request.resource.data.get('passwordResetMethod', null) == resource.data.get('passwordResetMethod', null)
         && (request.resource.data.status == resource.data.status || request.resource.data.status == 'deleted'));
       allow delete: if isAdmin() || (owns(userId) && !exists(/databases/$(database)/documents/drivers/$(userId)));
     }
@@ -250,6 +258,14 @@ service cloud.firestore {
       allow create: if signedIn() && request.resource.data.userId == request.auth.uid;
       allow read: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
       allow update, delete: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
+    }
+    match /email_otps/{otpId} {
+      // OTP hashes and verification state are writable only by trusted backend functions.
+      allow read, write: if false;
+    }
+    match /email_deliveries/{deliveryId} {
+      allow read: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
+      allow create, update, delete: if false;
     }
     match /audit_logs/{logId} {
       allow create: if isAdmin();
