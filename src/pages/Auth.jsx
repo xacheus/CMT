@@ -15,13 +15,22 @@ const TERMS_VERSION = "2026-12-23";
 const consentRecord = () => ({ termsVersion: TERMS_VERSION, termsAcceptedAt: serverTimestamp() });
 const Consent = ({ children }) => <label className="check"><input type="checkbox" required /> <span>I agree to the <Link to="/terms" target="_blank">terms of service</Link> and to CMT using my personal data as described in the <Link to="/privacy" target="_blank">privacy policy</Link>{children}.</span></label>;
 
+const AUTH_MESSAGES = {
+  "auth/invalid-credential": "The email or password is not correct.",
+  "auth/email-already-in-use": "This email already has a CMT account. Sign in instead, or reset your password.",
+  "auth/too-many-requests": "Too many attempts. Wait a few minutes, or reset your password.",
+  "auth/network-request-failed": "No connection. Check your internet and try again.",
+  "auth/user-disabled": "This account has been disabled. Contact CMT support.",
+};
+const authMessage = (error) => AUTH_MESSAGES[error.code] || error.message;
+
 const shell = (title, sub, children) => <div className="auth-wrap"><div className="card auth-card"><Logo /><h1>{title}</h1><p className="muted">{sub}</p>{children}</div></div>;
 
 export function Login() {
   const [email, setEmail] = useState(""), [password, setPassword] = useState(""), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [info, setInfo] = useState("");
   const [resetOpen, setResetOpen] = useState(false), [emailOtpOpen, setEmailOtpOpen] = useState(false);
   const navigate = useNavigate();
-  const submit = async (e) => { e.preventDefault(); setErr(""); setBusy(true); try { await signInWithEmailAndPassword(auth, email, password); navigate("/"); } catch (e2) { setErr(e2.message); } finally { setBusy(false); } };
+  const submit = async (e) => { e.preventDefault(); setErr(""); setBusy(true); try { await signInWithEmailAndPassword(auth, email, password); navigate("/"); } catch (e2) { setErr(authMessage(e2)); } finally { setBusy(false); } };
   const openFlow = (flow) => { setErr(""); setInfo(""); setResetOpen(flow === "reset"); setEmailOtpOpen(flow === "email"); };
   return shell("Welcome back", "Sign in to CMT — your role is detected securely from your account.", <>
     <ErrorBox msg={err} /><SuccessBox msg={info} />
@@ -39,13 +48,17 @@ export function Register() {
   const [f, setF] = useState({ fullName: "", email: "", phone: "", password: "" });
   const [err, setErr] = useState(""), [busy, setBusy] = useState(false), [registeredUser, setRegisteredUser] = useState(null); const navigate = useNavigate();
   const submit = async (e) => {
-    e.preventDefault(); setErr(""); setBusy(true);
+    e.preventDefault(); setErr(""); setBusy(true); let cred = null;
     try {
-      const cred = await createUserWithEmailAndPassword(auth, f.email, f.password);
+      cred = await createUserWithEmailAndPassword(auth, f.email, f.password);
       // Registration can only create a passenger or driver application, never an administrator.
       await setDoc(doc(db, "users", cred.user.uid), { uid: cred.user.uid, fullName: f.fullName, email: f.email, phone: f.phone, role: "user", status: "active", emailVerified: false, emailVerificationStatus: "unverified", ...consentRecord(), createdAt: serverTimestamp() });
       setRegisteredUser(cred.user);
-    } catch (e2) { setErr(e2.message); } finally { setBusy(false); }
+    } catch (e2) {
+      // Without a profile the account is unusable and would block a second attempt with the same email.
+      if (cred?.user) await cred.user.delete().catch(() => {});
+      setErr(authMessage(e2));
+    } finally { setBusy(false); }
   };
   if (registeredUser) return shell("Verify your email", "Your passenger account is ready. Enter the six-digit code sent to your email to verify it.", <EmailVerificationPanel user={registeredUser} autoRequest onVerified={() => navigate("/")} />);
   return shell("Create your account", "Passenger account — cars, motos, bicycles & delivery.", <>
@@ -85,7 +98,7 @@ export function DriverRegister() {
         await deleteDoc(doc(db, "users", cred.user.uid)).catch(() => {});
         await cred.user.delete().catch(() => {});
       }
-      setErr(e2.message);
+      setErr(authMessage(e2));
     } finally { setBusy(false); }
   };
   if (registeredUser) return shell("Verify your email", "Your driver application was submitted. Verify your email with the six-digit code sent to you.", <EmailVerificationPanel user={registeredUser} autoRequest onVerified={() => navigate("/driver")} />);

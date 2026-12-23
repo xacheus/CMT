@@ -52,6 +52,6 @@ export default function EmailVerificationPanel({ user, profile, autoRequest = fa
       {pending && <label>Six-digit code<input required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))} placeholder="000000" /></label>}
       <button className="btn primary block" disabled={busy}>{busy ? <Spinner /> : pending ? "Verify email" : "Send verification code"}</button>
     </form>
-    {pending && <div className="row"><button type="button" className="link" onClick={request} disabled={busy}>Resend code</button><span className="muted">Codes expire after 10 minutes.</span></div>}
+    <div className="row">{pending ? <><button type="button" className="link" onClick={request} disabled={busy}>Resend code</button><span className="muted">Codes expire after 10 minutes.</span></> : <button type="button" className="link" onClick={() => { setErr(""); setPending(true); }} disabled={busy}>I already have a code</button>}</div>
   </div>;
 }

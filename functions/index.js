@@ -197,8 +197,11 @@ exports.reviewDriver = onCall(async (request) => {
   const ref = db.doc(`drivers/${driverId}`);
   await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref); if (!snap.exists) throw new HttpsError("not-found", "Driver not found");
-    tx.update(ref, { verificationStatus: status, reviewedBy: adminUid, reviewedAt: FieldValue.serverTimestamp(), ...(status === "suspended" ? { isOnline: false } : {}) });
-    tx.update(db.doc(`users/${driverId}`), { status: status === "suspended" ? "suspended" : "active" });
+    const account = await tx.get(db.doc(`users/${driverId}`));
+    tx.update(ref, { verificationStatus: status, reviewedBy: adminUid, reviewedAt: FieldValue.serverTimestamp(), ...(status === "approved" ? {} : { isOnline: false }) });
+    // Only approval lifts a suspension; a deleted account is never brought back by a review.
+    if (status === "suspended") tx.update(account.ref, { status: "suspended" });
+    else if (status === "approved" && account.data()?.status === "suspended") tx.update(account.ref, { status: "active" });
     tx.set(db.collection("notifications").doc(), { userId: driverId, title: `Driver application ${status}`, body: `CMT updated your verification status to ${status}.`, read: false, createdAt: FieldValue.serverTimestamp() });
     tx.set(db.collection("audit_logs").doc(), { adminUid, action: `driver.${status}`, targetType: "drivers", targetId: driverId, details: { status }, createdAt: FieldValue.serverTimestamp() });
   });
@@ -259,6 +262,7 @@ exports.onBookingUpdated = onDocumentUpdated("bookings/{bookingId}", async (even
   if (after.pinAttempt) await db.doc(`bookings/${event.params.bookingId}`).update({ pinAttempt: FieldValue.delete() });
   if (before.status === after.status) return;
   if (after.status === "cancelled" && before.driverId) await notifyUsers([before.driverId], "Booking cancelled", `${after.ref || "Your booking"} was cancelled.`, { bookingId: event.params.bookingId });
+  if (after.status === "cancelled" && after.cancelledBy !== after.passengerId) await notifyUsers([after.passengerId], "Booking cancelled", `CMT cancelled ${after.ref || "your booking"}. You can book again.`, { bookingId: event.params.bookingId });
   const messages = {
     arriving_at_pickup: "Your driver is approaching the pickup.",
     arrived_at_pickup: "Your driver has arrived at the pickup.",

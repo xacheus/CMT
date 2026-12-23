@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { assertFails, assertSucceeds, initializeTestEnvironment } from "@firebase/rules-unit-testing";
 import { addDoc, collection, doc, getDoc, getDocs, query, runTransaction, serverTimestamp, setDoc, setLogLevel, Timestamp, updateDoc, where, writeBatch } from "firebase/firestore";
 import { DEFAULT_PRICING, feeTerms, quoteTrip, rideTotal } from "../src/lib/money.js";
-import { adminCancelTrip, cancelDelivery, cancelRide, createDelivery, createRide, loadDriverBalance, recordSettlement, refundPayment, requestWithdrawal, reviewPayment, reviewWithdrawal, submitRidePayment, transitionTrip, waiveCancellationFee } from "../src/lib/trips.js";
+import { adminCancelTrip, cancelDelivery, cancelRide, createDelivery, createRide, loadDriverBalance, recordSettlement, refundPayment, requestWithdrawal, resubmitDeliveryPayment, reviewPayment, reviewWithdrawal, submitRidePayment, transitionTrip, waiveCancellationFee } from "../src/lib/trips.js";
 
 const A = { lat: -11.8333, lng: 31.9167 }, B = { lat: -11.8783, lng: 31.95 };
 const ROUTE = { distanceKm: 8.4, durationMinutes: 14 };
@@ -173,6 +173,36 @@ test("a rejected payment can be submitted again", async () => {
   await pay();
   await decide((await rows("payments"))[0].id, "rejected", "Wrong reference");
   await assertSucceeds(pay());
+});
+
+test("a rejected delivery payment can be submitted again, once", async () => {
+  const booked = await bookDelivery({ paymentMethod: "airtel_money", reference: "BAD" });
+  const parcel = { id: booked.id, ...(await read(`deliveries/${booked.id}`)) };
+  const payAgain = (overrides = {}, uid = "pat") => resubmitDeliveryPayment(as(uid), { user: { uid }, delivery: { ...parcel, ...overrides }, method: "mtn_momo", reference: "MP2" });
+  const pay = (changes = {}) => addDoc(collection(as("pat"), "payments"), { deliveryId: parcel.id, ref: "X", userId: "pat", amount: parcel.price, method: "mtn_momo", reference: "", proofUrl: "", proofPublicId: "", status: "pending", createdAt: serverTimestamp(), ...changes });
+  await assertFails(payAgain());
+  await assertFails(pay());
+  const [first] = await rows("payments");
+  await reviewPayment(as("adm"), { adminUid: "adm", paymentId: first.id, decision: "rejected", reason: "Not found" });
+  await assertFails(payAgain({ price: 1 }));
+  await assertFails(payAgain({}, "eve"));
+  await assertSucceeds(payAgain());
+  await assertFails(payAgain());
+  assert.equal((await read(`deliveries/${parcel.id}`)).paymentStatus, "pending");
+  const second = (await rows("payments")).find((p) => p.id !== first.id);
+  await reviewPayment(as("adm"), { adminUid: "adm", paymentId: second.id, decision: "approved" });
+  assert.equal((await read(`deliveries/${parcel.id}`)).paymentStatus, "approved");
+  await assertFails(payAgain());
+});
+
+test("a driver cannot cancel a trip in progress, and a wrong PIN gets a clear message", async () => {
+  const booked = await bookRide(); await accept(booked.id);
+  await move(booked.id, "accepted", { status: "arrived_at_pickup", arrivedAt: serverTimestamp() });
+  const enter = (pinAttempt) => move(booked.id, "arrived_at_pickup", { status: "in_progress", pinVerified: true, pinAttempt, startedAt: serverTimestamp() });
+  await assert.rejects(enter("nope"), /PIN was not accepted/);
+  await enter(booked.pin);
+  await assertFails(move(booked.id, "in_progress", { status: "cancelled", cancelledBy: "dan" }));
+  await assertSucceeds(move(booked.id, "in_progress", { status: "completed", completedAt: serverTimestamp() }));
 });
 
 test("a passenger cannot cancel once the trip has started", async () => {

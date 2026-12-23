@@ -2,9 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { doc, getDoc } from "firebase/firestore";
 import { db } from "../lib/firebase";
 import { useAuth } from "../context/AuthContext";
-import { clearPricingCache, fmtZMW, getPricingRules, getPaymentSettings, getServiceAreas, notify, PAYMENT_METHODS } from "../lib/domain";
-import { inServiceArea, priceFor, quoteTrip } from "../lib/money";
-import { cancelDelivery, createDelivery } from "../lib/trips";
+import { clearSettingsCache, fmtZMW, getPricingRules, getPaymentSettings, getServiceAreas, notify, PAYMENT_METHODS } from "../lib/domain";
+import { canResubmitDeliveryPayment, inServiceArea, missingPaymentDetail, priceFor, quoteTrip } from "../lib/money";
+import { cancelDelivery, createDelivery, resubmitDeliveryPayment } from "../lib/trips";
 import { uploadToCloudinary, FOLDERS } from "../lib/cloudinary";
 import MapView from "../components/MapView";
 import PlaceSearch from "../components/PlaceSearch";
@@ -15,6 +15,30 @@ import { useAsyncData, useFirestoreCollection, useFirestoreDocument } from "../l
 import { isLowData } from "../lib/network";
 
 const CHAMA = { lat: -11.8333, lng: 31.9167 };
+
+/** Shown on a delivery whose payment an administrator rejected. */
+function PayAgain({ delivery, user, settings, onPaid }) {
+  const [method, setMethod] = useState(delivery.paymentMethod || "mtn_momo"), [reference, setReference] = useState(""), [proof, setProof] = useState(null), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
+  const walletRequest = useFirestoreDocument(method === "cmt_wallet" ? `wallets/${user.uid}` : null), balance = walletRequest.data?.balance || 0;
+  const needsReference = !["cash", "cmt_wallet"].includes(method), missing = missingPaymentDetail({ method, reference, proof, settings });
+  const submit = async () => {
+    setBusy(true); setErr("");
+    try {
+      if (missing) throw new Error(missing);
+      if (method === "cmt_wallet" && balance < delivery.price) throw new Error(`Your wallet has ${fmtZMW(balance)}, which does not cover ${fmtZMW(delivery.price)}. Top up or choose another method.`);
+      const uploaded = proof ? await uploadToCloudinary(proof, FOLDERS.payments) : {};
+      await resubmitDeliveryPayment(db, { user, delivery, method, reference: needsReference ? reference.trim() : "", proof: uploaded });
+      onPaid();
+    } catch (e) { setErr(e.message); setBusy(false); }
+  };
+  return <div className="pay-box"><h3>Submit payment again</h3><p className="muted">CMT rejected the last payment. The reason is in your notifications. Pay {fmtZMW(delivery.price)}, then submit it here.</p><ErrorBox msg={err} /><div className="form">
+    <label>Paid with<select value={method} onChange={(e) => setMethod(e.target.value)}>{PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m.replaceAll("_", " ")}</option>)}</select></label>
+    {method === "cmt_wallet" ? <div className="alert info">Wallet balance: {walletRequest.loading ? "loading…" : fmtZMW(balance)}</div> : settings?.instructions?.[method] && <div className="alert info">{settings.instructions[method]}</div>}
+    {needsReference && <label>New payment reference<input value={reference} onChange={(e) => setReference(e.target.value)} /></label>}
+    {method !== "cmt_wallet" && <label>Payment proof photo<input type="file" accept="image/*" onChange={(e) => setProof(e.target.files[0])} /></label>}
+    <button className="btn primary" onClick={submit} disabled={busy || !!missing}>{busy ? <Spinner /> : "Submit payment"}</button>{missing && <p className="muted">{missing}</p>}
+  </div></div>;
+}
 
 export default function DeliveryPage() {
   const { user, profile } = useAuth();
@@ -82,8 +106,8 @@ export default function DeliveryPage() {
       if (!collectionPoint || !destination || !price) throw new Error("Set both collection and destination on the map.");
       if (!served) throw new Error("CMT does not collect from this location yet.");
       if (!parcel.description.trim() || !parcel.recipientName.trim() || !parcel.recipientPhone.trim()) throw new Error("Add a parcel description and recipient name/phone.");
-      if (needsReference && paymentSettings?.requireReference !== false && !reference.trim()) throw new Error("Enter the mobile money or transfer reference.");
-      if (needsReference && paymentSettings?.requireProof && !proof) throw new Error("Upload the required payment proof.");
+      const missing = missingPaymentDetail({ method, reference, proof, settings: paymentSettings });
+      if (missing) throw new Error(missing);
       if (method === "cmt_wallet" && walletBalance < price.amount) throw new Error(`Your wallet has ${fmtZMW(walletBalance)}. Top up first or choose another payment method.`);
       const photoUpload = photo ? await uploadToCloudinary(photo, FOLDERS.deliveries, { onProgress: setProgress }) : {};
       const proofUpload = proof ? await uploadToCloudinary(proof, FOLDERS.payments, { onProgress: setProgress }) : {};
@@ -92,7 +116,7 @@ export default function DeliveryPage() {
       setParcel({ description: "", recipientName: "", recipientPhone: "", weight: "" }); setPhoto(null); setProof(null); setReference("");
       await notify(user.uid, "Delivery booked", `${delivery.ref} is waiting for a courier. Delivery PIN: ${delivery.pin}.`).catch((error) => setErr(`Delivery was created, but the notification could not be sent: ${error.message}`));
     } catch (e) {
-      if (e.code === "price-changed") { clearPricingCache(); pricingRequest.retry(); }
+      if (e.code === "price-changed") { clearSettingsCache(); pricingRequest.retry(); }
       setErr(e.message);
     } finally { setBusy(false); }
   };
@@ -146,6 +170,7 @@ export default function DeliveryPage() {
       <p>Price: <b>{fmtZMW(d.price)}</b> · Payment: <Badge tone={statusTone(d.paymentStatus)}>{d.paymentStatus}</Badge></p>
       {d.driverName && <p>Courier: <b>{d.driverName}</b></p>}
       {d.parcelPhotoUrl && <a href={d.parcelPhotoUrl} target="_blank" rel="noreferrer">View parcel photo</a>}
+      {canResubmitDeliveryPayment(d) && <PayAgain delivery={d} user={user} settings={paymentSettings} onPaid={() => { setErr(""); setMsg("Payment submitted for verification."); }} />}
       {d.status === "pending" && <button className="btn danger-ghost sm" onClick={() => cancel(d)}>Cancel delivery</button>}
     </div>)}
   </div>;

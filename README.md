@@ -153,6 +153,9 @@ Collections include `users`, `drivers`, `vehicles`, `bookings`, `deliveries`, `d
 - Full driver identity/payment documents are readable only by that driver and admins.
 - PINs are stored in owner/admin-only documents. Drivers submit an attempt; Firestore rules compare it with the private PIN before allowing trip start/delivery completion.
 - Manual payments always start `pending`; only an administrator can approve/reject/refund them. Financial actions create audit records and notifications.
+- After a rejection the customer can submit the payment again, for rides and for deliveries.
+- **Require payment reference** and **Require payment proof** (Admin → Pricing) apply to rides, deliveries and wallet top-ups, but not to cash or wallet payments. They are checked in the app, not in the security rules.
+- Banners can be turned off or deleted under **Admin → Broadcasts**.
 - Wallet top-ups are credited once on approval. Approving a payment made with `cmt_wallet` takes it from the wallet, and is refused if the balance is too low. Refunds either credit a trip refund or reverse a top-up appropriately.
 - Account deletion is a soft delete for audit safety: the profile is blocked and the user is signed out.
 - No payment gateway is called automatically. Mobile-money instructions must contain real administrator-configured merchant details.

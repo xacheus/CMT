@@ -52,6 +52,17 @@ export function waitingFee(ride) {
 export const canSubmitPayment = (ride) => ["in_progress", "completed"].includes(ride?.status)
   && (ride.paymentStatus === "rejected" || (ride.paymentStatus === "pending" && !ride.paymentSubmittedAt));
 
+/** What the administrator's payment settings still require before a payment can be submitted ("" when complete). */
+export function missingPaymentDetail({ method, reference, proof, settings }) {
+  if (["cash", "cmt_wallet"].includes(method)) return "";
+  if (settings?.requireReference !== false && !reference?.trim()) return "Enter your payment reference.";
+  if (settings?.requireProof && !proof) return "Add a photo of your payment proof.";
+  return "";
+}
+
+/** A delivery is paid when it is booked, so it can only be paid again after that payment was rejected. */
+export const canResubmitDeliveryPayment = (delivery) => delivery?.paymentStatus === "rejected" && delivery.status !== "cancelled";
+
 /** Everything the passenger owes for a ride: fare, waiting, and any earlier cancellation fee. */
 export const rideTotal = (ride) => money((ride?.fare || 0) + waitingFee(ride) + (ride?.carriedFee || 0));
 

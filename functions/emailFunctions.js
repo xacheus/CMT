@@ -271,7 +271,7 @@ const emailOnPaymentUpdated = onDocumentUpdated({ document: "payments/{paymentId
   const before = event.data.before.data(), after = event.data.after.data();
   if (before.status === after.status) return;
   const paymentId = event.params.paymentId;
-  const details = [["Reference", after.ref || paymentId], ["Amount", amount(after.amount)], ["Status", String(after.status).replaceAll("_", " ")]];
+  const details = [["Reference", after.ref || paymentId], ["Amount", amount(after.amount)], ["Status", String(after.status).replaceAll("_", " ")], ...(after.status === "rejected" && after.rejectionReason ? [["Reason", after.rejectionReason]] : [])];
   await sendTransactional(after.userId, `Payment ${String(after.status).replaceAll("_", " ")}`, `Your CMT payment status is now ${String(after.status).replaceAll("_", " ")}.`, details, paymentId, "payment");
   if (after.status === "approved") await sendSafely({ userId: after.userId, template: "receipt", data: { reference: after.ref || paymentId, amount: after.amount, status: after.status, method: after.method, kind: after.type === "wallet_topup" ? "Wallet top-up" : "Payment", date: dateString(after.reviewedAt) }, relatedId: paymentId, relatedType: "payment_receipt" });
 }));
