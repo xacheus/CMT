@@ -62,6 +62,7 @@ if [ "$CHECK_ONLY" = 1 ]; then
   echo "Frontend (Vercel, public values):"
   echo "  VITE_CLOUDINARY_CLOUD_NAME=${CLOUDINARY_CLOUD_NAME:-$CLOUD_NAME_DEFAULT}"
   echo "  VITE_CLOUDINARY_SIGN_ENDPOINT=$SIGN_ENDPOINT"
+  echo "  Signed preset: CMT (applied by cmtCloudinarySign — no Vercel preset var needed)"
   status=0
   if firebase_ready; then
     listed="$(firebase functions:secrets:list --project "$PROJECT" 2>/dev/null || true)"
@@ -136,6 +137,8 @@ Next steps:
   2. On Vercel set the PUBLIC frontend vars (Production + Preview), then redeploy:
        VITE_CLOUDINARY_CLOUD_NAME=$CLOUDINARY_CLOUD_NAME
        VITE_CLOUDINARY_SIGN_ENDPOINT=$SIGN_ENDPOINT
+     Signed uploads automatically apply the "CMT" preset (Signed) via the
+     sign function — do not set VITE_CLOUDINARY_UPLOAD_PRESET=CMT on Vercel.
   3. Test an upload in the deployed app (profile photo or payment proof).
      Failures show as "Cloudinary signed uploads are not configured" in the
      Functions logs until the secrets above are set and deployed.

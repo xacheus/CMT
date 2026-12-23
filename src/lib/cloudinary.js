@@ -4,6 +4,9 @@ import { auth } from "./firebase";
 // Sensitive uploads use signed uploads via the trusted Cloud Function (functions/index.js);
 // otherwise an unsigned preset is used. API secrets are NEVER in frontend code.
 const CLOUD = import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || "";
+// Unsigned-preset fallback ONLY. The signed "CMT" preset must not be used
+// here (Cloudinary would reject it without a signature); in the signed flow
+// the preset name comes from cmtCloudinarySign's response instead.
 const PRESET = import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET || "";
 const SIGN_ENDPOINT = import.meta.env.VITE_CLOUDINARY_SIGN_ENDPOINT || "";
 export const FOLDERS = { passengers: "cmt/passengers", drivers: "cmt/drivers", vehicles: "cmt/vehicles", verification: "cmt/verification", deliveries: "cmt/deliveries", banners: "cmt/banners", payments: "cmt/payments" };
@@ -81,8 +84,12 @@ export async function uploadToCloudinary(file, folder, { onProgress, resourceTyp
   if (SIGN_ENDPOINT) {
     const sigRes = await fetch(SIGN_ENDPOINT, { method: "POST", headers: { "Content-Type": "application/json", ...await signedHeaders() }, body: JSON.stringify({ folder: targetFolder, resourceType, ownerId: uid }) });
     if (!sigRes.ok) throw new Error("Could not obtain a signed upload from the server");
-    const { timestamp, signature, apiKey } = await sigRes.json();
+    const { timestamp, signature, apiKey, uploadPreset } = await sigRes.json();
     form.append("timestamp", timestamp); form.append("signature", signature); form.append("api_key", apiKey);
+    // Signed presets (e.g. "CMT") must be sent back AND included in the
+    // signature — cmtCloudinarySign does both. Older Functions deployments
+    // won't return uploadPreset, in which case uploads simply omit it.
+    if (uploadPreset) form.append("upload_preset", uploadPreset);
   } else if (PRESET) {
     form.append("upload_preset", PRESET);
   } else throw new Error("Set VITE_CLOUDINARY_UPLOAD_PRESET (unsigned) or VITE_CLOUDINARY_SIGN_ENDPOINT (signed).");

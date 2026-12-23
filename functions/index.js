@@ -9,6 +9,14 @@ const cloudinaryApiSecret = defineSecret("CLOUDINARY_API_SECRET");
 const cloudinaryCloudName = defineSecret("CLOUDINARY_CLOUD_NAME");
 const cloudinarySecrets = [cloudinaryApiKey, cloudinaryApiSecret, cloudinaryCloudName];
 
+// Signed upload preset applied to every browser upload. Not a secret: it is
+// the "CMT" preset in Cloudinary Console → Settings → Upload → Upload
+// presets for cloud hpxm6znp (Signing mode: Signed). Rename only if that
+// preset is renamed/replaced; an empty override disables the preset.
+const CLOUDINARY_UPLOAD_PRESET = process.env.CLOUDINARY_UPLOAD_PRESET === undefined
+  ? "CMT"
+  : process.env.CLOUDINARY_UPLOAD_PRESET.trim();
+
 admin.initializeApp();
 const db = admin.firestore();
 const { FieldValue } = admin.firestore;
@@ -85,8 +93,10 @@ exports.cmtCloudinarySign = onRequest({ secrets: cloudinarySecrets }, async (req
         if (!ACTIVE_FOLDERS.has(parts[1]) || parts.length !== 3 || parts[2] !== user.uid || ownerId !== user.uid) return httpError(res, 403, "Upload folder does not belong to this user");
       }
       const timestamp = Math.floor(Date.now() / 1000);
-      const signature = cloudinary.utils.api_sign_request({ folder, timestamp }, cloudinaryCreds.apiSecret);
-      return res.json({ timestamp, signature, apiKey: cloudinaryCreds.apiKey });
+      const paramsToSign = { folder, timestamp };
+      if (CLOUDINARY_UPLOAD_PRESET) paramsToSign.upload_preset = CLOUDINARY_UPLOAD_PRESET;
+      const signature = cloudinary.utils.api_sign_request(paramsToSign, cloudinaryCreds.apiSecret);
+      return res.json({ timestamp, signature, apiKey: cloudinaryCreds.apiKey, uploadPreset: CLOUDINARY_UPLOAD_PRESET || undefined });
     }
     if (req.method === "DELETE") {
       const { publicId, resourceType = "image" } = req.body || {};

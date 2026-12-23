@@ -87,6 +87,8 @@ VITE_CLOUDINARY_CLOUD_NAME=hpxm6znp
 VITE_CLOUDINARY_SIGN_ENDPOINT=https://us-central1-cmt-97eeb.cloudfunctions.net/cmtCloudinarySign
 ```
 
+Signed uploads automatically apply the Cloudinary upload preset **`CMT`** (Cloudinary Console → Settings → Upload → Upload presets, Signing mode: **Signed**): `cmtCloudinarySign` includes `upload_preset` in the signature it generates and returns the preset name to the browser, which sends it with the upload. No preset variable is needed on Vercel for the signed flow — in particular, do **not** set `VITE_CLOUDINARY_UPLOAD_PRESET=CMT`, because that variable belongs to the unsigned fallback (below) and Cloudinary rejects a signed preset used without a signature. If the preset is ever renamed, set the non-secret Functions env var `CLOUDINARY_UPLOAD_PRESET` to the new name instead.
+
 Configure the following in the Functions environment/secrets, never in `src`:
 
 ```bash
@@ -101,7 +103,7 @@ Set `CMT_ALLOWED_ORIGINS` in the Functions environment to a comma-separated list
 
 Uploads are limited to 10 MB images/raw files and organized as `cmt/{passengers|drivers|vehicles|verification|deliveries|payments|banners}` with per-user subfolders where applicable. The frontend shows progress and success/failure feedback, stores Cloudinary URLs/public IDs in Firestore, and supports profile-photo replacement/deletion. `optimized()` applies Cloudinary width/quality/format transformations.
 
-An unsigned preset can be used instead with `VITE_CLOUDINARY_UPLOAD_PRESET`, but signed uploads are required for sensitive verification and payment documents.
+An unsigned preset can be used instead with `VITE_CLOUDINARY_UPLOAD_PRESET`, but that requires a separate preset whose signing mode is **Unsigned** (the `CMT` preset is Signed and will not work there), and signed uploads are required for sensitive verification and payment documents.
 
 ## Brevo transactional email and OTP
 
@@ -129,7 +131,7 @@ Add these in **Vercel → Project → Settings → Environment Variables** for *
 | --- | --- | --- |
 | `VITE_CLOUDINARY_CLOUD_NAME` | Yes — uploads fail without it | Your Cloudinary cloud name |
 | `VITE_CLOUDINARY_SIGN_ENDPOINT` | Yes (signed flow) | `https://us-central1-cmt-97eeb.cloudfunctions.net/cmtCloudinarySign` (adjust region if Functions were deployed elsewhere) |
-| `VITE_CLOUDINARY_UPLOAD_PRESET` | Alternative to the sign endpoint | Unsigned preset name; prefer signed for verification/payment documents |
+| `VITE_CLOUDINARY_UPLOAD_PRESET` | Alternative to the sign endpoint | Name of a separate **Unsigned** preset only — the signed `CMT` preset is applied automatically by the sign function and must not be set here; prefer signed for verification/payment documents |
 | `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID` | No | Values in `.env.example`; `src/lib/firebase.js` ships them as fallbacks, setting them keeps deployments explicit and per-environment |
 | `VITE_GOOGLE_MAPS_API_KEY` | No | Empty = OpenStreetMap fallback |
 | `VITE_FCM_VAPID_KEY` | No | Empty disables the web-push opt-in |
