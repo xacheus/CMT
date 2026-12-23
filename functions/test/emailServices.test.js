@@ -217,3 +217,44 @@ test("Brevo sender records pending, sent, and failed delivery attempts without e
     else process.env.BREVO_SENDER_EMAIL = originalSender;
   }
 });
+
+test("Brevo test email is admin-only and sends through the configured sender pipeline", async () => {
+  const database = new FakeFirestore();
+  database.documents.set("users/admin-1", { role: "admin", status: "active", email: "admin@example.com" });
+  database.documents.set("users/driver-1", { role: "driver", status: "active", email: "driver@example.com" });
+  const sent = [];
+  class MockHttpsError extends Error { constructor(code, message) { super(message); this.code = code; } }
+  const functions = loadWithMocks("../emailFunctions.js", {
+    "firebase-functions/v2/https": { onCall: (options, handler) => handler, HttpsError: MockHttpsError },
+    "firebase-functions/v2/firestore": { onDocumentCreated: () => async () => {}, onDocumentUpdated: () => async () => {} },
+    "firebase-admin": { firestore: firestoreMock(database) },
+    "firebase-admin/firestore": { FieldValue },
+    "./emailService": {
+      brevoSecrets: [{ name: "BREVO_API_KEY" }],
+      sendUserEmail: async () => ({ skipped: true }),
+      sendBrevoEmail: async (message) => { sent.push(message); return { deliveryId: "delivery-test", providerMessageId: "brevo-message-1" }; },
+      safeError: (error) => String(error?.message || error),
+    },
+    "./otpService": {
+      otpSecrets: [],
+      normalizeEmail: (email) => String(email || "").trim().toLowerCase(),
+      validEmail: (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || "").trim().toLowerCase()),
+      issueOtp: async () => {},
+      validateOtp: async () => {},
+    },
+    "./emailTemplates": {
+      transactionalEmail: () => ({ subject: "CMT Brevo test email", html: "<p>test</p>", text: "test" }),
+    },
+  });
+  await assert.rejects(functions.testBrevoEmail({ data: {} }), (error) => error.code === "unauthenticated");
+  await assert.rejects(functions.testBrevoEmail({ auth: { uid: "driver-1" }, data: {} }), (error) => error.code === "permission-denied");
+  const result = await functions.testBrevoEmail({ auth: { uid: "admin-1" }, data: {} });
+  assert.equal(result.sent, true);
+  assert.equal(result.providerMessageId, "brevo-message-1");
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].to, "admin@example.com");
+  assert.equal(sent[0].template, "brevo_test");
+  const rerouted = await functions.testBrevoEmail({ auth: { uid: "admin-1" }, data: { email: "Ops@Example.com " } });
+  assert.equal(rerouted.sent, true);
+  assert.equal(sent[1].to, "ops@example.com");
+});
