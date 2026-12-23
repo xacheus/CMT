@@ -4,6 +4,13 @@ CMT uses Brevo's transactional SMTP API from Firebase Cloud Functions. The brows
 
 ## 1. Configure backend values
 
+### 1a. Brevo account, API key, and sender (Brevo dashboard)
+
+1. Create or sign in to the CMT Brevo account at brevo.com and complete account verification.
+2. Go to **Settings → SMTP & API → API Keys** and generate a key named e.g. `CMT transactional email`. Restrict it to transactional email sending if Brevo offers scoped keys. Copy it once — Brevo does not show it again. This is the `BREVO_API_KEY` secret below; never commit it or paste it into chat or Vercel.
+3. Go to **Settings → Senders, Domains, IPs**. Add the sending domain you own (preferred, e.g. `notifications@yourdomain.tld` — the exact domain is your choice) and complete the authentication in §2 until Brevo shows it verified. A single verified sender address also works for testing, but domain authentication (SPF/DKIM/DMARC) is required for reliable production delivery.
+4. Note the exact sender email and display name Brevo accepts — they become `BREVO_SENDER_EMAIL` / `BREVO_SENDER_NAME` below.
+
 Use the supplied Firebase project `cmt-97eeb`. For production, store the two secrets in Firebase Secret Manager (do not put them in `src`, Vercel, Git, or chat):
 
 ```bash
@@ -20,7 +27,7 @@ BREVO_SENDER_EMAIL=notifications@your-own-sending-domain.example
 BREVO_SENDER_NAME=CMT — Chama Mobility Transport
 ```
 
-For local emulator/development, `functions/.env.example` shows the expected backend-only names; copy it to the ignored `functions/.env` and fill in real values. For deployment, provide the string parameters through the Firebase Functions environment/parameter workflow. The sender address must belong to a domain you own and authenticate in Brevo.
+Copy `functions/.env.example` to the git-ignored `functions/.env` and fill in the sender email/name. At deploy time Firebase reads that file and bakes the (non-secret) sender parameters into the deployed function configuration; keep the real API key and pepper only in Secret Manager as above and never commit `functions/.env`. The sender address must belong to a domain you own and authenticate in Brevo. With no sender set, deploys still succeed but sends fail with a clear "Brevo is not configured" error in the Functions logs.
 
 No Brevo value is required by the React build. Firebase Authentication and Firestore remain the account and verification-status systems; Cloudinary remains the only media store.
 
@@ -57,12 +64,12 @@ Brevo may take up to 48 hours for DNS changes to propagate. Use Brevo's authenti
 
 Official provider guidance: [Authenticate your domain with Brevo](https://help.brevo.com/hc/en-us/articles/12163873383186-Authenticate-your-domain-with-Brevo-Brevo-code-DKIM-DMARC) and [Merge multiple SPF records](https://help.brevo.com/hc/en-us/articles/4414335084434-Merge-multiple-SPF-records).
 
-**Current sandbox limitation:** no CMT sending domain or DNS-provider credentials were supplied, so these DNS records have not been changed and no real Brevo email has been sent. The values above are a configuration runbook, not a claim of completed DNS authentication.
+**Current status:** the sending code, secret wiring, branded templates, delivery logging, OTP flows, and an admin-only test-email function (`testBrevoEmail`, with a one-click button on the Admin dashboard) are implemented and unit-tested with mocked providers. What remains is account-side provisioning that only the CMT owner can do: create/verify the Brevo account and sender domain, add the DNS records Brevo shows you, set the two Firebase secrets and the sender parameters, deploy the Functions, and send the test email. No real Brevo message has been sent yet and no DNS has been changed by this codebase.
 
 ## 3. Deploy and verify
 
-1. Deploy Firestore rules and Functions after reviewing the diff. The new `email_otps` and `email_deliveries` collections are server-only for writes; users can read only their own delivery records and administrators can audit them.
-2. Send a real test to a controlled recipient from the authenticated sender address.
+1. Set the non-secret sender parameters in `functions/.env` (`BREVO_SENDER_EMAIL`, `BREVO_SENDER_NAME`) and deploy with `firebase deploy --only functions` (add `--only firestore:rules` if rules changed). The `email_otps` and `email_deliveries` collections are server-only for writes; users can read only their own delivery records and administrators can audit them.
+2. As an active admin, open the deployed CMT Admin dashboard → Security → **Send Brevo test email to me** (calls the admin-only `testBrevoEmail` function). If Brevo is not configured yet it fails generically — check the Functions logs for the specific missing setting (API key, sender email, or sender authentication).
 3. Confirm the message uses the CMT navy/orange HTML template and a readable text alternative. The six-digit code must appear only in the message body, never in the subject.
 4. Check Brevo's message logs and Firestore `email_deliveries`: `pending → sent`, or `failed` with a sanitized error. Temporary provider/transport failures are retried a bounded number of times; permanent errors are not repeatedly sent.
 5. Test registration, email verification, password reset, and optional email-code sign-in. A code expires after 10 minutes, has a 60-second resend cooldown, is limited to three sends per hour and five validation attempts, and is consumed after successful validation.

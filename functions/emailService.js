@@ -4,8 +4,8 @@ const { defineSecret, defineString } = require("firebase-functions/params");
 const templates = require("./emailTemplates");
 
 const brevoApiKey = defineSecret("BREVO_API_KEY");
-const brevoSenderEmail = defineString("BREVO_SENDER_EMAIL");
-const brevoSenderName = defineString("BREVO_SENDER_NAME");
+const brevoSenderEmail = defineString("BREVO_SENDER_EMAIL", { default: "" });
+const brevoSenderName = defineString("BREVO_SENDER_NAME", { default: "CMT — Chama Mobility Transport" });
 const brevoSecrets = [brevoApiKey];
 const BREVO_ENDPOINT = "https://api.brevo.com/v3/smtp/email";
 

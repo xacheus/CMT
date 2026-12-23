@@ -3,6 +3,7 @@ import { addDoc, collection, doc, getDoc, getDocs, runTransaction, serverTimesta
 import { db } from "../lib/firebase";
 import { useAuth } from "../context/AuthContext";
 import { DEFAULT_PRICING, DEFAULT_PAYMENT_SETTINGS, PAYMENT_METHODS, fmtZMW, getPaymentSettings, getPricingRules, audit } from "../lib/domain";
+import { testBrevoEmail } from "../lib/email";
 import { uploadToCloudinary, FOLDERS, optimized } from "../lib/cloudinary";
 import { Badge, Empty, ErrorBox, SuccessBox, Spinner, statusTone, fmtDate } from "../components/ui";
 import { Users, Car, Package, Wallet, CreditCard, Tag, Megaphone, BarChart3, ScrollText, ShieldCheck, Search, Download, CheckCircle2, XCircle, Eye, FileCheck, LifeBuoy, MapPin, Plus, Trash2 } from "lucide-react";
@@ -45,6 +46,21 @@ function downloadCsv(filename, rows) {
   const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); const a = document.createElement("a"); a.href = url; a.download = filename; a.click(); URL.revokeObjectURL(url);
 }
 
+function BrevoTest() {
+  const { user } = useAuth();
+  const [busy, setBusy] = useState(false), [msg, setMsg] = useState(""), [err, setErr] = useState("");
+  const send = async () => {
+    setBusy(true); setErr(""); setMsg("");
+    try {
+      const result = await testBrevoEmail();
+      setMsg(`Brevo accepted the test email${result?.providerMessageId ? ` (message ${result.providerMessageId})` : ""}. Check ${user?.email || "your inbox"} and the email_deliveries log in Firestore.`);
+    } catch (error) {
+      setErr(error?.message || "Brevo test email failed. Check the Functions logs and EMAIL_SETUP.md.");
+    } finally { setBusy(false); }
+  };
+  return <div style={{ marginTop: 12 }}><h3>Brevo email test</h3><p className="muted">Sends a test message through the configured Brevo sender to verify the API key, sender authentication, and delivery logging.</p><SuccessBox msg={msg} /><ErrorBox msg={err} /><button className="btn secondary sm" onClick={send} disabled={busy}>{busy ? <Spinner /> : "Send Brevo test email to me"}</button></div>;
+}
+
 export function AdminDashboard() {
   const users = useCollection("users"), drivers = useCollection("drivers"), bookings = useCollection("bookings"), deliveries = useCollection("deliveries"), payments = useCollection("payments");
   const loading = users.loading || drivers.loading || bookings.loading || deliveries.loading || payments.loading;
@@ -64,7 +80,7 @@ export function AdminDashboard() {
     [Wallet, "Recorded revenue", fmtZMW(revenue)], [CreditCard, "CMT commissions", fmtZMW(commission)], [CreditCard, "Pending payments", pendingPayments],
   ];
   return <div className="page"><div className="row-between"><div><h1>Administrator overview</h1><p className="muted">Live operational and financial totals from Firestore.</p></div><Badge tone="danger"><ShieldCheck size={13} /> Admin only</Badge></div><ErrorBox msg={error} onRetry={retry} />{error ? null : loading ? <div className="stats-grid">{stats.map(([Icon, label], i) => <div className="stat skeleton" key={i} />)}</div> : <div className="stats-grid">{stats.map(([Icon, label, value]) => <div className="stat" key={label}><Icon size={22} /><span>{label}</span><b>{value}</b></div>)}</div>}
-    {!error && <div className="grid-2"><div className="card"><h2>Needs attention</h2><ul className="plain-list"><li>{pendingDrivers} driver application(s) awaiting review</li><li>{pendingPayments} manual payment(s) awaiting verification</li><li>{deliveries.rows.filter((d) => d.status === "pending").length} delivery request(s) waiting for a courier</li><li>{bookings.rows.filter((b) => b.status === "requested").length} ride request(s) waiting for a driver</li></ul></div><div className="card"><h2>Security</h2><p className="muted">Administrator access comes from <code>users/{'{uid}'}.role</code>. Role changes are observed live and every financial action is written to the audit log.</p></div></div>}
+    {!error && <div className="grid-2"><div className="card"><h2>Needs attention</h2><ul className="plain-list"><li>{pendingDrivers} driver application(s) awaiting review</li><li>{pendingPayments} manual payment(s) awaiting verification</li><li>{deliveries.rows.filter((d) => d.status === "pending").length} delivery request(s) waiting for a courier</li><li>{bookings.rows.filter((b) => b.status === "requested").length} ride request(s) waiting for a driver</li></ul></div><div className="card"><h2>Security</h2><p className="muted">Administrator access comes from <code>users/{'{uid}'}.role</code>. Role changes are observed live and every financial action is written to the audit log.</p><BrevoTest /></div></div>}
   </div>;
 }
 

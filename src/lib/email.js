@@ -19,3 +19,5 @@ export const requestPasswordResetOtp = (email) => callEmailFunction("requestPass
 export const verifyPasswordResetOtp = ({ email, code, newPassword }) => callEmailFunction("verifyPasswordResetOtp", { email, code, newPassword });
 export const requestEmailLoginOtp = (email) => callEmailFunction("requestEmailLoginOtp", { email });
 export const verifyEmailLoginOtp = ({ email, code }) => callEmailFunction("verifyEmailLoginOtp", { email, code });
+// Admin-only Brevo configuration check (see EMAIL_SETUP.md). Defaults to the admin's own email.
+export const testBrevoEmail = (email) => callEmailFunction("testBrevoEmail", email ? { email } : {});

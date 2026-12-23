@@ -2,7 +2,8 @@ const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const { onDocumentCreated, onDocumentUpdated } = require("firebase-functions/v2/firestore");
 const admin = require("firebase-admin");
 const { FieldValue } = require("firebase-admin/firestore");
-const { brevoSecrets, sendUserEmail, safeError } = require("./emailService");
+const { brevoSecrets, sendBrevoEmail, sendUserEmail, safeError } = require("./emailService");
+const templates = require("./emailTemplates");
 const { otpSecrets, normalizeEmail, validEmail, issueOtp, validateOtp } = require("./otpService");
 
 function db() { return admin.firestore(); }
@@ -126,6 +127,29 @@ const requestPasswordResetOtp = onCall({ secrets: otpSecrets }, callable((reques
 const verifyPasswordResetOtp = onCall({ secrets: otpSecrets }, callable(verifyPasswordReset));
 const requestEmailLoginOtp = onCall({ secrets: otpSecrets }, callable((request) => publicOtpRequest("email_login", request.data?.email)));
 const verifyEmailLoginOtp = onCall({ secrets: otpSecrets }, callable(verifyEmailLogin));
+
+/**
+ * Admin-only Brevo configuration check (see EMAIL_SETUP.md). Sends one branded
+ * test message through the real Brevo pipeline to the admin's own email (or an
+ * address the admin supplies) so key, sender authentication, and delivery
+ * logging can be verified end-to-end. The result is recorded in email_deliveries.
+ */
+async function sendBrevoTestEmail(request) {
+  const uid = requireAuth(request);
+  const profile = await activeProfile(uid);
+  if (profile.role !== "admin") throw new HttpsError("permission-denied", "Admin only");
+  const requested = normalizeEmail(request.data?.email);
+  const to = requested && validEmail(requested) ? requested : normalizeEmail(profile.email);
+  if (!to) throw new HttpsError("invalid-argument", "No recipient email available for the Brevo test");
+  const message = templates.transactionalEmail({
+    title: "CMT Brevo test email",
+    message: "This test message confirms CMT can send email through Brevo with the configured API key and authenticated sender. No action is needed.",
+    details: [["Sent to", to], ["Time (UTC)", new Date().toISOString()]],
+  });
+  const result = await sendBrevoEmail({ to, subject: message.subject, html: message.html, text: message.text, userId: uid, template: "brevo_test", relatedType: "brevo_test" });
+  return { sent: true, deliveryId: result.deliveryId, providerMessageId: result.providerMessageId };
+}
+const testBrevoEmail = onCall({ secrets: brevoSecrets }, callable(sendBrevoTestEmail));
 
 function emailTrigger(handler) {
   return async (event) => {
@@ -276,6 +300,7 @@ const emailOnSupportTicketUpdated = onDocumentUpdated({ document: "support_ticke
 const emailOnComplaintUpdated = onDocumentUpdated({ document: "complaints/{complaintId}", secrets: brevoSecrets }, emailTrigger((event) => supportStatusEmail("complaints", event)));
 
 module.exports = {
+  testBrevoEmail,
   requestEmailVerificationOtp,
   verifyEmailOtp,
   requestPasswordResetOtp,

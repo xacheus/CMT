@@ -140,13 +140,13 @@ Collections include `users`, `drivers`, `vehicles`, `bookings`, `deliveries`, `d
 ## Validation performed
 
 - `npm run build` — production bundle succeeds with route-level code splitting.
-- `cd functions && node --test test/emailServices.test.js` — six local tests pass for branded templates, hashed/single-use OTPs, expiry, resend/attempt limits, and Brevo delivery logging.
+- `cd functions && node --test test/emailServices.test.js` — seven local tests pass for branded templates, hashed/single-use OTPs, expiry, resend/attempt limits, Brevo delivery logging, and the admin-only Brevo test function.
 - `node --check` passes for the Functions entry point, email/OTP modules, and admin bootstrap script.
 - Vite preview host, service worker, and optimized WebP branding responses return HTTP 200.
 - Cache deduplication/TTL and network-helper utility checks pass.
 - Static checks confirm no Firebase Storage imports and no Cloudinary API secret in frontend code.
 
-No real Brevo email or DNS authentication has been performed because provider/sender/DNS credentials were not supplied. Complete the external setup in [EMAIL_SETUP.md](EMAIL_SETUP.md) before production use.
+Brevo code, templates, delivery logging, and an admin test-email check are implemented and unit-tested with mocked providers, but no real Brevo account provisioning has been done from this repo: complete the Brevo dashboard sender/domain authentication, set the Firebase secrets and sender parameters, deploy the Functions, and send the admin test email in [EMAIL_SETUP.md](EMAIL_SETUP.md) before production use.
 
 A Firebase CLI dry-run cannot authenticate in this sandbox, and no Firestore emulator/Java runtime is available here. Therefore live Firebase data workflows still need to be exercised after connecting Firebase credentials. Use the following pilot checklist against the deployed project or a local emulator:
 
