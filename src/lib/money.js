@@ -1,0 +1,115 @@
+// Pricing and money rules. Pure functions only (no Firebase, no browser APIs),
+// so the same code runs in the app and in the tests under tests/.
+//
+// firestore.rules re-checks these amounts on the server. If a formula or a
+// default changes here, change it there too; tests/firestore.test.js covers both.
+
+export const DEFAULT_PRICING = {
+  car: { baseFare: 25, perKm: 8, perMinute: 1.5, minimumFare: 30, waitingPerMinute: 2, freeWaitingMinutes: 5, cancellationFee: 10, commissionRate: 0.15 },
+  moto: { baseFare: 15, perKm: 5, perMinute: 1, minimumFare: 20, waitingPerMinute: 1.5, freeWaitingMinutes: 5, cancellationFee: 5, commissionRate: 0.15 },
+  bicycle: { baseFare: 8, perKm: 3, perMinute: 0.5, minimumFare: 12, waitingPerMinute: 1, freeWaitingMinutes: 5, cancellationFee: 3, commissionRate: 0.1 },
+  delivery: { baseFare: 12, perKm: 4, perMinute: 0.8, minimumFare: 18, waitingPerMinute: 1.5, freeWaitingMinutes: 5, cancellationFee: 5, commissionRate: 0.15 },
+};
+
+const money = (n) => +Number(n || 0).toFixed(2);
+const sum = (rows, pick) => money(rows.reduce((total, row) => total + (pick(row) || 0), 0));
+
+export const haversineKm = (a, b) => {
+  const R = 6371, dLat = ((b.lat - a.lat) * Math.PI) / 180, dLng = ((b.lng - a.lng) * Math.PI) / 180;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos((a.lat * Math.PI) / 180) * Math.cos((b.lat * Math.PI) / 180) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+};
+
+/** Pricing for one category, using the defaults for anything the admin has not saved yet. */
+export const priceFor = (pricing, category) => ({ ...DEFAULT_PRICING[category], ...(pricing?.[category] || {}) });
+
+/**
+ * Quote a trip. The distance is never below the straight line between the two
+ * points and the time never implies more than 120 km/h, because the security
+ * rules reject anything lower.
+ */
+export function quoteTrip(price, from, to, route, averageKmh = 30) {
+  const direct = haversineKm(from, to);
+  const km = money(Math.max(route?.distanceKm ?? direct, direct));
+  const mins = Math.max(5, Math.round(route?.durationMinutes ?? (km / averageKmh) * 60), Math.ceil(km * 0.5));
+  const amount = money(Math.max(price.minimumFare, price.baseFare + price.perKm * km + price.perMinute * mins));
+  return { km, mins, amount, commission: money(amount * price.commissionRate) };
+}
+
+/** Charge terms copied onto a booking, so later price changes never alter an existing trip. */
+export const feeTerms = (price) => ({
+  waitingPerMinute: price.waitingPerMinute, freeWaitingMinutes: price.freeWaitingMinutes, cancellation: price.cancellationFee,
+});
+
+/** Waiting charge: whole minutes between "arrived" and "trip started", after the free minutes. */
+export function waitingFee(ride) {
+  if (!ride?.fees || !ride.arrivedAt?.toMillis || !ride.startedAt?.toMillis) return 0;
+  const waited = Math.floor((ride.startedAt.toMillis() - ride.arrivedAt.toMillis()) / 60000);
+  return money(Math.max(0, waited - ride.fees.freeWaitingMinutes) * ride.fees.waitingPerMinute);
+}
+
+/** A payment can be submitted once the trip has started, and again only if the last one was rejected. */
+export const canSubmitPayment = (ride) => ["in_progress", "completed"].includes(ride?.status)
+  && (ride.paymentStatus === "rejected" || (ride.paymentStatus === "pending" && !ride.paymentSubmittedAt));
+
+/** Everything the passenger owes for a ride: fare, waiting, and any earlier cancellation fee. */
+export const rideTotal = (ride) => money((ride?.fare || 0) + waitingFee(ride) + (ride?.carriedFee || 0));
+
+/** Cancelling is free until a driver has accepted. */
+export const cancellationCharge = (ride) => (ride.status === "requested" ? 0 : ride.fees?.cancellation || 0);
+export const PASSENGER_CANCELLABLE = ["requested", "accepted", "arriving_at_pickup", "arrived_at_pickup"];
+
+/** What reviewing a payment does to the customer's wallet, or null when it does nothing. */
+export function walletEffect(payment, decision) {
+  if (decision !== "approved" || payment.status === "approved") return null;
+  if (payment.type === "wallet_topup") return { delta: money(payment.amount), type: "wallet_topup" };
+  if (payment.method === "cmt_wallet") return { delta: -money(payment.amount), type: "trip_payment" };
+  return null;
+}
+
+/** Normalise a finished ride or delivery into the driver's side of the money. */
+export function driverEarning(job) {
+  const isDelivery = job.price !== undefined;
+  const gross = money(isDelivery ? job.price : (job.fare || 0) + waitingFee(job));
+  const commission = money(job.commission);
+  return { gross, commission, net: money(gross - commission), carried: money(job.carriedFee), cash: job.paymentMethod === "cash", cleared: job.paymentStatus === "approved" };
+}
+
+/**
+ * A driver's balance with CMT.
+ *  - Cash jobs: the driver already holds the money, so CMT is owed the
+ *    commission (plus any earlier cancellation fee collected with the fare).
+ *  - Other jobs: the driver is credited once an administrator has approved the
+ *    customer's payment. Until then the amount is only "awaiting".
+ *  - Approved and pending withdrawals both reduce what can still be requested.
+ *  - Settlements are commission payments the driver made to CMT.
+ * A negative balance means the driver owes CMT.
+ */
+export function driverBalance({ rides = [], deliveries = [], withdrawals = [] }) {
+  const jobs = [...rides.filter((r) => r.status === "completed"), ...deliveries.filter((d) => d.status === "delivered")].map(driverEarning);
+  const cash = jobs.filter((j) => j.cash), digital = jobs.filter((j) => !j.cash);
+  const owedOnCash = sum(cash, (j) => j.commission + j.carried);
+  const credited = sum(digital.filter((j) => j.cleared), (j) => j.net);
+  const approved = withdrawals.filter((w) => w.status === "approved");
+  const withdrawn = sum(approved.filter((w) => w.type !== "settlement"), (w) => w.amount);
+  const settled = sum(approved.filter((w) => w.type === "settlement"), (w) => w.amount);
+  const pending = sum(withdrawals.filter((w) => w.status === "pending"), (w) => w.amount);
+  const balance = money(credited + settled - owedOnCash - withdrawn);
+  return {
+    gross: sum(jobs, (j) => j.gross), commission: sum(jobs, (j) => j.commission), net: sum(jobs, (j) => j.net),
+    owedOnCash, credited, awaiting: sum(digital.filter((j) => !j.cleared), (j) => j.net),
+    withdrawn, settled, pending, balance, available: money(balance - pending),
+  };
+}
+
+/** Customer money for completed work. Wallet top-ups are excluded: they are counted when they are spent. */
+export function recordedRevenue(payments, rides) {
+  return money(sum(payments.filter((p) => p.status === "approved" && p.type !== "wallet_topup"), (p) => p.amount)
+    + sum(rides.filter((r) => r.status === "completed" && r.paymentMethod === "cash" && r.paymentStatus !== "approved"), rideTotal));
+}
+
+/** True when the point can be served. With no active service area configured, CMT serves everywhere. */
+export function inServiceArea(areas, point) {
+  const active = (areas || []).filter((a) => a.active !== false);
+  return active.length === 0 || active.some((a) => haversineKm(a, point) <= a.radiusKm);
+}

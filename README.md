@@ -135,6 +135,7 @@ Add these in **Vercel → Project → Settings → Environment Variables** for *
 | `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID` | No | Values in `.env.example`; `src/lib/firebase.js` ships them as fallbacks, setting them keeps deployments explicit and per-environment |
 | `VITE_GOOGLE_MAPS_API_KEY` | No | Empty = OpenStreetMap fallback |
 | `VITE_FCM_VAPID_KEY` | No | Empty disables the web-push opt-in |
+| `VITE_CONTACT_EMAIL`, `VITE_CONTACT_PHONE` | Recommended | Contact details on the `/privacy` and `/terms` pages; empty points people to in-app support |
 
 Never add secrets to Vercel: `BREVO_API_KEY`, `CMT_OTP_PEPPER`, `BREVO_SENDER_*`, `CLOUDINARY_API_SECRET` and `CLOUDINARY_API_KEY` belong in Firebase Functions secrets/env (see `functions/.env.example`). Every `VITE_*` value is publicly visible in the built site by design.
 
@@ -152,14 +153,34 @@ Collections include `users`, `drivers`, `vehicles`, `bookings`, `deliveries`, `d
 - Full driver identity/payment documents are readable only by that driver and admins.
 - PINs are stored in owner/admin-only documents. Drivers submit an attempt; Firestore rules compare it with the private PIN before allowing trip start/delivery completion.
 - Manual payments always start `pending`; only an administrator can approve/reject/refund them. Financial actions create audit records and notifications.
-- Wallet top-ups are credited once on approval. Refunds either credit a trip refund or reverse a top-up appropriately.
+- Wallet top-ups are credited once on approval. Approving a payment made with `cmt_wallet` takes it from the wallet, and is refused if the balance is too low. Refunds either credit a trip refund or reverse a top-up appropriately.
 - Account deletion is a soft delete for audit safety: the profile is blocked and the user is signed out.
 - No payment gateway is called automatically. Mobile-money instructions must contain real administrator-configured merchant details.
+
+## Fares, fees and driver balances
+
+The formulas are in `src/lib/money.js`; `src/lib/trips.js` holds the writes that move a trip or money. `firestore.rules` recomputes fares and commission from the saved pricing, so a changed browser request is refused. **The rules contain a copy of the default prices and formulas: change both files together.** `functions/emailFunctions.js` has its own copy of the waiting-fee formula.
+
+- **Fare:** base + distance + time, at least the minimum fare. Commission is a percentage of the fare.
+- **Waiting:** charged per whole minute after the free minutes, from the driver's arrival to the trip start. It goes to the driver in full.
+- **Cancelling a ride:** free until a driver accepts, then the category's cancellation fee. The fee is added to the passenger's next ride and belongs to CMT. A trip in progress can only be cancelled by an administrator. An administrator can remove a fee until it has been added to another ride. Deliveries have no waiting or cancellation fee.
+- **Driver balance:** non-cash jobs add the driver's share once the payment is approved. Drivers keep the cash they collect, so cash jobs subtract CMT's commission. Approved and pending withdrawals are subtracted. The balance can go below zero; when a driver pays CMT, record it under **Admin → Reports → Driver balances**.
+- **Service areas:** pickup must be inside an active area. With no active area, CMT accepts pickups anywhere. This is checked in the app, not in the security rules.
+
+## Tests
+
+```bash
+npm test                      # money formulas
+npm run test:rules            # booking, payment and access rules (needs the Firebase CLI and Java)
+cd functions && npm test      # email, OTP and Cloudinary signing
+```
+
+`tests/firestore.test.js` runs the code in `src/lib/trips.js` against `firestore.rules` in an emulator. It never connects to the live project.
 
 ## Validation performed
 
 - `npm run build` — production bundle succeeds with route-level code splitting.
-- `cd functions && node --test test/emailServices.test.js` — seven local tests pass for branded templates, hashed/single-use OTPs, expiry, resend/attempt limits, Brevo delivery logging, and the admin-only Brevo test function.
+- `cd functions && npm test` — eight local tests pass for Cloudinary signing, branded templates, hashed/single-use OTPs, expiry, resend/attempt limits, Brevo delivery logging, and the admin-only Brevo test function.
 - `node --check` passes for the Functions entry point, email/OTP modules, and admin bootstrap script.
 - Vite preview host, service worker, and optimized WebP branding responses return HTTP 200.
 - Cache deduplication/TTL and network-helper utility checks pass.
@@ -167,7 +188,7 @@ Collections include `users`, `drivers`, `vehicles`, `bookings`, `deliveries`, `d
 
 Brevo code, templates, delivery logging, and an admin test-email check are implemented and unit-tested with mocked providers, but no real Brevo account provisioning has been done from this repo: complete the Brevo dashboard sender/domain authentication, set the Firebase secrets and sender parameters, deploy the Functions, and send the admin test email in [EMAIL_SETUP.md](EMAIL_SETUP.md) before production use.
 
-A Firebase CLI dry-run cannot authenticate in this sandbox, and no Firestore emulator/Java runtime is available here. Therefore live Firebase data workflows still need to be exercised after connecting Firebase credentials. Use the following pilot checklist against the deployed project or a local emulator:
+The rules tests and a browser run of the main passenger, driver and administrator screens were done against third-party Firestore emulators (`fireemu` and `firenook`), not Google's emulator or the live project. Cloudinary, Brevo, push notifications and the deployed Functions still need to be exercised after deployment. Use the following pilot checklist against the deployed project or a local emulator:
 
 1. Register/login with email and password or a six-digit email code; verify email and reset a password through Brevo. Phone-number OTP sign-in is not used.
 2. Change a Firestore user role `user → admin → user` and verify immediate access changes.

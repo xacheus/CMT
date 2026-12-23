@@ -142,17 +142,23 @@ exports.reviewPayment = onCall(async (request) => {
   await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref); if (!snap.exists) throw new HttpsError("not-found", "Payment not found");
     const payment = snap.data();
-    if (payment.status === "refunded" || (payment.status === "approved" && decision !== "approved")) throw new HttpsError("failed-precondition", "This payment is already finalized");
+    if (["refunded", "approved"].includes(payment.status)) throw new HttpsError("failed-precondition", "This payment is already finalized");
     const booking = payment.bookingId ? db.doc(`bookings/${payment.bookingId}`) : payment.deliveryId ? db.doc(`deliveries/${payment.deliveryId}`) : null;
     const bookingSnap = booking ? await tx.get(booking) : null;
-    const shouldCredit = payment.type === "wallet_topup" && decision === "approved" && payment.status !== "approved";
-    const wallet = shouldCredit ? db.doc(`wallets/${payment.userId}`) : null;
+    const alreadyPaid = bookingSnap?.exists && bookingSnap.data().paymentStatus === "approved";
+    if (alreadyPaid && decision === "approved") throw new HttpsError("failed-precondition", "This trip is already paid by another payment");
+    // Same rule as walletEffect() in src/lib/money.js: top-ups credit the wallet, wallet payments debit it.
+    const isTopup = payment.type === "wallet_topup", amount = payment.amount || 0;
+    const delta = decision !== "approved" ? 0 : isTopup ? amount : payment.method === "cmt_wallet" ? -amount : 0;
+    const wallet = delta ? db.doc(`wallets/${payment.userId}`) : null;
     const walletSnap = wallet ? await tx.get(wallet) : null;
+    const balance = walletSnap?.exists ? walletSnap.data().balance || 0 : 0;
+    if (balance + delta < -0.005) throw new HttpsError("failed-precondition", "The customer's wallet does not cover this payment");
     tx.update(ref, { status: decision, reviewedBy: adminUid, reviewedAt: FieldValue.serverTimestamp(), ...(decision === "rejected" ? { rejectionReason: reason } : {}) });
-    if (bookingSnap?.exists) tx.update(booking, { paymentStatus: decision });
-    if (shouldCredit) {
-      tx.set(wallet, { userId: payment.userId, balance: (walletSnap.exists ? walletSnap.data().balance || 0 : 0) + (payment.amount || 0), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
-      tx.set(db.collection("wallet_transactions").doc(), { userId: payment.userId, amount: payment.amount, type: "wallet_topup", paymentId, createdAt: FieldValue.serverTimestamp() });
+    if (bookingSnap?.exists) tx.update(booking, { paymentStatus: alreadyPaid ? "approved" : decision });
+    if (wallet) {
+      tx.set(wallet, { userId: payment.userId, balance: +(balance + delta).toFixed(2), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+      tx.set(db.collection("wallet_transactions").doc(), { userId: payment.userId, amount: delta, type: isTopup ? "wallet_topup" : "trip_payment", paymentId, createdAt: FieldValue.serverTimestamp() });
     }
     tx.set(db.collection("notifications").doc(), { userId: payment.userId, title: `Payment ${decision}`, body: decision === "approved" ? `Your payment for ${payment.ref || "CMT"} was approved.` : `Your payment was rejected: ${reason}`, read: false, createdAt: FieldValue.serverTimestamp() });
     tx.set(db.collection("audit_logs").doc(), { adminUid, action: `payment.${decision}`, targetType: "payments", targetId: paymentId, details: { decision, reason, bookingId: payment.bookingId || null, deliveryId: payment.deliveryId || null }, createdAt: FieldValue.serverTimestamp() });
@@ -176,7 +182,7 @@ exports.refundPayment = onCall(async (request) => {
     const delta = isTopup ? -(payment.amount || 0) : (payment.amount || 0);
     tx.update(ref, { status: "refunded", refundedBy: adminUid, refundedAt: FieldValue.serverTimestamp() });
     if (bookingSnap?.exists) tx.update(booking, { paymentStatus: "refunded" });
-    tx.set(wallet, { userId: payment.userId, balance: currentBalance + delta, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    tx.set(wallet, { userId: payment.userId, balance: Math.round((currentBalance + delta) * 100) / 100, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
     tx.set(db.collection("wallet_transactions").doc(), { userId: payment.userId, amount: delta, type: isTopup ? "wallet_topup_refund" : "refund", paymentId, createdAt: FieldValue.serverTimestamp() });
     tx.set(db.collection("notifications").doc(), { userId: payment.userId, title: "Payment refunded", body: isTopup ? `Your wallet top-up of ${payment.amount || 0} ZMW was reversed.` : `Your CMT wallet was credited with ${payment.amount || 0} ZMW.`, read: false, createdAt: FieldValue.serverTimestamp() });
     tx.set(db.collection("audit_logs").doc(), { adminUid, action: "payment.refunded", targetType: "payments", targetId: paymentId, details: { amount: payment.amount }, createdAt: FieldValue.serverTimestamp() });

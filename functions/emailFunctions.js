@@ -202,6 +202,13 @@ const emailOnDeliveryCreated = onDocumentCreated({ document: "deliveries/{delive
   await sendToUsers(await adminIds(), (uid) => ({ userId: uid, template: "transactional", data: { title: "New CMT delivery", message: "A new parcel delivery was created.", details }, relatedId: deliveryId, relatedType: "delivery" }));
 }));
 
+// Same rules as waitingFee() and rideTotal() in src/lib/money.js.
+function waitingFee(ride) {
+  if (!ride.fees || !ride.arrivedAt?.toMillis || !ride.startedAt?.toMillis) return 0;
+  const waited = Math.floor((ride.startedAt.toMillis() - ride.arrivedAt.toMillis()) / 60000) - ride.fees.freeWaitingMinutes;
+  return Math.max(0, waited) * ride.fees.waitingPerMinute;
+}
+
 const emailOnBookingUpdated = onDocumentUpdated({ document: "bookings/{bookingId}", secrets: brevoSecrets }, emailTrigger(async (event) => {
   const before = event.data.before.data(), after = event.data.after.data(), bookingId = event.params.bookingId;
   const statusChanged = before.status !== after.status, assignmentChanged = before.driverId !== after.driverId;
@@ -213,12 +220,14 @@ const emailOnBookingUpdated = onDocumentUpdated({ document: "bookings/{bookingId
   }
   if (!statusChanged) return;
   if (after.status === "completed") {
-    await sendTransactional(after.passengerId, "Trip completed", "Your CMT trip is complete. Your receipt is included in a separate email.", details, bookingId, "booking");
+    const waiting = waitingFee(after), carried = Number(after.carriedFee || 0), gross = Number(after.fare || 0) + waiting, total = gross + carried;
+    const charges = [...details, ...(waiting ? [["Waiting", amount(waiting)]] : []), ...(carried ? [["Earlier cancellation fee", amount(carried)]] : []), ["Total", amount(total)]];
+    await sendTransactional(after.passengerId, "Trip completed", "Your CMT trip is complete. Your receipt is included in a separate email.", charges, bookingId, "booking");
     const commission = Number(after.commission || 0);
-    await sendTransactional(after.driverId, "Trip completed", `Booking ${after.ref || bookingId} is complete. Your earnings summary is ready.`, [...details, ["Gross", amount(after.fare)], ["Commission", amount(commission)], ["Net earnings", amount(Number(after.fare || 0) - commission)]], bookingId, "booking_driver_completion");
-    await sendSafely({ userId: after.passengerId, template: "receipt", data: { reference: after.ref || bookingId, amount: after.fare, status: after.paymentStatus || "pending", method: after.paymentMethod, kind: "Trip", date: dateString(after.completedAt) }, relatedId: bookingId, relatedType: "booking_receipt" });
+    await sendTransactional(after.driverId, "Trip completed", `Booking ${after.ref || bookingId} is complete. Your earnings summary is ready.`, [...details, ["Gross", amount(gross)], ["Commission", amount(commission)], ["Net earnings", amount(gross - commission)]], bookingId, "booking_driver_completion");
+    await sendSafely({ userId: after.passengerId, template: "receipt", data: { reference: after.ref || bookingId, amount: total, status: after.paymentStatus || "pending", method: after.paymentMethod, kind: "Trip", date: dateString(after.completedAt) }, relatedId: bookingId, relatedType: "booking_receipt" });
   } else if (after.status === "cancelled") {
-    await sendTransactional(after.passengerId, "Booking cancelled", "Your CMT booking was cancelled.", details, bookingId, "booking");
+    await sendTransactional(after.passengerId, "Booking cancelled", after.cancellationFee > 0 ? "Your CMT booking was cancelled. The cancellation fee will be added to your next ride." : "Your CMT booking was cancelled.", after.cancellationFee > 0 ? [...details, ["Cancellation fee", amount(after.cancellationFee)]] : details, bookingId, "booking");
     if (before.driverId) await sendTransactional(before.driverId, "Booking cancelled", `Booking ${after.ref || bookingId} was cancelled.`, details, bookingId, "booking");
   } else if (!(after.status === "accepted" && assignmentChanged)) {
     const messages = { arriving_at_pickup: "Your driver is approaching the pickup.", arrived_at_pickup: "Your driver has arrived at the pickup.", in_progress: "Your trip has started." };

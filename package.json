@@ -1,4 +1,26 @@
-{"name":"cmt-chama-mobility-transport","private":true,"version":"1.0.0","type":"module",
-"scripts":{"dev":"vite --host 0.0.0.0 --port 5173","build":"vite build","preview":"vite preview --host 0.0.0.0 --port 5173"},
-"dependencies":{"firebase":"^10.14.1","leaflet":"^1.9.4","lucide-react":"^0.454.0","react":"^18.3.1","react-dom":"^18.3.1","react-router-dom":"^6.28.0"},
-"devDependencies":{"@vitejs/plugin-react":"^4.3.3","vite":"^5.4.11"}}
+{
+  "name": "cmt-chama-mobility-transport",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 5173",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 5173",
+    "test": "node --test tests/money.test.js",
+    "test:rules": "firebase emulators:exec --only firestore --project demo-cmt \"node --test tests/firestore.test.js\""
+  },
+  "dependencies": {
+    "firebase": "^10.14.1",
+    "leaflet": "^1.9.4",
+    "lucide-react": "^0.454.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.28.0"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^3.0.4",
+    "@vitejs/plugin-react": "^4.3.3",
+    "vite": "^5.4.11"
+  }
+}

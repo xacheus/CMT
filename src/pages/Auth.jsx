@@ -10,6 +10,11 @@ import EmailVerificationPanel from "../components/EmailVerificationPanel";
 import PasswordResetOtp from "../components/PasswordResetOtp";
 import EmailLoginOtp from "../components/EmailLoginOtp";
 
+// Change this date whenever the privacy policy or terms change in a way people must accept again.
+const TERMS_VERSION = "2026-12-23";
+const consentRecord = () => ({ termsVersion: TERMS_VERSION, termsAcceptedAt: serverTimestamp() });
+const Consent = ({ children }) => <label className="check"><input type="checkbox" required /> <span>I agree to the <Link to="/terms" target="_blank">terms of service</Link> and to CMT using my personal data as described in the <Link to="/privacy" target="_blank">privacy policy</Link>{children}.</span></label>;
+
 const shell = (title, sub, children) => <div className="auth-wrap"><div className="card auth-card"><Logo /><h1>{title}</h1><p className="muted">{sub}</p>{children}</div></div>;
 
 export function Login() {
@@ -38,13 +43,13 @@ export function Register() {
     try {
       const cred = await createUserWithEmailAndPassword(auth, f.email, f.password);
       // Registration can only create a passenger or driver application, never an administrator.
-      await setDoc(doc(db, "users", cred.user.uid), { uid: cred.user.uid, fullName: f.fullName, email: f.email, phone: f.phone, role: "user", status: "active", emailVerified: false, emailVerificationStatus: "unverified", createdAt: serverTimestamp() });
+      await setDoc(doc(db, "users", cred.user.uid), { uid: cred.user.uid, fullName: f.fullName, email: f.email, phone: f.phone, role: "user", status: "active", emailVerified: false, emailVerificationStatus: "unverified", ...consentRecord(), createdAt: serverTimestamp() });
       setRegisteredUser(cred.user);
     } catch (e2) { setErr(e2.message); } finally { setBusy(false); }
   };
   if (registeredUser) return shell("Verify your email", "Your passenger account is ready. Enter the six-digit code sent to your email to verify it.", <EmailVerificationPanel user={registeredUser} autoRequest onVerified={() => navigate("/")} />);
   return shell("Create your account", "Passenger account — cars, motos, bicycles & delivery.", <>
-    <ErrorBox msg={err} /><form onSubmit={submit} className="form"><label>Full name<input required value={f.fullName} onChange={(e) => setF({ ...f, fullName: e.target.value })} /></label><label>Email<input type="email" required value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></label><label>Phone number (optional)<input value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} placeholder="+260 97X XXX XXX" /></label><label>Password<input type="password" required minLength={6} value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} /></label><button className="btn primary block" disabled={busy}>{busy ? <Spinner /> : "Create account"}</button></form>
+    <ErrorBox msg={err} /><form onSubmit={submit} className="form"><label>Full name<input required value={f.fullName} onChange={(e) => setF({ ...f, fullName: e.target.value })} /></label><label>Email<input type="email" required value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></label><label>Phone number (optional)<input value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} placeholder="+260 97X XXX XXX" /></label><label>Password<input type="password" required minLength={6} value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} /></label><Consent /><button className="btn primary block" disabled={busy}>{busy ? <Spinner /> : "Create account"}</button></form>
     <p className="muted center">Already have an account? <Link to="/login">Sign in</Link></p>
   </>);
 }
@@ -57,7 +62,7 @@ export function DriverRegister() {
     e.preventDefault(); setErr(""); setBusy(true); let cred = null; const uploaded = [];
     try {
       cred = await createUserWithEmailAndPassword(auth, f.email, f.password); const uid = cred.user.uid;
-      await setDoc(doc(db, "users", uid), { uid, fullName: f.fullName, email: f.email, phone: f.phone, role: "driver", status: "active", emailVerified: false, emailVerificationStatus: "unverified", createdAt: serverTimestamp() });
+      await setDoc(doc(db, "users", uid), { uid, fullName: f.fullName, email: f.email, phone: f.phone, role: "driver", status: "active", emailVerified: false, emailVerificationStatus: "unverified", ...consentRecord(), createdAt: serverTimestamp() });
       const profilePhoto = photo ? await uploadToCloudinary(photo, FOLDERS.drivers, { onProgress: setProgress }) : null;
       if (profilePhoto) uploaded.push(profilePhoto.publicId);
       const vPhoto = vehiclePhoto ? await uploadToCloudinary(vehiclePhoto, FOLDERS.vehicles, { onProgress: setProgress }) : null;
@@ -91,7 +96,7 @@ export function DriverRegister() {
       <label>Vehicle category<select value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}><option value="car">Car / taxi</option><option value="moto">Motorbike</option><option value="bicycle">Bicycle</option><option value="delivery">Delivery courier</option></select></label><label>Vehicle make<input value={f.vehicleMake} onChange={(e) => setF({ ...f, vehicleMake: e.target.value })} /></label><label>Vehicle model<input value={f.vehicleModel} onChange={(e) => setF({ ...f, vehicleModel: e.target.value })} /></label><label>Vehicle registration (plate)<input value={f.plate} onChange={(e) => setF({ ...f, plate: e.target.value })} /></label><label>Insurance number (where applicable)<input value={f.insuranceNo} onChange={(e) => setF({ ...f, insuranceNo: e.target.value })} /></label>
       <label>Payment method<select value={f.paymentMethod} onChange={(e) => setF({ ...f, paymentMethod: e.target.value })}><option value="mtn_momo">MTN Mobile Money</option><option value="airtel_money">Airtel Money</option><option value="zamtel_money">Zamtel Money</option><option value="bank_transfer">Bank transfer</option></select></label><label>Payment account / merchant details<input value={f.paymentAccount} onChange={(e) => setF({ ...f, paymentAccount: e.target.value })} /></label><label>Emergency contact<input value={f.emergencyContact} onChange={(e) => setF({ ...f, emergencyContact: e.target.value })} /></label>
       <label>Profile photo<input type="file" accept="image/*" onChange={(e) => setPhoto(e.target.files[0])} /></label><label>Vehicle photo<input type="file" accept="image/*" onChange={(e) => setVehiclePhoto(e.target.files[0])} /></label><label>Licence / ID document photo<input type="file" accept="image/*" onChange={(e) => setDocFile(e.target.files[0])} /></label>
-      {progress > 0 && <div className="progress"><span style={{ width: progress + "%" }} /></div>}<button className="btn primary block" disabled={busy}>{busy ? <Spinner /> : "Submit application"}</button>
+      {progress > 0 && <div className="progress"><span style={{ width: progress + "%" }} /></div>}<Consent>, including checking my identity documents and sharing my live location with passengers while I am online</Consent><button className="btn primary block" disabled={busy}>{busy ? <Spinner /> : "Submit application"}</button>
     </form><p className="muted center">Already applied? <Link to="/login">Sign in</Link></p>
   </>);
 }

@@ -14,15 +14,79 @@ service cloud.firestore {
         && profile(request.auth.uid).data.role == 'driver'
         && profile(request.auth.uid).data.status == 'active';
     }
+    function approvedDriver(uid) {
+      return isDriver() && owns(uid)
+        && exists(/databases/$(database)/documents/drivers/$(uid))
+        && get(/databases/$(database)/documents/drivers/$(uid)).data.verificationStatus == 'approved';
+    }
     function approvedOnlineDriver(uid) {
       return isDriver() && owns(uid)
         && exists(/databases/$(database)/documents/drivers/$(uid))
         && get(/databases/$(database)/documents/drivers/$(uid)).data.verificationStatus == 'approved'
         && get(/databases/$(database)/documents/drivers/$(uid)).data.isOnline == true;
     }
-    function activeBookingStatus(s) {
-      return s in ['requested', 'accepted', 'arriving_at_pickup', 'arrived_at_pickup', 'in_progress'];
+    function paymentMethods() {
+      return ['cash', 'mtn_momo', 'airtel_money', 'zamtel_money', 'bank_transfer', 'cmt_wallet'];
     }
+    function changes() { return request.resource.data.diff(resource.data).affectedKeys(); }
+    // Amounts are compared within one ngwee so whole and decimal numbers match.
+    function near(a, b) { return a is number && b is number && math.abs(a - b) <= 0.01; }
+
+    // ---- Pricing. Mirrors DEFAULT_PRICING and quoteTrip() in src/lib/money.js.
+    function defaultPricing() {
+      return {
+        'car': {'baseFare': 25, 'perKm': 8, 'perMinute': 1.5, 'minimumFare': 30, 'waitingPerMinute': 2, 'freeWaitingMinutes': 5, 'cancellationFee': 10, 'commissionRate': 0.15},
+        'moto': {'baseFare': 15, 'perKm': 5, 'perMinute': 1, 'minimumFare': 20, 'waitingPerMinute': 1.5, 'freeWaitingMinutes': 5, 'cancellationFee': 5, 'commissionRate': 0.15},
+        'bicycle': {'baseFare': 8, 'perKm': 3, 'perMinute': 0.5, 'minimumFare': 12, 'waitingPerMinute': 1, 'freeWaitingMinutes': 5, 'cancellationFee': 3, 'commissionRate': 0.1},
+        'delivery': {'baseFare': 12, 'perKm': 4, 'perMinute': 0.8, 'minimumFare': 18, 'waitingPerMinute': 1.5, 'freeWaitingMinutes': 5, 'cancellationFee': 5, 'commissionRate': 0.15}
+      };
+    }
+    function pricing(category) {
+      return exists(/databases/$(database)/documents/pricing_rules/default)
+        && category in get(/databases/$(database)/documents/pricing_rules/default).data
+        ? get(/databases/$(database)/documents/pricing_rules/default).data[category]
+        : defaultPricing()[category];
+    }
+    function directKm(a, b) {
+      return latlng.value(float(a.lat), float(a.lng)).distance(latlng.value(float(b.lat), float(b.lng))) / 1000.0;
+    }
+    // The browser proposes the distance and time; the price must follow from
+    // them, and they can never be below the straight line between the points.
+    function validQuote(total, commission, km, minutes, from, to, price) {
+      let metered = price.baseFare + price.perKm * km + price.perMinute * minutes;
+      let expected = metered > price.minimumFare ? metered : price.minimumFare;
+      let direct = directKm(from, to);
+      return km is number && minutes is number && total is number && commission is number
+        && km >= direct * 0.98 - 0.05
+        && minutes >= 5 && minutes >= direct * 0.49
+        && math.abs(total - expected) <= 0.05
+        && math.abs(commission - total * price.commissionRate) <= 0.05;
+    }
+    function validRideQuote(ride) {
+      let price = pricing(ride.category);
+      return validQuote(ride.fare, ride.commission, ride.distanceKm, ride.etaMinutes, ride.pickup, ride.destination, price)
+        && near(ride.fees.waitingPerMinute, price.waitingPerMinute)
+        && near(ride.fees.freeWaitingMinutes, price.get('freeWaitingMinutes', 5))
+        && near(ride.fees.cancellation, price.cancellationFee);
+    }
+    // Mirrors waitingFee() and rideTotal() in src/lib/money.js.
+    function waitingFee(ride) {
+      let waited = 'fees' in ride && 'arrivedAt' in ride && 'startedAt' in ride
+        ? math.floor((ride.startedAt - ride.arrivedAt).seconds() / 60.0) - ride.fees.freeWaitingMinutes : 0;
+      return waited > 0 ? waited * ride.fees.waitingPerMinute : 0;
+    }
+    function rideTotal(ride) { return ride.fare + waitingFee(ride) + ride.get('carriedFee', 0); }
+    // An unpaid cancellation fee waits on the passenger's lock for their next ride.
+    function feeDue(uid) {
+      return exists(/databases/$(database)/documents/booking_locks/$(uid))
+        ? get(/databases/$(database)/documents/booking_locks/$(uid)).data.get('feeDue', 0) : 0;
+    }
+    // Waiting time is billed from these fields, so they must be server time.
+    function stamped(field, status) {
+      return request.resource.data.get(field, null) == resource.data.get(field, null)
+        || (request.resource.data.status == status && request.resource.data[field] == request.time);
+    }
+
     function validBookingTransition(oldStatus, newStatus) {
       return (oldStatus == 'requested' && newStatus == 'accepted')
         || (oldStatus == 'accepted' && newStatus in ['arriving_at_pickup', 'arrived_at_pickup', 'cancelled'])
@@ -71,7 +135,14 @@ service cloud.firestore {
       allow update: if isAdmin() || (owns(driverId)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isOnline', 'lastOnlineAt'])
         && request.resource.data.verificationStatus == 'approved'
-        && resource.data.verificationStatus == 'approved');
+        && resource.data.verificationStatus == 'approved')
+        // Contact and payout details stay editable; verified identity and vehicle details do not.
+        || (isDriver() && owns(driverId)
+          && changes().hasOnly(['phone', 'emergencyContact', 'paymentMethod', 'paymentAccount', 'updatedAt'])
+          && request.resource.data.phone is string && request.resource.data.phone.size() <= 40
+          && request.resource.data.emergencyContact is string && request.resource.data.emergencyContact.size() <= 120
+          && request.resource.data.paymentMethod in ['mtn_momo', 'airtel_money', 'zamtel_money', 'bank_transfer']
+          && request.resource.data.paymentAccount is string && request.resource.data.paymentAccount.size() <= 120);
       allow delete: if isAdmin();
     }
 
@@ -101,22 +172,40 @@ service cloud.firestore {
 
     match /bookings/{bookingId} {
       allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['ref', 'passengerId', 'passengerName', 'passengerPhone', 'category', 'isDelivery', 'pickup', 'destination', 'destinationName',
+          'distanceKm', 'etaMinutes', 'fare', 'commission', 'fees', 'carriedFee', 'status', 'pin', 'driverId', 'driverName', 'driverPhone', 'driverPlate', 'driverPhoto',
+          'paymentMethod', 'paymentStatus', 'createdAt', 'updatedAt'])
         && request.resource.data.passengerId == request.auth.uid
         && request.resource.data.status == 'requested'
         && request.resource.data.driverId == null
         && request.resource.data.category in ['car', 'moto', 'bicycle']
-        && request.resource.data.fare is number && request.resource.data.fare >= 0
         && request.resource.data.pin == null
+        && request.resource.data.paymentStatus == 'pending'
+        && request.resource.data.paymentMethod in paymentMethods()
+        && validRideQuote(request.resource.data)
+        && near(request.resource.data.carriedFee, feeDue(request.auth.uid))
+        // The lock must be free now and must point at this booking afterwards.
         && (!exists(/databases/$(database)/documents/booking_locks/$(request.auth.uid))
-          || get(/databases/$(database)/documents/booking_locks/$(request.auth.uid)).data.status != 'active');
+          || get(/databases/$(database)/documents/booking_locks/$(request.auth.uid)).data.status != 'active')
+        && getAfter(/databases/$(database)/documents/booking_locks/$(request.auth.uid)).data.bookingId == bookingId
+        && getAfter(/databases/$(database)/documents/booking_locks/$(request.auth.uid)).data.status == 'active';
+      // Waiting requests carry passenger names and phone numbers: approved drivers only.
       allow read: if isAdmin() || owns(resource.data.passengerId) || owns(resource.data.driverId)
-        || (isDriver() && resource.data.status == 'requested');
-      allow update: if isAdmin() || (owns(resource.data.passengerId)
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelledBy', 'updatedAt'])
-          && activeBookingStatus(resource.data.status) && request.resource.data.status == 'cancelled')
+        || (resource.data.status == 'requested' && approvedDriver(request.auth.uid));
+      allow update: if isAdmin()
+        // Passengers can cancel until the trip starts, and only with the correct fee.
         || (owns(resource.data.passengerId)
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paymentStatus', 'paymentMethod', 'paymentReference', 'updatedAt'])
-          && request.resource.data.paymentStatus == 'pending')
+          && changes().hasOnly(['status', 'cancelledBy', 'cancellationFee', 'updatedAt'])
+          && resource.data.status in ['requested', 'accepted', 'arriving_at_pickup', 'arrived_at_pickup']
+          && request.resource.data.status == 'cancelled' && request.resource.data.cancelledBy == request.auth.uid
+          && near(request.resource.data.cancellationFee, resource.data.status == 'requested' ? 0 : resource.data.get('fees', {'cancellation': 0}).cancellation))
+        || (owns(resource.data.passengerId)
+          && changes().hasOnly(['paymentStatus', 'paymentMethod', 'paymentReference', 'paymentSubmittedAt', 'updatedAt'])
+          && resource.data.status in ['in_progress', 'completed']
+          // One submission at a time: again only after an administrator rejected the last one.
+          && (resource.data.paymentStatus == 'rejected' || (resource.data.paymentStatus == 'pending' && !('paymentSubmittedAt' in resource.data)))
+          && request.resource.data.paymentSubmittedAt == request.time
+          && request.resource.data.paymentStatus == 'pending' && request.resource.data.paymentMethod in paymentMethods())
         || (isDriver() && resource.data.status == 'requested' && approvedOnlineDriver(request.auth.uid)
           && immutableBookingFields()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rejectedDriverIds', 'updatedAt'])
@@ -125,6 +214,7 @@ service cloud.firestore {
         || (isDriver() && immutableBookingFields()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'driverId', 'driverName', 'driverPhone', 'driverPlate', 'driverPhoto', 'acceptedAt', 'arrivedAt', 'pinVerified', 'pinAttempt', 'startedAt', 'completedAt', 'cancelledBy', 'updatedAt'])
           && validBookingTransition(resource.data.status, request.resource.data.status)
+          && stamped('arrivedAt', 'arrived_at_pickup') && stamped('startedAt', 'in_progress') && stamped('completedAt', 'completed')
           && (request.resource.data.status != 'in_progress' || (request.resource.data.pinVerified == true
             && request.resource.data.pinAttempt is string
             && ((resource.data.pin is string && request.resource.data.pinAttempt == resource.data.pin)
@@ -137,27 +227,54 @@ service cloud.firestore {
     }
 
     match /booking_locks/{userId} {
-      allow create: if owns(userId) && request.resource.data.passengerId == userId && request.resource.data.status == 'active' && request.resource.data.bookingId is string;
+      function rideBefore(id) { return exists(/databases/$(database)/documents/bookings/$(id)); }
+      function rideAfter(id) { return getAfter(/databases/$(database)/documents/bookings/$(id)).data; }
+      // Taking the lock only counts together with a new booking, which must carry any fee that was due.
+      function opensRide() {
+        return owns(userId)
+          && request.resource.data.keys().hasOnly(['passengerId', 'bookingId', 'status', 'feeDue', 'createdAt'])
+          && request.resource.data.passengerId == userId && request.resource.data.status == 'active'
+          && near(request.resource.data.feeDue, 0) && request.resource.data.bookingId is string
+          && !rideBefore(request.resource.data.bookingId)
+          && rideAfter(request.resource.data.bookingId).passengerId == userId;
+      }
+      // Releasing it must match how the booking ended, including the fee still owed.
+      function closesRide() {
+        let ride = rideAfter(resource.data.bookingId);
+        return resource.data.status == 'active'
+          && changes().hasOnly(['status', 'feeDue', 'updatedAt'])
+          && (owns(userId) || owns(ride.driverId))
+          && request.resource.data.status in ['completed', 'cancelled'] && request.resource.data.status == ride.status
+          && near(request.resource.data.get('feeDue', 0), ride.status == 'cancelled' ? ride.get('cancellationFee', 0) + ride.get('carriedFee', 0) : 0);
+      }
+      allow create: if opensRide();
       allow read: if owns(userId) || isAdmin() || isDriver();
-      allow update: if isAdmin() || (owns(userId) && request.resource.data.status == 'completed')
-        || (isDriver() && exists(/databases/$(database)/documents/bookings/$(resource.data.bookingId))
-          && get(/databases/$(database)/documents/bookings/$(resource.data.bookingId)).data.driverId == request.auth.uid
-          && request.resource.data.status in ['completed', 'cancelled']);
-      allow delete: if owns(userId) || isAdmin()
-        || (isDriver() && exists(/databases/$(database)/documents/bookings/$(resource.data.bookingId))
-          && get(/databases/$(database)/documents/bookings/$(resource.data.bookingId)).data.driverId == request.auth.uid);
+      allow update: if isAdmin() || (resource.data.status != 'active' && opensRide()) || closesRide();
+      allow delete: if isAdmin();
     }
 
     match /delivery_locks/{userId} {
-      allow create: if owns(userId) && request.resource.data.passengerId == userId && request.resource.data.status == 'active' && request.resource.data.deliveryId is string;
+      function deliveryBefore(id) { return exists(/databases/$(database)/documents/deliveries/$(id)); }
+      function deliveryAfter(id) { return getAfter(/databases/$(database)/documents/deliveries/$(id)).data; }
+      function opensDelivery() {
+        return owns(userId)
+          && request.resource.data.keys().hasOnly(['passengerId', 'deliveryId', 'status', 'createdAt'])
+          && request.resource.data.passengerId == userId && request.resource.data.status == 'active'
+          && request.resource.data.deliveryId is string
+          && !deliveryBefore(request.resource.data.deliveryId)
+          && deliveryAfter(request.resource.data.deliveryId).passengerId == userId;
+      }
+      function closesDelivery() {
+        let delivery = deliveryAfter(resource.data.deliveryId);
+        return resource.data.status == 'active'
+          && changes().hasOnly(['status', 'updatedAt'])
+          && (owns(userId) || owns(delivery.driverId))
+          && request.resource.data.status in ['delivered', 'cancelled'] && request.resource.data.status == delivery.status;
+      }
+      allow create: if opensDelivery();
       allow read: if owns(userId) || isAdmin() || isDriver();
-      allow update: if isAdmin() || (owns(userId) && request.resource.data.status in ['delivered', 'cancelled'])
-        || (isDriver() && exists(/databases/$(database)/documents/deliveries/$(resource.data.deliveryId))
-          && get(/databases/$(database)/documents/deliveries/$(resource.data.deliveryId)).data.driverId == request.auth.uid
-          && request.resource.data.status in ['delivered', 'cancelled']);
-      allow delete: if owns(userId) || isAdmin()
-        || (isDriver() && exists(/databases/$(database)/documents/deliveries/$(resource.data.deliveryId))
-          && get(/databases/$(database)/documents/deliveries/$(resource.data.deliveryId)).data.driverId == request.auth.uid);
+      allow update: if isAdmin() || (resource.data.status != 'active' && opensDelivery()) || closesDelivery();
+      allow delete: if isAdmin();
     }
 
     match /delivery_pins/{deliveryId} {
@@ -168,14 +285,22 @@ service cloud.firestore {
     }
 
     match /deliveries/{deliveryId} {
-      allow create: if signedIn() && request.resource.data.passengerId == request.auth.uid
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['ref', 'passengerId', 'passengerName', 'passengerPhone', 'collectionPoint', 'destination', 'collectionName', 'destinationName',
+          'parcelDescription', 'recipientName', 'recipientPhone', 'recipientWeight', 'parcelPhotoUrl', 'parcelPhotoPublicId', 'pin', 'distanceKm', 'etaMinutes', 'price', 'commission',
+          'status', 'driverId', 'driverName', 'paymentMethod', 'paymentReference', 'paymentProofUrl', 'paymentProofPublicId', 'paymentStatus', 'createdAt', 'updatedAt'])
+        && request.resource.data.passengerId == request.auth.uid
         && request.resource.data.status == 'pending' && request.resource.data.driverId == null
-        && request.resource.data.price is number && request.resource.data.price >= 0
         && request.resource.data.pin == null && request.resource.data.paymentStatus == 'pending'
+        && request.resource.data.paymentMethod in paymentMethods()
+        && validQuote(request.resource.data.price, request.resource.data.commission, request.resource.data.distanceKm, request.resource.data.etaMinutes,
+          request.resource.data.collectionPoint, request.resource.data.destination, pricing('delivery'))
         && (!exists(/databases/$(database)/documents/delivery_locks/$(request.auth.uid))
-          || get(/databases/$(database)/documents/delivery_locks/$(request.auth.uid)).data.status != 'active');
+          || get(/databases/$(database)/documents/delivery_locks/$(request.auth.uid)).data.status != 'active')
+        && getAfter(/databases/$(database)/documents/delivery_locks/$(request.auth.uid)).data.deliveryId == deliveryId
+        && getAfter(/databases/$(database)/documents/delivery_locks/$(request.auth.uid)).data.status == 'active';
       allow read: if isAdmin() || owns(resource.data.passengerId) || owns(resource.data.driverId)
-        || (isDriver() && resource.data.status == 'pending');
+        || (resource.data.status == 'pending' && approvedDriver(request.auth.uid));
       allow update: if isAdmin() || (owns(resource.data.passengerId)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
           && resource.data.status == 'pending' && request.resource.data.status == 'cancelled')
@@ -201,9 +326,28 @@ service cloud.firestore {
     }
 
     match /payments/{paymentId} {
+      function paysRide() {
+        let ride = getAfter(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId)).data;
+        // Must be written together with the booking update above, which blocks duplicates.
+        return !('deliveryId' in request.resource.data) && !('type' in request.resource.data) && ride.paymentSubmittedAt == request.time
+          && ride.passengerId == request.auth.uid && ride.status in ['in_progress', 'completed']
+          && near(request.resource.data.amount, rideTotal(ride));
+      }
+      function paysDelivery() {
+        let delivery = getAfter(/databases/$(database)/documents/deliveries/$(request.resource.data.deliveryId)).data;
+        return !('bookingId' in request.resource.data) && !('type' in request.resource.data)
+          && delivery.passengerId == request.auth.uid && near(request.resource.data.amount, delivery.price);
+      }
+      // A wallet cannot be topped up from itself.
+      function topsUpWallet() {
+        return request.resource.data.type == 'wallet_topup' && !('bookingId' in request.resource.data) && !('deliveryId' in request.resource.data)
+          && request.resource.data.amount > 0 && request.resource.data.method != 'cmt_wallet';
+      }
       allow create: if signedIn() && request.resource.data.userId == request.auth.uid
-        && request.resource.data.status == 'pending' && request.resource.data.amount is number && request.resource.data.amount >= 0
-        && request.resource.data.method in ['cash', 'mtn_momo', 'airtel_money', 'zamtel_money', 'bank_transfer', 'cmt_wallet'];
+        && request.resource.data.keys().hasOnly(['type', 'bookingId', 'deliveryId', 'ref', 'userId', 'amount', 'method', 'reference', 'proofUrl', 'proofPublicId', 'status', 'createdAt'])
+        && request.resource.data.status == 'pending' && request.resource.data.amount is number
+        && request.resource.data.method in paymentMethods()
+        && ('type' in request.resource.data ? topsUpWallet() : 'bookingId' in request.resource.data ? paysRide() : paysDelivery());
       allow read: if owns(resource.data.userId) || isAdmin();
       allow write: if isAdmin();
     }
@@ -216,7 +360,11 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
     match /withdrawals/{withdrawalId} {
-      allow create: if isDriver() && request.resource.data.driverId == request.auth.uid && request.resource.data.status == 'pending' && request.resource.data.amount is number && request.resource.data.amount > 0;
+      // The balance itself is checked when an administrator approves (see reviewWithdrawal in src/lib/trips.js).
+      // Administrators also record commission payments from drivers here (type 'settlement').
+      allow create: if isAdmin() || (approvedDriver(request.auth.uid)
+        && request.resource.data.keys().hasOnly(['driverId', 'driverName', 'amount', 'status', 'createdAt'])
+        && request.resource.data.driverId == request.auth.uid && request.resource.data.status == 'pending' && request.resource.data.amount is number && request.resource.data.amount > 0);
       allow read: if isAdmin() || (signedIn() && resource.data.driverId == request.auth.uid);
       allow update, delete: if isAdmin();
     }
