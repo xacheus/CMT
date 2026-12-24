@@ -27,7 +27,7 @@ test("deployment headers cache immutable assets and always revalidate the app sh
   assert.ok(config.rewrites.some((rewrite) => rewrite.destination === "/index.html"));
 });
 
-test("the app cache never stores private or cross-origin data", () => {
+test("the app cache never stores private data; only bounded public map tiles leave the origin", () => {
   const sw = read("public/cmt-sw.js");
   assert.match(sw, /url\.origin !== self\.location\.origin/, "cross-origin requests are left alone");
   assert.match(sw, /pathname\.startsWith\("\/api\/"\)/, "API calls are never cached");
@@ -37,6 +37,14 @@ test("the app cache never stores private or cross-origin data", () => {
   assert.match(sw, /caches\.delete/, "old versions are cleaned up on activate");
   assert.match(sw, /NAV_TIMEOUT_MS/, "a slow network falls back to the cached shell instead of hanging");
   assert.ok(!/cdn|googleapis|cloudinary|firebase/i.test(sw), "the worker caches only CMT's own files");
+  // The single cross-origin exception is public map imagery, size-bounded so
+  // offline map views cannot grow without limit. No private record, payment
+  // or location data is ever handled by the worker.
+  assert.match(sw, /tile\.openstreetmap\.org/, "map tiles are the one cross-origin exception");
+  assert.match(sw, /MAX_TILES/, "the tile cache is bounded");
+  assert.match(sw, /offline\.html/, "navigations fall back to the branded offline page");
+  assert.ok(fs.existsSync(path.join(root, "public", "offline.html")), "the offline page exists");
+  assert.match(read("public/offline.html"), /CMT/, "the offline page is CMT-branded");
 });
 
 test("web app manifest and icons are complete and real image files", () => {
