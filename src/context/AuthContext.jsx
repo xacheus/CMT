@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { isOnline } from "../lib/network";
+import { isTransient } from "../lib/errors.js";
 import { forgetVerifiedProfile, hasSignedInHint, readVerifiedProfile, rememberVerifiedProfile, setSignedInHint } from "../lib/offlineProfile";
 
 const Ctx = createContext(null);
@@ -9,6 +10,15 @@ const VALID_ROLES = new Set(["user", "driver", "admin"]);
 const PROFILE_ERROR = "We could not verify your CMT profile just now. Please try again.";
 const OFFLINE_PROFILE = "We could not verify your CMT profile just now. Please try again in a moment.";
 const ADMIN_OFFLINE = "Administrator tools need a fresh CMT verification. Please try again in a moment.";
+
+/**
+ * True when verification failed because CMT could not be reached — not
+ * because the server refused this account. A browser can report a
+ * connection that never arrives (signed-in Wi-Fi without internet), so the
+ * online flag alone is not proof either way: only a reachability failure
+ * may fall back to the saved profile. An explicit refusal never does.
+ */
+const serviceUnreachable = (error) => !isOnline() || isTransient(error);
 
 export function AuthLoading({ label = "Verifying your account", message = "CMT is checking your secure account. This will finish or show a retry option shortly." }) {
   return <div className="center" role="status"><div className="card auth-state-card"><div className="spinner" aria-hidden="true" /><h2>{label}</h2><p className="muted">{message}</p></div></div>;
@@ -107,8 +117,13 @@ export function AuthProvider({ children }) {
     if (!isCurrent(u, version) || verificationTimer.current) return;
     verificationTimer.current = setTimeout(() => {
       verificationTimer.current = null;
-      if (!isOnline() && applyCachedProfile(u, version)) return;
-      failProfile(u, version, isOnline() ? PROFILE_ERROR : OFFLINE_PROFILE);
+      // No server answer arrived within the window — a refusal reaches the
+      // error paths long before this, so an unanswered verification means
+      // the service could not be reached. The last verified profile, when
+      // this device holds one, stands in until CMT responds again, whatever
+      // the browser's own online flag reports.
+      if (applyCachedProfile(u, version)) return;
+      failProfile(u, version, OFFLINE_PROFILE);
     }, PROFILE_VERIFICATION_TIMEOUT_MS);
   }, [applyCachedProfile, failProfile, isCurrent]);
 
@@ -133,13 +148,20 @@ export function AuthProvider({ children }) {
       const request = import("../lib/firestore.js").then(({ db, doc, getDocFromServer }) =>
         getDocFromServer(doc(db, "users", u.uid)));
       const timeout = new Promise((_, reject) => {
-        requestTimer = setTimeout(() => reject(new Error(PROFILE_ERROR)), PROFILE_VERIFICATION_TIMEOUT_MS);
+        requestTimer = setTimeout(() => {
+          // Never answered in time: flagged as a reachability failure so the
+          // catch below serves the saved profile instead of an error screen.
+          const error = new Error(PROFILE_ERROR);
+          error.code = "deadline-exceeded";
+          reject(error);
+        }, PROFILE_VERIFICATION_TIMEOUT_MS);
       });
       const snap = await Promise.race([request, timeout]);
       if (isCurrent(u, version)) applyServerProfile(u, snap, version);
     } catch (error) {
-      if (!isOnline() && applyCachedProfile(u, version)) return;
-      failProfile(u, version, isOnline() ? PROFILE_ERROR : OFFLINE_PROFILE);
+      const unreachable = serviceUnreachable(error);
+      if (unreachable && applyCachedProfile(u, version)) return;
+      failProfile(u, version, unreachable ? OFFLINE_PROFILE : PROFILE_ERROR);
     } finally {
       if (requestTimer) clearTimeout(requestTimer);
     }
@@ -203,13 +225,17 @@ export function AuthProvider({ children }) {
             }
             receivedServerSnapshot = true;
             applyServerProfile(u, snap, version);
-          }, () => {
-            if (!isOnline() && applyCachedProfile(u, version)) return;
-            failProfile(u, version, isOnline() ? PROFILE_ERROR : OFFLINE_PROFILE);
+          }, (error) => {
+            // A reachability failure serves the saved profile; an explicit
+            // server refusal (revoked or deleted account) is surfaced.
+            const unreachable = serviceUnreachable(error);
+            if (unreachable && applyCachedProfile(u, version)) return;
+            failProfile(u, version, unreachable ? OFFLINE_PROFILE : PROFILE_ERROR);
           });
-        }).catch(() => {
-          if (!isOnline() && applyCachedProfile(u, version)) return;
-          failProfile(u, version, isOnline() ? PROFILE_ERROR : OFFLINE_PROFILE);
+        }).catch((error) => {
+          const unreachable = serviceUnreachable(error);
+          if (unreachable && applyCachedProfile(u, version)) return;
+          failProfile(u, version, unreachable ? OFFLINE_PROFILE : PROFILE_ERROR);
         });
       }, () => {
         const version = ++authVersion.current;

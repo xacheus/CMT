@@ -430,3 +430,121 @@ test("previously viewed map tiles are served from the device while service is do
   });
   assert.equal(otherPromise, null, "other cross-origin requests are not intercepted");
 });
+
+test("profile verification serves the saved profile only for reachability failures", async () => {
+  const { isTransient } = await import("../src/lib/errors.js");
+  // Failures that mean CMT could not be reached — the saved profile stands in.
+  for (const error of [
+    { code: "unavailable" },
+    { code: "deadline-exceeded" },
+    new Error("Failed to fetch"),
+    new Error("network request failed"),
+  ]) {
+    assert.equal(isTransient(error), true, `${JSON.stringify(error)} is a reachability failure`);
+  }
+  // An explicit server refusal must never be papered over with cached access.
+  for (const error of [
+    { code: "permission-denied", message: "Missing or insufficient permissions." },
+    { code: "unauthenticated", message: "Request is missing authentication credentials." },
+    new Error("Your CMT profile was not found."),
+  ]) {
+    assert.equal(isTransient(error), false, `${JSON.stringify(error)} is a refusal`);
+  }
+
+  // The component classifies every verification failure before choosing
+  // between the saved profile and an error screen.
+  const source = fs.readFileSync(path.join(root, "src", "context", "AuthContext.jsx"), "utf8");
+  assert.match(source, /import \{ isTransient \} from "\.\.\/lib\/errors\.js"/);
+  assert.match(source, /const serviceUnreachable = \(error\) => !isOnline\(\) \|\| isTransient\(error\)/);
+  const timeout = source.match(/scheduleVerificationTimeout = useCallback[\s\S]*?\}, \[applyCachedProfile/);
+  assert.ok(timeout, "the verification timeout helper is present");
+  assert.match(timeout[0], /if \(applyCachedProfile\(u, version\)\) return;/,
+    "an unanswered verification serves the saved profile");
+  assert.doesNotMatch(timeout[0], /!isOnline\(\) && applyCachedProfile/,
+    "the browser's online flag is not the only trigger for the fallback");
+  assert.match(source, /serviceUnreachable\(error\)/,
+    "listener and refresh failures are classified before choosing cache or error");
+});
+
+test("a saved road route answers when the routing services cannot be reached", async () => {
+  const env = mockBrowser(); // the browser still reports a connection
+  const realFetch = globalThis.fetch;
+  try {
+    const places = await import("../src/lib/offlinePlaces.js");
+    const maps = await import("../src/lib/maps.js");
+    const origin = { lat: -11.2164, lng: 33.1586 }, destination = { lat: -11.22, lng: 33.17 };
+    places.saveCachedRoute(origin, destination, { points: [origin, destination], distanceKm: 2.1, durationMinutes: 6 });
+    globalThis.fetch = async () => { throw new Error("Failed to fetch"); };
+
+    const route = await maps.calculateRoute(origin, destination);
+    assert.equal(route.distanceKm, 2.1, "the last real road route is served");
+    assert.equal(route.durationMinutes, 6);
+    assert.equal(route.provider, "saved_route");
+    assert.equal(route.fromCache, true);
+    assert.notEqual(route.routeUnavailable, true);
+
+    // Without a saved route the honest answer is still "unavailable" —
+    // a distance is never fabricated.
+    const other = await maps.calculateRoute({ lat: -10.5, lng: 30.5 }, { lat: -10.6, lng: 30.7 });
+    assert.equal(other.routeUnavailable, true);
+    assert.equal(other.distanceKm, null);
+    assert.equal(other.points.length, 0);
+  } finally {
+    globalThis.fetch = realFetch;
+    env.restore();
+  }
+});
+
+test("place search answers from places this device already knows when the search service is unreachable", async () => {
+  const env = mockBrowser(); // the browser still reports a connection
+  const realFetch = globalThis.fetch;
+  try {
+    const places = await import("../src/lib/offlinePlaces.js");
+    const maps = await import("../src/lib/maps.js");
+    places.saveLocalPlaces([
+      { name: "Chama Market", lat: -11.216, lng: 33.159 },
+      { name: "Chama Boma Clinic", lat: -11.23, lng: 33.17 },
+    ]);
+    globalThis.fetch = async () => { throw new Error("Failed to fetch"); };
+
+    const results = await maps.searchPlaces("market");
+    assert.deepEqual(results.map((p) => p.name), ["Chama Market"], "a saved place answers the query");
+    assert.equal(Number.isFinite(results[0].lat), true);
+
+    // Nothing known for this query still fails honestly instead of guessing.
+    await assert.rejects(() => maps.searchPlaces("zzzz-nowhere-known"));
+  } finally {
+    globalThis.fetch = realFetch;
+    env.restore();
+  }
+});
+
+test("an online write that fails for reachability reasons is queued; a refusal is not", async () => {
+  const env = mockBrowser({ online: true });
+  try {
+    const q = await import("../src/lib/offlineQueue.js");
+    const queued = await q.tryOfflineWrite({
+      uid: "u1", kind: "profile.update", payload: { phone: "+260 970 000 000" },
+      run: () => { throw new Error("Failed to fetch"); },
+    });
+    assert.equal(queued.queued, true, "a write that could not reach CMT is kept on the device");
+    assert.equal(q.listPendingWrites("u1").length, 1);
+
+    await assert.rejects(
+      () => q.tryOfflineWrite({
+        uid: "u1", kind: "profile.update", payload: { phone: "+260 970 000 001" },
+        run: () => {
+          const error = new Error("Missing or insufficient permissions.");
+          error.code = "permission-denied";
+          throw error;
+        },
+      }),
+      /insufficient permissions/,
+      "a server refusal reaches the customer and is never queued",
+    );
+    assert.equal(q.listPendingWrites("u1").length, 1, "only the reachability failure is queued");
+    q.clearPendingWrites("u1");
+  } finally {
+    env.restore();
+  }
+});
