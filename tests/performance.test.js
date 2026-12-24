@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { createCachedRequest, readStoredCache, writeStoredCache } from "../src/lib/cache.js";
 import { imageWidth, optimized } from "../src/lib/media.js";
 import { dataSaverState, getDataSaverOverride, isLowData, setDataSaverOverride } from "../src/lib/network.js";
@@ -134,4 +136,127 @@ test("identical queries share one live subscription and reuse its last snapshot"
   const d = registry.acquire("notifications", createListener);
   assert.equal(d.state.loading, true);
   assert.equal(d.state.rows.length, 0);
+});
+
+/**
+ * Data-usage guard for live streams.
+ *
+ * Every `useFirestoreCollection` / admin `useCollection` call downloads its
+ * documents on every open and re-sends every later change, so each one must
+ * either be bounded with `limitTo` (or the shared RECENT_PAGE option) or sit
+ * on a short, documented exception list: money totals that must stay exact,
+ * review queues where an old pending item must never fall out, one-row
+ * equality lookups, and small fixed directories.
+ */
+test("every live collection stream is bounded or explicitly justified", () => {
+  const root = path.resolve(new URL("..", import.meta.url).pathname);
+  const srcRoot = path.join(root, "src");
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.jsx?$/.test(entry.name)) files.push(full);
+    }
+  };
+  walk(srcRoot);
+
+  /** Extract every hook call with its full argument text (paren-balanced). */
+  function extractCalls(source) {
+    const calls = [];
+    const re = /\buseFirestoreCollection\s*\(|\buseCollection\s*\(/g;
+    let match;
+    while ((match = re.exec(source))) {
+      // The hook/wrapper declarations themselves are not call sites.
+      const before = source.slice(Math.max(0, match.index - 24), match.index);
+      if (/(?:export\s+)?function\s+$/.test(before)) continue;
+      const open = match.index + match[0].length - 1;
+      let depth = 0, quote = null, end = open;
+      for (let i = open; i < source.length; i++) {
+        const ch = source[i];
+        if (quote) {
+          if (ch === "\\") { i += 1; continue; }
+          if (ch === quote) quote = null;
+          continue;
+        }
+        if (ch === '"' || ch === "'" || ch === "`") { quote = ch; continue; }
+        if (ch === "(") depth += 1;
+        else if (ch === ")") { depth -= 1; if (depth === 0) { end = i; break; } }
+      }
+      calls.push({ offset: match.index, args: source.slice(open + 1, end) });
+    }
+    return calls;
+  }
+
+  function enclosingFunction(source, offset) {
+    const re = /function\s+([A-Za-z_$][\w$]*)\s*\(/g;
+    let name = null, match;
+    const head = source.slice(0, offset);
+    while ((match = re.exec(head))) name = match[1];
+    return name || "(module)";
+  }
+
+  // file::function::collection — the documented unbounded exceptions.
+  const ALLOWED_UNBOUNDED = new Set([
+    // Wallet page sums every payment into the "approved payments" total.
+    "Passenger.jsx::WalletPage::payments",
+    // Single-row lookups: two equality filters pin at most one rating doc.
+    "Passenger.jsx::PassengerHome::ratings",
+    "Delivery.jsx::DeliveryRating::ratings",
+    // Exact lifetime driver balance (money totals stay unbounded by policy).
+    "Driver.jsx::DriverEarnings::bookings",
+    "Driver.jsx::DriverEarnings::deliveries",
+    "Driver.jsx::DriverEarnings::withdrawals",
+    // Live all-time operational and financial totals on the admin overview.
+    "Admin.jsx::AdminDashboard::users",
+    "Admin.jsx::AdminDashboard::drivers",
+    "Admin.jsx::AdminDashboard::bookings",
+    "Admin.jsx::AdminDashboard::deliveries",
+    "Admin.jsx::AdminDashboard::payments",
+    // Payment review queue: an old pending item must never leave the list.
+    "Admin.jsx::AdminPayments::payments",
+    "Admin.jsx::AdminPayments::withdrawals",
+    // Report exports and totals need the complete history (money policy).
+    "Admin.jsx::AdminReports::bookings",
+    "Admin.jsx::AdminReports::deliveries",
+    "Admin.jsx::AdminReports::payments",
+    "Admin.jsx::AdminReports::drivers",
+    "Admin.jsx::AdminReports::withdrawals",
+    // Small fixed directories: fleet roster and configured service areas.
+    "Admin.jsx::AdminFleet::drivers",
+    "Admin.jsx::AdminPricing::service_areas",
+  ]);
+
+  const offenders = [];
+  let seen = 0;
+  let indirect = 0;
+  for (const file of files) {
+    const source = fs.readFileSync(file, "utf8");
+    const relative = path.relative(srcRoot, file);
+    const base = path.basename(file);
+    for (const call of extractCalls(source)) {
+      const firstArg = call.args.trimStart();
+      const literal = /^"([^"]+)"/.exec(firstArg);
+      if (!literal) {
+        // The admin useCollection wrapper forwards a variable collection name;
+        // anything else indirect would dodge this guard.
+        assert.match(firstArg, /^name\b/, `${relative}: indirect collection call must go through the useCollection wrapper`);
+        indirect += 1;
+        continue;
+      }
+      seen += 1;
+      const collection = literal[1];
+      const fn = enclosingFunction(source, call.offset);
+      // limitTo: 0 is falsy in the hook, so it would not actually bound
+      // anything; any other positive or computed value (e.g. lowData ? 20 : 100) does.
+      const bounded = (/limitTo\s*:/.test(call.args) && !/limitTo\s*:\s*0\b/.test(call.args))
+        || /\bRECENT_PAGE\b/.test(call.args);
+      if (!bounded && !ALLOWED_UNBOUNDED.has(`${base}::${fn}::${collection}`)) {
+        offenders.push(`${relative} ${fn}() → "${collection}"`);
+      }
+    }
+  }
+  assert.ok(seen >= 35, `expected the extractor to find every stream (found ${seen})`);
+  assert.equal(indirect, 1, "only the useCollection wrapper may forward a variable collection name");
+  assert.deepEqual(offenders, [], `live streams must be bounded with limitTo/RECENT_PAGE or allowlisted:\n${offenders.join("\n")}`);
 });

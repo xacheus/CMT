@@ -84,3 +84,9 @@ test("route code is split so navigation loads a page, not the app", () => {
   assert.match(prefetch, /isLowData\(\)/, "prefetching respects data-saver / slow networks");
   assert.match(prefetch, /requestIdleCallback/, "prefetching runs while the browser is idle");
 });
+
+test("the landing page is never prefetched — it already ships in the first payload", () => {
+  const prefetch = fs.readFileSync(path.join(SRC, "lib/prefetch.js"), "utf8");
+  assert.ok(!prefetch.includes("pages/Landing"), "Landing lives in the entry chunk; a dynamic copy would only duplicate it");
+  assert.ok(!/["']\/["']\s*:/.test(prefetch), "no prefetch loader for the homepage route");
+});

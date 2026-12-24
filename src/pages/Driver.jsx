@@ -132,8 +132,13 @@ export default function DriverDashboard() {
   // Only approved drivers may read them: they contain passenger contact details.
   const approved = driver?.verificationStatus === "approved";
   const requestsRequest = useFirestoreCollection("bookings", [["status", "==", "requested"]], { enabled: !!user && approved, orderBy: ["createdAt", "desc"], limitTo: 50 });
-  const assignedRequest = useFirestoreCollection("bookings", [["driverId", "==", user?.uid]], { enabled: !!user });
-  const deliveriesRequest = useFirestoreCollection("deliveries", [["driverId", "==", user?.uid]], { enabled: !!user });
+  // The driver's own jobs, newest first: the active trips always sit at the
+  // top, and the newest 50 also covers every job finished today, so the
+  // "today's gross" figure stays correct without streaming the driver's
+  // entire history on every dashboard visit (exact lifetime totals live on
+  // the Earnings page, which intentionally stays unbounded).
+  const assignedRequest = useFirestoreCollection("bookings", [["driverId", "==", user?.uid]], { enabled: !!user, orderBy: ["createdAt", "desc"], limitTo: 50 });
+  const deliveriesRequest = useFirestoreCollection("deliveries", [["driverId", "==", user?.uid]], { enabled: !!user, orderBy: ["createdAt", "desc"], limitTo: 50 });
   const requests = requestsRequest.rows.filter((b) => eligible(driver, b) && !b.rejectedDriverIds?.includes(user?.uid));
   const assigned = assignedRequest.rows.filter((b) => ["accepted", "arriving_at_pickup", "arrived_at_pickup", "in_progress"].includes(b.status));
   const parcels = deliveriesRequest.rows.filter((d) => ["accepted", "arriving_at_pickup", "arrived_at_pickup", "parcel_collected", "in_transit"].includes(d.status));
@@ -179,11 +184,13 @@ export default function DriverDashboard() {
 export function DriverTrips() {
   const { user } = useAuth();
   const { driver, error: driverError, loading: driverLoading, retry: retryDriver } = useDriver();
-  const request = useFirestoreCollection("bookings", [["driverId", "==", user?.uid]], { enabled: !!user });
-  const trips = [...request.rows].sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+  // Display-only history: cap at the newest 50 like the passenger history
+  // page, so the listener cost stays flat as trip history grows.
+  const request = useFirestoreCollection("bookings", [["driverId", "==", user?.uid]], { enabled: !!user, orderBy: ["createdAt", "desc"], limitTo: 50 });
+  const trips = request.rows;
   const error = driverError || request.error, loading = driverLoading || request.loading;
   const retry = () => { retryDriver(); request.retry(); };
-  return <div className="page"><h1><Car size={24} /> Trip history</h1><p className="muted">All trips assigned to your driver account.</p><ErrorBox msg={error} onRetry={retry} />{loading ? <p className="muted" role="status">Loading trips…</p> : error ? null : trips.length === 0 ? <Empty title="No trips yet" /> : trips.map((t) => <TripCard key={t.id} trip={t} driver={driver} />)}</div>;
+  return <div className="page"><h1><Car size={24} /> Trip history</h1><p className="muted">Your 50 most recent trips assigned to your driver account.</p><ErrorBox msg={error} onRetry={retry} />{loading ? <p className="muted" role="status">Loading trips…</p> : error ? null : trips.length === 0 ? <Empty title="No trips yet" /> : trips.map((t) => <TripCard key={t.id} trip={t} driver={driver} />)}</div>;
 }
 
 const PERIOD_DAYS = { daily: 1, weekly: 7, monthly: 30 };

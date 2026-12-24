@@ -8,8 +8,9 @@
  */
 import { isLowData } from "./network.js";
 
+// The landing page is deliberately absent: it ships inside the first-paint
+// entry bundle (src/main.jsx), so there is nothing to prefetch for "/".
 const LOADERS = {
-  "/": () => import("../pages/Landing"),
   "/history": () => import("../pages/Passenger").then((m) => m.HistoryPage),
   "/wallet": () => import("../pages/Passenger").then((m) => m.WalletPage),
   "/account": () => import("../pages/Account"),
