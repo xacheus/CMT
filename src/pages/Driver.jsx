@@ -8,7 +8,7 @@ import { requestWithdrawal, transitionTrip } from "../lib/trips";
 import { isLowData } from "../lib/network";
 import { fmtDate, Badge, Empty, ErrorBox, SuccessBox, Spinner, statusTone } from "../components/ui";
 import MapView from "../components/MapView";
-import { Car, Package, MapPin, Navigation, Power, Wallet, Star, CheckCircle2, XCircle, ArrowRight, ShieldCheck } from "lucide-react";
+import { Car, Package, MapPin, Navigation, Power, Wallet, Star, CheckCircle2, XCircle, ArrowRight, ShieldCheck, Bell } from "lucide-react";
 import { useFirestoreCollection, useFirestoreDocument } from "../lib/firestoreData";
 import { CHAMA_TOWN as CHAMA, directionsUrl } from "../lib/geo";
 
@@ -68,7 +68,7 @@ function useLocationTracking(driver) {
   return { location, error };
 }
 
-function TripCard({ trip, driver, onChanged }) {
+function TripCard({ trip, driver, onChanged, driverLocation = null }) {
   const { user } = useAuth();
   const [pin, setPin] = useState(""), [busy, setBusy] = useState(false), [err, setErr] = useState(""), [msg, setMsg] = useState("");
   const canAccept = driver?.verificationStatus === "approved" && driver?.isOnline && trip.status === "requested";
@@ -107,6 +107,7 @@ function TripCard({ trip, driver, onChanged }) {
     <div className="row-between"><div><b>{trip.ref}</b><span className="muted"> · {trip.category}</span></div><Badge tone={statusTone(trip.status)}>{trip.status.replaceAll("_", " ")}</Badge></div>
     <div className="route"><MapPin size={16} /><span>{trip.pickup?.lat?.toFixed(5)}, {trip.pickup?.lng?.toFixed(5)}</span><ArrowRight size={15} /><span>{trip.destinationName || `${trip.destination?.lat?.toFixed(5)}, ${trip.destination?.lng?.toFixed(5)}`}</span></div>
     <p className="muted">{trip.distanceKm} km · {fmtZMW(trip.fare)} · Passenger: {trip.passengerName || "CMT passenger"}{trip.passengerPhone && !["completed", "cancelled"].includes(trip.status) && <> · <a href={`tel:${trip.passengerPhone}`}>{trip.passengerPhone}</a></>}</p>
+    {driverLocation && trip.pickup && ["requested", "accepted", "arriving_at_pickup", "arrived_at_pickup"].includes(trip.status) && <p className="muted">You are about {haversineKm(driverLocation, trip.pickup).toFixed(1)} km from the pickup.</p>}
     {["accepted", "arriving_at_pickup", "arrived_at_pickup"].includes(trip.status) && <div className="row"><NavigateButton to={trip.pickup} label="Navigate to pickup" /></div>}
     {trip.status === "in_progress" && <div className="row"><NavigateButton to={trip.destination} label="Navigate to destination" /></div>}
     <ErrorBox msg={err} /><SuccessBox msg={msg} />
@@ -168,8 +169,8 @@ export default function DriverDashboard() {
       <div className="stat"><Navigation size={22} /><span>Live location</span><b>{location ? "Sharing" : "Not sharing"}</b><small>Only while online</small></div>
     </div>
     <div className="grid-2">
-      <section><h2>Incoming requests <span className="count">{dataError || dataLoading ? "—" : requests.length}</span></h2>{dataError || dataLoading ? null : requests.length === 0 ? <Empty title="No requests right now" hint="New nearby requests will appear here when you are online." /> : requests.map((r) => <TripCard key={r.id} trip={r} driver={driver} />)}</section>
-      <section><h2>Current trip</h2>{dataError || dataLoading ? null : assigned.length === 0 ? <Empty title="No active trip" hint="Accept a request to see trip controls here." /> : assigned.map((r) => <TripCard key={r.id} trip={r} driver={driver} />)}<MapView center={location || driver?.lastLocation || CHAMA} markers={location ? [{ ...location, label: "You" }] : []} height={220} /></section>
+      <section><h2>Incoming requests <span className="count">{dataError || dataLoading ? "—" : requests.length}</span></h2>{dataError || dataLoading ? null : requests.length === 0 ? <Empty title="No requests right now" hint="New nearby requests will appear here when you are online." /> : requests.map((r) => <TripCard key={r.id} trip={r} driver={driver} driverLocation={location} />)}</section>
+      <section><h2>Current trip</h2>{dataError || dataLoading ? null : assigned.length === 0 ? <Empty title="No active trip" hint="Accept a request to see trip controls here." /> : assigned.map((r) => <TripCard key={r.id} trip={r} driver={driver} driverLocation={location} />)}<MapView center={location || driver?.lastLocation || CHAMA} markers={location ? [{ ...location, label: "You" }] : []} height={220} /></section>
     </div>
   </div>;
 }
@@ -236,7 +237,7 @@ export function DriverDeliveries() {
   const items = [...assigned, ...pending.filter((p) => !assigned.some((a) => a.id === p.id))];
   const act = async (d, from, patch, message) => { setBusy(true); setErr(""); try { await transitionTrip(db, "deliveries", d.id, from, patch); setMsg(message); } catch (e) { setErr(e.message); } finally { setBusy(false); } };
   const accept = async (d) => { if (driver?.verificationStatus !== "approved" || !driver?.isOnline || !canCourier) return setErr("Go online with an approved courier account first."); await act(d, ["pending"], { status: "accepted", driverId: user.uid, driverName: driver.fullName, driverPhone: driver.phone, acceptedAt: serverTimestamp() }, "Delivery accepted."); };
-  return <div className="page"><h1><Package size={24} /> Delivery jobs</h1><ErrorBox msg={err} /><ErrorBox msg={dataError} onRetry={retryData} />{dataLoading && <p className="muted" role="status">Loading delivery jobs…</p>}<SuccessBox msg={msg} />{driver && driver.verificationStatus !== "approved" && <div className="alert warn"><ShieldCheck size={18} /> Delivery jobs appear here after CMT approves your documents.</div>}{dataError || dataLoading ? null : items.length === 0 ? <Empty title="No delivery jobs" /> : items.map((d) => <div className="card trip-card" key={d.id}><div className="row-between"><b>{d.ref}</b><Badge tone={statusTone(d.status)}>{d.status.replaceAll("_", " ")}</Badge></div><p>{d.parcelDescription} · {d.recipientName} · {fmtZMW(d.price)}</p><p className="muted">Collection: {d.collectionName || "map pin"} → Destination: {d.destinationName || "map pin"}</p>
+  return <div className="page"><h1><Package size={24} /> Delivery jobs</h1><ErrorBox msg={err} /><ErrorBox msg={dataError} onRetry={retryData} />{dataLoading && <p className="muted" role="status">Loading delivery jobs…</p>}<SuccessBox msg={msg} />{driver && driver.verificationStatus !== "approved" && <div className="alert warn"><ShieldCheck size={18} /> Delivery jobs appear here after CMT approves your documents.</div>}{dataError || dataLoading ? null : items.length === 0 ? <Empty title="No delivery jobs" /> : items.map((d) => <div className="card trip-card" key={d.id}><div className="row-between"><b>{d.ref}</b><Badge tone={statusTone(d.status)}>{d.status.replaceAll("_", " ")}</Badge></div><p>{d.parcelDescription}{[d.parcelCategory, d.parcelSize].filter(Boolean).length ? ` · ${[d.parcelCategory, d.parcelSize].filter(Boolean).join(" / ")}` : ""} · {d.recipientName} · {fmtZMW(d.price)}</p><p className="muted">Collection: {d.collectionName || "map pin"} → Destination: {d.destinationName || "map pin"}</p>
     {["accepted", "arriving_at_pickup", "arrived_at_pickup"].includes(d.status) && <div className="row"><NavigateButton to={d.collectionPoint} label="Navigate to collection" /></div>}
     {["parcel_collected", "in_transit"].includes(d.status) && <div className="row"><NavigateButton to={d.destination} label="Navigate to destination" /></div>}
     {d.status === "pending" && <button className="btn primary" onClick={() => accept(d)} disabled={busy}>Accept delivery</button>}
@@ -246,4 +247,36 @@ export function DriverDeliveries() {
     {d.status === "parcel_collected" && <button className="btn primary" onClick={() => act(d, ["parcel_collected"], { status: "in_transit", dispatchedAt: serverTimestamp() }, "Parcel in transit")}>Start transit</button>}
     {d.status === "in_transit" && <div className="form inline-form"><label>Recipient delivery PIN<input inputMode="numeric" maxLength={4} value={pins[d.id] || ""} onChange={(e) => setPins({ ...pins, [d.id]: e.target.value })} /></label><button className="btn primary" disabled={busy} onClick={() => { const pin = pins[d.id] || ""; if (!pin.trim()) return setErr("Enter the recipient delivery PIN."); act(d, ["in_transit"], { status: "delivered", deliveredAt: serverTimestamp(), pinVerified: true, pinAttempt: pin.trim() }, "Delivery confirmed."); }}>Verify PIN & deliver</button></div>}
   </div>)}</div>;
+}
+
+/** Bottom-nav "Requests" destination: fresh ride requests plus, for courier
+ *  categories, new delivery jobs. Accepted jobs continue on Home/Trips and
+ *  Deliveries respectively, so this page only ever shows actionable work. */
+export function DriverRequests() {
+  const { user } = useAuth();
+  const { driver, error: driverError, loading: driverLoading, retry: retryDriver } = useDriver();
+  const { location } = useLocationTracking(driver);
+  const approved = driver?.verificationStatus === "approved";
+  const canCourier = ["delivery", "moto", "bicycle"].includes(driver?.category);
+  const ridesRequest = useFirestoreCollection("bookings", [["status", "==", "requested"]], { enabled: !!user && approved, orderBy: ["createdAt", "desc"], limitTo: 50 });
+  const parcelsRequest = useFirestoreCollection("deliveries", [["status", "==", "pending"]], { enabled: !!user && approved && canCourier, orderBy: ["createdAt", "desc"], limitTo: 50 });
+  const [err, setErr] = useState(""), [msg, setMsg] = useState(""), [busy, setBusy] = useState(false);
+  const rides = ridesRequest.rows.filter((b) => eligible(driver, b) && !b.rejectedDriverIds?.includes(user?.uid));
+  const error = driverError || ridesRequest.error || parcelsRequest.error;
+  const loading = driverLoading || ridesRequest.loading || parcelsRequest.loading;
+  const retry = () => { retryDriver(); ridesRequest.retry(); parcelsRequest.retry(); };
+  const acceptDelivery = async (d) => {
+    setBusy(true); setErr("");
+    try {
+      await transitionTrip(db, "deliveries", d.id, ["pending"], { status: "accepted", driverId: user.uid, driverName: driver.fullName, driverPhone: driver.phone, acceptedAt: serverTimestamp() });
+      setMsg(`Delivery ${d.ref} accepted. Open Deliveries to continue.`);
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  if (driverLoading || driverError) return <div className="page"><h1>Requests</h1><ErrorBox msg={driverError} onRetry={retryDriver} />{driverLoading && <p className="muted" role="status">Loading…</p>}</div>;
+  return <div className="page"><h1><Bell size={24} /> Requests</h1><p className="muted">{approved ? "New work near you. Accept to start; rejected rides stay available to other drivers." : "Requests unlock after CMT approves your driver application."}</p>
+    <ErrorBox msg={err} /><ErrorBox msg={error} onRetry={retry} /><SuccessBox msg={msg} />{loading && <p className="muted" role="status">Loading requests…</p>}
+    {!loading && !error && approved && rides.length === 0 && parcelsRequest.rows.length === 0 && <Empty title="No requests right now" hint={driver?.isOnline ? "Stay online — new requests appear here automatically." : "Go online from Home to receive requests."} />}
+    {!loading && rides.map((r) => <TripCard key={r.id} trip={r} driver={driver} driverLocation={location} />)}
+    {canCourier && !loading && parcelsRequest.rows.map((d) => <div className="card trip-card" key={d.id}><div className="row-between"><b>{d.ref}</b><Badge tone={statusTone(d.status)}>{d.status}</Badge></div><p>{d.parcelDescription}{[d.parcelCategory, d.parcelSize].filter(Boolean).length ? ` · ${[d.parcelCategory, d.parcelSize].filter(Boolean).join(" / ")}` : ""} · {d.recipientName} · {fmtZMW(d.price)}</p><p className="muted">Collection: {d.collectionName || "map pin"} → {d.destinationName || "map pin"}{location && d.collectionPoint ? ` · you are about ${haversineKm(location, d.collectionPoint).toFixed(1)} km from collection` : ""}</p><button className="btn primary" onClick={() => acceptDelivery(d)} disabled={busy || !driver?.isOnline}>{busy ? <Spinner /> : driver?.isOnline ? "Accept delivery" : "Go online to accept"}</button></div>)}
+  </div>;
 }

@@ -10,7 +10,8 @@ import MapView from "../components/MapView";
 import PlaceSearch from "../components/PlaceSearch";
 import { calculateRoute } from "../lib/maps";
 import { Badge, Empty, ErrorBox, SuccessBox, Spinner, statusTone, fmtDate } from "../components/ui";
-import { Package, MapPin, Navigation, ShieldCheck, LocateFixed } from "lucide-react";
+import { Package, MapPin, Navigation, ShieldCheck, LocateFixed, Star } from "lucide-react";
+import { setDoc, serverTimestamp } from "firebase/firestore";
 import { CHAMA_TOWN as CHAMA } from "../lib/geo";
 import { useAsyncData, useFirestoreCollection, useFirestoreDocument } from "../lib/firestoreData";
 import { isLowData } from "../lib/network";
@@ -37,6 +38,17 @@ function PayAgain({ delivery, user, settings, onPaid }) {
     {method !== "cmt_wallet" && <label>Payment proof photo<input type="file" accept="image/*" onChange={(e) => setProof(e.target.files[0])} /></label>}
     <button className="btn primary" onClick={submit} disabled={busy || !!missing}>{busy ? <Spinner /> : "Submit payment"}</button>{missing && <p className="muted">{missing}</p>}
   </div></div>;
+}
+
+/** Rate the courier after a delivered parcel (aggregate updated server-side). */
+function DeliveryRating({ delivery, user }) {
+  const request = useFirestoreCollection("ratings", [["passengerId", "==", user?.uid], ["deliveryId", "==", delivery.id]], { enabled: !!user });
+  const [stars, setStars] = useState(5), [msg, setMsg] = useState(""), [err, setErr] = useState("");
+  const mine = request.rows[0];
+  const rate = async () => { setErr(""); try { await setDoc(doc(db, "ratings", delivery.id), { deliveryId: delivery.id, passengerId: user.uid, driverId: delivery.driverId, stars, createdAt: serverTimestamp() }); setMsg("Thanks for rating your courier."); } catch (e) { setErr(e.message); } };
+  if (request.loading) return null;
+  if (mine) return <p className="muted">You rated this delivery {mine.stars} {mine.stars === 1 ? "star" : "stars"}.</p>;
+  return <div className="row"><ErrorBox msg={err} /><SuccessBox msg={msg} /><label>Rate courier <select value={stars} onChange={(e) => setStars(+e.target.value)}>{[1, 2, 3, 4, 5].map((s) => <option key={s} value={s}>{s} stars</option>)}</select></label><button className="btn primary sm" onClick={rate}><Star size={15} /> Submit rating</button></div>;
 }
 
 export default function DeliveryPage() {
@@ -85,13 +97,13 @@ export default function DeliveryPage() {
     window.addEventListener("online", refresh);
     return () => window.removeEventListener("online", refresh);
   }, []);
-  const [gpsError, setGpsError] = useState("");
+  const [gpsError, setGpsError] = useState(""), [collectionAccuracy, setCollectionAccuracy] = useState(null);
   // Best-effort GPS for the collection point; refusal is never blocking.
   const detectCollection = useCallback(() => {
     if (!navigator.geolocation) { setCollectionPoint(CHAMA); setGpsError("This browser has no GPS. Set the collection point on the map."); return; }
     const lowData = isLowData();
     navigator.geolocation.getCurrentPosition(
-      (p) => { setCollectionPoint({ lat: p.coords.latitude, lng: p.coords.longitude }); setGpsError(""); },
+      (p) => { setCollectionPoint({ lat: p.coords.latitude, lng: p.coords.longitude }); setCollectionAccuracy(p.coords.accuracy ? Math.round(p.coords.accuracy) : null); setGpsError(""); },
       () => { setCollectionPoint((current) => current || CHAMA); setGpsError("Location was not shared. Collection is set to Chama town — move it on the map or allow location and try again."); },
       { enableHighAccuracy: !lowData, maximumAge: lowData ? 60000 : 10000, timeout: 10000 });
   }, []);
@@ -137,23 +149,23 @@ export default function DeliveryPage() {
     {dataLoading && <p className="muted" role="status">Loading delivery data…</p>}
     <div className="grid-2">
       <div className="card"><h2>Parcel details</h2><div className="form">
-        <label>Collection name<input value={collectionName} onChange={(e) => setCollectionName(e.target.value)} placeholder="Sender / collection point" /></label>
+        <PlaceSearch label="Collection place" query={collectionName} onQueryChange={setCollectionName} placeholder="Sender / collection point" onSelect={(p) => { setCollectionPoint({ lat: p.lat, lng: p.lng }); setCollectionName(p.name); setCollectionAccuracy(null); setGpsError(""); }} />
         <label>Collection point<input readOnly value={collectionPoint ? `${collectionPoint.lat.toFixed(5)}, ${collectionPoint.lng.toFixed(5)}` : "Detecting…"} /></label>
-        {gpsError && <div className="alert warn" role="status">{gpsError}</div>}
+        {gpsError && <div className="alert warn" role="status">{gpsError}</div>}{collectionAccuracy != null && <p className="muted">GPS accuracy ±{collectionAccuracy} m</p>}
         <div className="row"><button type="button" className="btn ghost sm" onClick={detectCollection}><LocateFixed size={14} /> Use my GPS location</button><button type="button" className="btn ghost sm" onClick={() => setActiveMap("collection")}><MapPin size={14} /> Set collection on map</button></div>
-        <label>Destination name<input value={destinationName} onChange={(e) => setDestinationName(e.target.value)} placeholder="Recipient / delivery destination" /></label>
-        <PlaceSearch query={destinationName} onSelect={(p) => { setDestination({ lat: p.lat, lng: p.lng }); setDestinationName(p.name); }} />
+        <PlaceSearch label="Destination place" query={destinationName} onQueryChange={setDestinationName} placeholder="Recipient / delivery destination" onSelect={(p) => { setDestination({ lat: p.lat, lng: p.lng }); setDestinationName(p.name); }} />
         <label>Destination<input readOnly value={destination ? `${destination.lat.toFixed(5)}, ${destination.lng.toFixed(5)}` : "Tap the map to set"} /></label>
         <button type="button" className="btn ghost sm" onClick={() => setActiveMap("destination")}><Navigation size={14} /> Set destination on map</button>
         <label>Parcel description<textarea rows={3} value={parcel.description} onChange={(e) => setParcel({ ...parcel, description: e.target.value })} placeholder="What are you sending? Include fragile items." /></label>
         <label>Recipient name<input value={parcel.recipientName} onChange={(e) => setParcel({ ...parcel, recipientName: e.target.value })} /></label>
         <label>Recipient phone<input value={parcel.recipientPhone} onChange={(e) => setParcel({ ...parcel, recipientPhone: e.target.value })} /></label>
         <label>Approximate weight (optional)<input value={parcel.weight} onChange={(e) => setParcel({ ...parcel, weight: e.target.value })} /></label>
+        <div className="grid-2"><label>Parcel category<select value={parcel.category || "general"} onChange={(e) => setParcel({ ...parcel, category: e.target.value })}><option value="general">General goods</option><option value="documents">Documents</option><option value="food">Food</option><option value="fragile">Fragile</option><option value="large">Large / bulky</option></select></label><label>Parcel size<select value={parcel.size || "medium"} onChange={(e) => setParcel({ ...parcel, size: e.target.value })}><option value="small">Small (fits a bag)</option><option value="medium">Medium</option><option value="large">Large (needs space)</option></select></label></div>
         <label>Parcel photograph (Cloudinary)<input type="file" accept="image/*" onChange={(e) => setPhoto(e.target.files[0])} /></label>
         {progress > 0 && <div className="progress"><span style={{ width: progress + "%" }} /></div>}
       </div></div>
       <div className="card"><h2>Price &amp; manual payment</h2>
-        <MapView center={center} markers={[{ ...(collectionPoint || CHAMA), label: "Collection" }, ...(destination ? [{ ...destination, label: "Destination" }] : [])]} route={collectionPoint && destination && !routeInfo?.routeUnavailable ? (routeInfo?.points || [collectionPoint, destination]) : null} onMapClick={(p) => { if (activeMap === "collection") { setCollectionPoint(p); setGpsError(""); } else setDestination(p); }} height={260} />
+        <MapView center={center} markers={[{ ...(collectionPoint || CHAMA), label: "Collection" }, ...(destination ? [{ ...destination, label: "Destination" }] : [])]} route={collectionPoint && destination && !routeInfo?.routeUnavailable ? (routeInfo?.points || [collectionPoint, destination]) : null} onMapClick={(p) => { if (activeMap === "collection") { setCollectionPoint(p); setCollectionAccuracy(null); setGpsError(""); } else setDestination(p); }} height={260} />
         <p className="muted">Map selection: <b>{activeMap}</b>. {price ? `${price.km} km · approximately ${price.mins} min${routeInfo ? ` · ${routeInfo.source}` : ""}` : "Set both points to calculate the fare."}</p>
         {routeInfo?.routeUnavailable && <div className="alert warn">No road route was found between these points in the mapping data. The price uses the straight-line distance only — check the pins are correct, or contact CMT support if this road is missing.</div>}
         {price && <div className="fare-box"><span>CMT Delivery</span><b>{fmtZMW(price.amount)}</b></div>}
@@ -175,9 +187,10 @@ export default function DeliveryPage() {
       <p><MapPin size={14} /> {d.collectionName || "Collection"} → <b>{d.destinationName || "Destination"}</b></p>
       <p>Recipient: {d.recipientName} · {d.recipientPhone} · Delivery PIN: <b className="pin">{pinRequest.loading ? "Loading…" : pins[d.id] || d.pin || "Unavailable"}</b></p>
       <p>Price: <b>{fmtZMW(d.price)}</b> · Payment: <Badge tone={statusTone(d.paymentStatus)}>{d.paymentStatus}</Badge></p>
-      {d.driverName && <p>Courier: <b>{d.driverName}</b></p>}
+      {d.driverName && <p>Courier: <b>{d.driverName}</b>{d.driverPhone && !["delivered", "cancelled"].includes(d.status) ? <> · <a href={`tel:${d.driverPhone}`}>{d.driverPhone}</a></> : null}</p>}{(d.parcelCategory || d.parcelSize) && <p className="muted">Parcel: {[d.parcelCategory, d.parcelSize].filter(Boolean).join(" · ")}</p>}
       {d.parcelPhotoUrl && <a href={d.parcelPhotoUrl} target="_blank" rel="noreferrer">View parcel photo</a>}
       {canResubmitDeliveryPayment(d) && <PayAgain delivery={d} user={user} settings={paymentSettings} onPaid={() => { setErr(""); setMsg("Payment submitted for verification."); }} />}
+      {d.status === "delivered" && d.driverId && <DeliveryRating delivery={d} user={user} />}
       {d.status === "pending" && <button className="btn danger-ghost sm" onClick={() => cancel(d)}>Cancel delivery</button>}
     </div>)}
   </div>;

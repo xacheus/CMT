@@ -29,8 +29,13 @@ function toMillis(value) {
   if (value instanceof Date) return value.getTime();
   return Number(value) || 0;
 }
+/** Presence check for the admin diagnostics panel (never the value). */
+function pepperConfigured() {
+  try { const v = otpPepper.value(); return typeof v === "string" && v.length >= 32; } catch { return false; }
+}
 function hashCode(uid, purpose, code) {
-  const pepper = otpPepper.value();
+  let pepper = "";
+  try { pepper = otpPepper.value(); } catch { pepper = ""; }
   if (typeof pepper !== "string" || pepper.length < 32) {
     // Typed so the callable layer can tell the user the verification service
     // is unavailable instead of surfacing a bare INTERNAL error. The real
@@ -156,6 +161,7 @@ async function validateOtp({ uid, purpose, code, email }) {
 
 module.exports = {
   otpSecrets,
+  pepperConfigured,
   OtpError,
   OTP_TTL_MS,
   RESEND_COOLDOWN_MS,

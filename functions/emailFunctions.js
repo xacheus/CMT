@@ -2,9 +2,9 @@ const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const { onDocumentCreated, onDocumentUpdated } = require("firebase-functions/v2/firestore");
 const admin = require("firebase-admin");
 const { FieldValue } = require("firebase-admin/firestore");
-const { brevoSecrets, sendBrevoEmail, sendUserEmail, safeError } = require("./emailService");
+const { brevoSecrets, sendBrevoEmail, sendUserEmail, safeError, brevoConfigStatus: readBrevoConfigStatus } = require("./emailService");
 const templates = require("./emailTemplates");
-const { otpSecrets, normalizeEmail, validEmail, issueOtp, validateOtp } = require("./otpService");
+const { otpSecrets, normalizeEmail, validEmail, issueOtp, validateOtp, pepperConfigured } = require("./otpService");
 
 function db() { return admin.firestore(); }
 /**
@@ -198,6 +198,18 @@ async function sendBrevoTestEmail(request) {
 }
 const testBrevoEmail = onCall({ secrets: brevoSecrets }, callable(sendBrevoTestEmail));
 
+/** Admin-only presence diagnostics: tells the owner exactly which piece of
+ *  Brevo/OTP configuration is missing on the deployed Functions, without
+ *  ever exposing a secret value. This is the first thing to check when
+ *  verification fails with a configuration error. */
+async function getBrevoConfigStatus(request) {
+  const uid = requireAuth(request);
+  const profile = await activeProfile(uid);
+  if (profile.role !== "admin") throw new HttpsError("permission-denied", "Admin only");
+  return { ...readBrevoConfigStatus(), pepperConfigured: pepperConfigured() };
+}
+const brevoConfigStatus = onCall({ secrets: otpSecrets }, callable(getBrevoConfigStatus));
+
 function emailTrigger(handler) {
   return async (event) => {
     try { await handler(event); } catch (error) { console.error(`CMT email trigger failed: ${safeError(error)}`); }
@@ -385,6 +397,7 @@ const emailOnUserUpdated = onDocumentUpdated({ document: "users/{userId}", secre
 
 module.exports = {
   testBrevoEmail,
+  brevoConfigStatus,
   emailOnWithdrawalCreated,
   emailOnWithdrawalUpdated,
   emailOnUserUpdated,

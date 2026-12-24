@@ -72,6 +72,65 @@ export function searchPlaces(text) {
   return placeRequest(q.toLocaleLowerCase(), () => searchUncached(q));
 }
 
+/**
+ * Autocomplete suggestions for the search box.
+ * With a Google key: Places Autocomplete predictions biased to the Chama
+ * service area and restricted to Zambia (results carry a placeId; call
+ * placeDetails to resolve coordinates on selection). Without a key: the
+ * OpenStreetMap search above, which returns coordinates directly. Local
+ * villages missing from both providers simply do not appear — the manual
+ * map pin + saved places flow covers them; nothing is fabricated.
+ */
+export async function placePredictions(text, sessionToken = null) {
+  const q = text.trim();
+  if (!q) return [];
+  if (GOOGLE_MAPS_KEY) {
+    try {
+      const maps = await loadGoogleMaps();
+      const service = new maps.places.AutocompleteService();
+      const request = {
+        input: q,
+        componentRestrictions: { country: "zm" },
+        location: new maps.LatLng(CHAMA_TOWN.lat, CHAMA_TOWN.lng),
+        radius: 50000,
+      };
+      if (sessionToken && maps.places.AutocompleteSessionToken) request.sessionToken = sessionToken;
+      const predictions = await new Promise((resolve, reject) => {
+        service.getPlacePredictions(request, (results, status) => {
+          if (status === maps.places.PlacesServiceStatus.OK && results?.length) resolve(results);
+          else if (status === maps.places.PlacesServiceStatus.ZERO_RESULTS) resolve([]);
+          else reject(new Error("Place suggestions are unavailable"));
+        });
+      });
+      return predictions.slice(0, 6).map((p) => ({
+        name: p.structured_formatting?.main_text || p.description || q,
+        detail: p.structured_formatting?.secondary_text || "",
+        placeId: p.place_id,
+        lat: null, lng: null,
+      }));
+    } catch { /* fall through to the OSM provider */ }
+  }
+  const results = await searchPlaces(q);
+  return results.map((p) => ({ name: p.name.split(",")[0], detail: p.name, placeId: null, lat: p.lat, lng: p.lng }));
+}
+
+/** Resolve a Google placeId to coordinates (used after a prediction pick). */
+export async function placeDetails(placeId) {
+  const maps = await loadGoogleMaps();
+  const service = new maps.places.PlacesService(document.createElement("div"));
+  const place = await new Promise((resolve, reject) => {
+    service.getDetails({ placeId, fields: ["name", "formatted_address", "geometry"] }, (result, status) => {
+      if (status === maps.places.PlacesServiceStatus.OK && result?.geometry?.location) resolve(result);
+      else reject(new Error("That place could not be loaded. Tap the map to set it instead."));
+    });
+  });
+  return {
+    name: place.formatted_address || place.name || "Selected place",
+    lat: place.geometry.location.lat(),
+    lng: place.geometry.location.lng(),
+  };
+}
+
 function simplifyPoints(points, maxPoints) {
   if (points.length <= maxPoints) return points;
   return Array.from({ length: maxPoints }, (_, index) => points[Math.round((index * (points.length - 1)) / (maxPoints - 1))]);

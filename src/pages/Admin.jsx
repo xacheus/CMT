@@ -3,10 +3,11 @@ import { addDoc, collection, deleteDoc, doc, getDoc, getDocs, runTransaction, se
 import { db } from "../lib/firebase";
 import { useAuth } from "../context/AuthContext";
 import { DEFAULT_PRICING, DEFAULT_PAYMENT_SETTINGS, PAYMENT_METHODS, clearSettingsCache, fmtZMW, getPaymentSettings, getPricingRules, audit } from "../lib/domain";
-import { DEFAULT_SERVICE_AREA } from "../lib/geo";
+import { DEFAULT_SERVICE_AREA, CHAMA_TOWN } from "../lib/geo";
+import MapView from "../components/MapView";
 import { driverBalance, driverEarning, priceFor, recordedRevenue, rideTotal, waitingFee } from "../lib/money";
 import { adminCancelTrip, recordSettlement, refundPayment, reviewPayment, reviewWithdrawal, waiveCancellationFee } from "../lib/trips";
-import { testBrevoEmail } from "../lib/email";
+import { testBrevoEmail, brevoConfigStatus } from "../lib/email";
 import { deleteFromCloudinary, uploadToCloudinary, FOLDERS, optimized } from "../lib/cloudinary";
 import { Badge, Empty, ErrorBox, SuccessBox, Spinner, statusTone, fmtDate } from "../components/ui";
 import { Users, Car, Package, Wallet, CreditCard, Tag, Megaphone, BarChart3, ScrollText, ShieldCheck, Search, Download, CheckCircle2, XCircle, Eye, FileCheck, LifeBuoy, MapPin, Plus, Trash2 } from "lucide-react";
@@ -53,6 +54,7 @@ function downloadCsv(filename, rows) {
 function BrevoTest() {
   const { user } = useAuth();
   const [busy, setBusy] = useState(false), [msg, setMsg] = useState(""), [err, setErr] = useState("");
+  const [status, setStatus] = useState(null), [statusBusy, setStatusBusy] = useState(false), [statusErr, setStatusErr] = useState("");
   const send = async () => {
     setBusy(true); setErr(""); setMsg("");
     try {
@@ -62,7 +64,21 @@ function BrevoTest() {
       setErr(error?.message || "Brevo test email failed. Check the Functions logs and EMAIL_SETUP.md.");
     } finally { setBusy(false); }
   };
-  return <div style={{ marginTop: 12 }}><h3>Brevo email test</h3><p className="muted">Sends a test message through the configured Brevo sender to verify the API key, sender authentication, and delivery logging.</p><SuccessBox msg={msg} /><ErrorBox msg={err} /><button className="btn secondary sm" onClick={send} disabled={busy}>{busy ? <Spinner /> : "Send Brevo test email to me"}</button></div>;
+  const check = async () => {
+    setStatusBusy(true); setStatusErr("");
+    try { setStatus(await brevoConfigStatus()); }
+    catch (error) { setStatusErr(error?.message || "Could not read the email configuration status."); }
+    finally { setStatusBusy(false); }
+  };
+  const row = (label, ok, extra = "") => <li>{ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />} <b>{label}:</b> {ok ? "set" : "MISSING"}{extra}</li>;
+  return <div style={{ marginTop: 12 }}><h3>Brevo email test</h3><p className="muted">Sends a test message through the configured Brevo sender to verify the API key, sender authentication, and delivery logging. If verification emails fail, check the configuration first — it shows exactly what is missing on the deployed Functions (values are never shown).</p><SuccessBox msg={msg} /><ErrorBox msg={err} /><ErrorBox msg={statusErr} />
+    {status && <ul className="plain-list config-status">
+      {row("BREVO_API_KEY secret", status.apiKeyConfigured)}
+      {row("BREVO_SENDER_EMAIL", status.senderEmailConfigured, status.senderEmail ? ` (${status.senderEmail})` : "")}
+      {row("CMT_OTP_PEPPER secret", status.pepperConfigured)}
+      <li><b>BREVO_SENDER_NAME:</b> {status.senderName}</li>
+    </ul>}
+    <div className="row"><button className="btn secondary sm" onClick={check} disabled={statusBusy}>{statusBusy ? <Spinner /> : "Check email configuration"}</button><button className="btn secondary sm" onClick={send} disabled={busy}>{busy ? <Spinner /> : "Send Brevo test email to me"}</button></div></div>;
 }
 
 export function AdminDashboard() {
@@ -293,4 +309,20 @@ export function AdminDeliveries() {
 export function AdminAudit() {
   const { rows, error, loading, retry } = useCollection("audit_logs"); const { term, setTerm, filtered } = useSearch(rows, ["action", "targetType", "targetId", "adminUid"]);
   return <div className="page"><h1><ScrollText size={25} /> Administrator audit log</h1><ErrorBox msg={error} onRetry={retry} /><SearchInput value={term} onChange={setTerm} placeholder="Search action, record or administrator" />{loading ? <p className="muted" role="status">Loading audit log…</p> : error ? null : filtered.length === 0 ? <Empty title="No audit events found" hint="Try a different search." /> : <div className="table-wrap"><table><thead><tr><th>Date</th><th>Administrator</th><th>Action</th><th>Record</th><th>Details</th></tr></thead><tbody>{sorted(filtered).map((a) => <tr key={a.id}><td>{fmtDate(a.createdAt)}</td><td>{a.adminUid}</td><td><code>{a.action}</code></td><td>{a.targetType}/{a.targetId}</td><td><pre>{JSON.stringify(a.details || {}, null, 2)}</pre></td></tr>)}</tbody></table></div>}</div>;
+}
+
+export function AdminFleet() {
+  const locations = useCollection("driver_locations");
+  const drivers = useCollection("drivers");
+  const online = locations.rows.filter((d) => d.isOnline && d.lat != null);
+  const nameOf = (uid) => drivers.rows.find((d) => d.id === uid)?.fullName || uid;
+  const center = online[0] ? { lat: online[0].lat, lng: online[0].lng } : CHAMA_TOWN;
+  const error = locations.error || drivers.error, loading = locations.loading || drivers.loading;
+  const retry = () => { locations.retry(); drivers.retry(); };
+  return <div className="page"><h1><MapPin size={25} /> Live fleet map</h1><p className="muted">Approved drivers sharing live GPS while online. Exact positions are visible to administrators only.</p><ErrorBox msg={error} onRetry={retry} />
+    {loading ? <p className="muted" role="status">Loading live locations…</p> : error ? null : <>
+      <div className="card"><MapView center={center} markers={online.map((d) => ({ lat: d.lat, lng: d.lng, label: `${nameOf(d.uid)} · ${d.category || ""}` }))} height={380} /><p className="muted">{online.length} driver(s) online now.</p></div>
+      {online.length === 0 ? <Empty title="No drivers online" hint="Live locations appear here as soon as an approved driver goes online." /> : <div className="table-wrap"><table><thead><tr><th>Driver</th><th>Category</th><th>Position</th><th>Updated</th></tr></thead><tbody>{online.map((d) => <tr key={d.uid}><td>{nameOf(d.uid)}</td><td>{d.category || "—"}</td><td>{d.lat?.toFixed(5)}, {d.lng?.toFixed(5)}</td><td>{fmtDate(d.updatedAt)}</td></tr>)}</tbody></table></div>}
+    </>}
+  </div>;
 }

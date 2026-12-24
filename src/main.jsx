@@ -20,6 +20,7 @@ const NotificationsPage = lazy(() => import("./pages/Passenger").then((m) => ({ 
 const DeliveryPage = lazy(() => import("./pages/Delivery"));
 const DriverDashboard = lazy(() => import("./pages/Driver"));
 const DriverTrips = lazy(() => import("./pages/Driver").then((m) => ({ default: m.DriverTrips })));
+const DriverRequests = lazy(() => import("./pages/Driver").then((m) => ({ default: m.DriverRequests })));
 const DriverEarnings = lazy(() => import("./pages/Driver").then((m) => ({ default: m.DriverEarnings })));
 const DriverDeliveries = lazy(() => import("./pages/Driver").then((m) => ({ default: m.DriverDeliveries })));
 const AdminDashboard = lazy(() => import("./pages/Admin").then((m) => ({ default: m.AdminDashboard })));
@@ -33,6 +34,7 @@ const AdminNotifications = lazy(() => import("./pages/Admin").then((m) => ({ def
 const AdminReports = lazy(() => import("./pages/Admin").then((m) => ({ default: m.AdminReports })));
 const AdminSupport = lazy(() => import("./pages/Admin").then((m) => ({ default: m.AdminSupport })));
 const AdminAudit = lazy(() => import("./pages/Admin").then((m) => ({ default: m.AdminAudit })));
+const AdminFleet = lazy(() => import("./pages/Admin").then((m) => ({ default: m.AdminFleet })));
 
 function RoleHome() {
   const { user, role, loading, profileReady, profileError } = useAuth();
@@ -60,11 +62,13 @@ function App() {
     <Route path="/support" element={guard(["user", "driver"], <SupportPage />)} />
     <Route path="/notifications" element={guard(["user", "driver", "admin"], <NotificationsPage />)} />
     <Route path="/driver" element={guard(["driver"], <DriverDashboard />)} />
+    <Route path="/driver/requests" element={guard(["driver"], <DriverRequests />)} />
     <Route path="/driver/trips" element={guard(["driver"], <DriverTrips />)} />
     <Route path="/driver/earnings" element={guard(["driver"], <DriverEarnings />)} />
     <Route path="/driver/deliveries" element={guard(["driver"], <DriverDeliveries />)} />
     <Route path="/driver/support" element={guard(["driver"], <SupportPage />)} />
     <Route path="/admin" element={guard(["admin"], <AdminDashboard />)} />
+    <Route path="/admin/fleet" element={guard(["admin"], <AdminFleet />)} />
     <Route path="/admin/users" element={guard(["admin"], <AdminUsers />)} />
     <Route path="/admin/drivers" element={guard(["admin"], <AdminDrivers />)} />
     <Route path="/admin/bookings" element={guard(["admin"], <AdminBookings />)} />

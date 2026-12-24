@@ -49,3 +49,5 @@ export const requestEmailLoginOtp = (email) => callEmailFunction("requestEmailLo
 export const verifyEmailLoginOtp = ({ email, code }) => callEmailFunction("verifyEmailLoginOtp", { email, code });
 // Admin-only Brevo configuration check (see EMAIL_SETUP.md). Defaults to the admin's own email.
 export const testBrevoEmail = (email) => callEmailFunction("testBrevoEmail", email ? { email } : {});
+// Admin-only presence diagnostics: which of BREVO_API_KEY / BREVO_SENDER_EMAIL / CMT_OTP_PEPPER are actually set on the deployed Functions (never values).
+export const brevoConfigStatus = () => callEmailFunction("brevoConfigStatus");

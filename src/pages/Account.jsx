@@ -66,6 +66,12 @@ export default function AccountPage() {
     try { await updateDoc(doc(db, "users", user.uid), { status: "deleted", deletedAt: serverTimestamp() }); await logout(); } catch (e) { setErr(e.message); }
   };
   return <div className="page"><h1><User size={24} /> Account</h1><ErrorBox msg={err} /><EmailVerificationPanel user={user} profile={profile} />
+    <div className="card quick-links"><h2>Quick links</h2><div className="row">
+      <Link className="btn ghost sm" to="/notifications">Notifications</Link><Link className="btn ghost sm" to="/support">Support</Link>
+      {role === "user" && <><Link className="btn ghost sm" to="/history">My trips</Link><Link className="btn ghost sm" to="/deliveries">Deliveries</Link><Link className="btn ghost sm" to="/wallet">Wallet &amp; payments</Link></>}
+      {role === "driver" && <><Link className="btn ghost sm" to="/driver/requests">Requests</Link><Link className="btn ghost sm" to="/driver/trips">Trips</Link><Link className="btn ghost sm" to="/driver/deliveries">Deliveries</Link><Link className="btn ghost sm" to="/driver/earnings">Earnings</Link></>}
+      {role === "admin" && <Link className="btn ghost sm" to="/admin">Admin dashboard</Link>}
+    </div></div>
     {role === "driver" ? <DriverDetails /> : <ProfileForm />}
     {role !== "admin" && <div className="card" style={{ maxWidth: 520 }}><h2>Your data</h2><p className="muted">Deleting your account blocks it and signs you out. CMT keeps trip and payment records as explained in the <Link to="/privacy">privacy policy</Link>. To get a copy of your data, or to have it erased, contact <Link to="/support">Support</Link>.</p><button className="btn danger-ghost" onClick={del}><Trash2 size={15} /> Delete account</button></div>}
   </div>;
