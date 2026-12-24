@@ -2,13 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { doc, getDoc } from "firebase/firestore";
 import { db } from "../lib/firestore";
 import { useAuth } from "../context/AuthContext";
-import { clearSettingsCache, fmtZMW, getPricingRules, getPaymentSettings, getServiceAreas, notify, PAYMENT_METHODS } from "../lib/domain";
-import { canResubmitDeliveryPayment, inServiceArea, missingPaymentDetail, priceFor, quoteTrip } from "../lib/money";
+import { clearSettingsCache, fmtZMW, getPaymentSettings, getServiceAreas, notify, PAYMENT_METHODS } from "../lib/domain";
+import { canResubmitDeliveryPayment, inServiceArea, missingPaymentDetail } from "../lib/money";
 import { cancelDelivery, createDelivery, resubmitDeliveryPayment } from "../lib/trips";
 import { uploadToCloudinary, FOLDERS } from "../lib/cloudinary";
 import MapView from "../components/MapView";
 import PlaceSearch from "../components/PlaceSearch";
-import { calculateRoute } from "../lib/maps";
+import { calculateRoute, ROUTE_UNAVAILABLE_MESSAGE } from "../lib/maps";
+import { getDirectory, PRICING_CONFIG_IDS } from "../lib/locations";
+import { quoteJourney } from "../lib/pricing";
 import { Badge, Empty, ErrorBox, SuccessBox, Spinner, statusTone, fmtDate } from "../components/ui";
 import { Package, MapPin, Navigation, ShieldCheck, LocateFixed, Star } from "lucide-react";
 import { setDoc, serverTimestamp } from "firebase/firestore";
@@ -70,7 +72,7 @@ export default function DeliveryPage() {
   const [collectionName, setCollectionName] = useState(""), [destinationName, setDestinationName] = useState("");
   const [parcel, setParcel] = useState({ description: "", recipientName: "", recipientPhone: "", weight: "" });
   const [photo, setPhoto] = useState(null), [progress, setProgress] = useState(0);
-  const pricingRequest = useAsyncData(getPricingRules, []);
+  const pricingRequest = useAsyncData(getDirectory, []);
   const paymentRequest = useAsyncData(getPaymentSettings, []);
   const deliveriesRequest = useFirestoreCollection("deliveries", [["passengerId", "==", user?.uid]], { enabled: !!user, orderBy: ["createdAt", "desc"], limitTo: 50 });
   const deliveries = [...deliveriesRequest.rows].sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
@@ -80,7 +82,8 @@ export default function DeliveryPage() {
   const [pinRefresh, setPinRefresh] = useState(0);
   const areasRequest = useAsyncData(getServiceAreas, []);
   const walletRequest = useFirestoreDocument(user ? `wallets/${user.uid}` : null, { enabled: !!user && method === "cmt_wallet" });
-  const pricing = pricingRequest.data, paymentSettings = paymentRequest.data, walletBalance = walletRequest.data?.balance || 0;
+  const deliveryRule = pricingRequest.data?.pricingConfigs?.[PRICING_CONFIG_IDS.delivery] || null;
+  const paymentSettings = paymentRequest.data, walletBalance = walletRequest.data?.balance || 0;
   const served = !collectionPoint || inServiceArea(areasRequest.data, collectionPoint);
   const needsReference = !["cash", "cmt_wallet"].includes(method);
   // PINs are immutable once issued, so cache them per delivery and only fetch
@@ -125,11 +128,13 @@ export default function DeliveryPage() {
     let cancelled = false;
     if (collectionPoint && destination) {
       setRouteInfo(null);
-      calculateRoute(collectionPoint, destination).then((info) => { if (!cancelled) setRouteInfo(info); }).catch(() => { if (!cancelled) setRouteInfo({ points: [collectionPoint, destination], source: "No road route found — straight-line estimate only", routeUnavailable: true }); });
+      calculateRoute(collectionPoint, destination).then((info) => { if (!cancelled) setRouteInfo(info); }).catch(() => { if (!cancelled) setRouteInfo({ points: [], source: "unavailable", routeUnavailable: true, error: ROUTE_UNAVAILABLE_MESSAGE }); });
     } else setRouteInfo(null);
     return () => { cancelled = true; };
   }, [collectionPoint?.lat, collectionPoint?.lng, destination?.lat, destination?.lng]);
-  const price = useMemo(() => (collectionPoint && destination && pricing ? quoteTrip(priceFor(pricing, "delivery"), collectionPoint, destination, routeInfo, 25) : null), [collectionPoint, destination, pricing, routeInfo]);
+  const price = useMemo(() => (collectionPoint && destination && deliveryRule
+    ? quoteJourney({ from: collectionPoint, to: destination, route: routeInfo, category: "delivery", pricingRule: deliveryRule, averageKmh: 25 })
+    : null), [collectionPoint, destination, deliveryRule, routeInfo]);
   const book = async () => {
     if (!isOnline()) return setErr(SERVICE_UNAVAILABLE);
     setErr(""); setMsg(""); setBusy(true);
@@ -142,7 +147,13 @@ export default function DeliveryPage() {
       if (method === "cmt_wallet" && walletBalance < price.amount) throw new Error(`Your wallet has ${fmtZMW(walletBalance)}. Top up first or choose another payment method.`);
       const photoUpload = photo ? await uploadToCloudinary(photo, FOLDERS.deliveries, { onProgress: setProgress }) : {};
       const proofUpload = proof ? await uploadToCloudinary(proof, FOLDERS.payments, { onProgress: setProgress }) : {};
-      const delivery = await createDelivery(db, { user, profile, collectionPoint, destination, collectionName, destinationName, parcel, route: routeInfo, shownAmount: price.amount, paymentMethod: method, reference: needsReference ? reference : "", photo: photoUpload, proof: proofUpload });
+      const delivery = await createDelivery(db, {
+        user, profile, collectionPoint, destination, collectionName, destinationName, parcel,
+        route: routeInfo, shownAmount: price.amount, paymentMethod: method, reference: needsReference ? reference : "",
+        photo: photoUpload, proof: proofUpload,
+        pricingRuleId: PRICING_CONFIG_IDS.delivery, routeSource: routeInfo.source,
+        fareBreakdown: { metered: price.metered, discount: price.discountAmount, promotion: price.promotionLabel, pricingRuleId: price.pricingRuleId, routeSource: routeInfo.source },
+      });
       setMsg(`Delivery ${delivery.ref} created. Keep the recipient PIN ${delivery.pin} private and share it only when handing over the parcel.`);
       setParcel({ description: "", recipientName: "", recipientPhone: "", weight: "" }); setPhoto(null); setProof(null); setReference("");
       await notify(user.uid, "Delivery booked", `${delivery.ref} is waiting for a courier. Delivery PIN: ${delivery.pin}.`).catch((error) => setErr(`Delivery was created, but the notification could not be sent: ${userMessage(error)}`));
@@ -164,11 +175,11 @@ export default function DeliveryPage() {
     {dataLoading && <p className="muted" role="status">Loading delivery data…</p>}
     <div className="grid-2">
       <div className="card"><h2>Parcel details</h2><div className="form">
-        <PlaceSearch label="Collection place" query={collectionName} onQueryChange={setCollectionName} placeholder="Sender / collection point" onSelect={(p) => { setCollectionPoint({ lat: p.lat, lng: p.lng }); setCollectionName(p.name); setCollectionAccuracy(null); setGpsError(""); }} />
+        <PlaceSearch label="Collection place" query={collectionName} onQueryChange={setCollectionName} placeholder="Sender / collection point" directory={pricingRequest.data} onSelect={(p) => { setCollectionPoint({ lat: p.lat, lng: p.lng }); setCollectionName(p.name); setCollectionAccuracy(null); setGpsError(""); }} />
         <label>Collection point<input readOnly value={collectionPoint ? `${collectionPoint.lat.toFixed(5)}, ${collectionPoint.lng.toFixed(5)}` : "Detecting…"} /></label>
         {gpsError && <div className="alert warn" role="status">{gpsError}</div>}{collectionAccuracy != null && <p className="muted">GPS accuracy ±{collectionAccuracy} m</p>}
         <div className="row"><button type="button" className="btn ghost sm" onClick={detectCollection}><LocateFixed size={14} /> Use my GPS location</button><button type="button" className="btn ghost sm" onClick={() => setActiveMap("collection")}><MapPin size={14} /> Set collection on map</button></div>
-        <PlaceSearch label="Destination place" query={destinationName} onQueryChange={setDestinationName} placeholder="Recipient / delivery destination" onSelect={(p) => { setDestination({ lat: p.lat, lng: p.lng }); setDestinationName(p.name); }} />
+        <PlaceSearch label="Destination place" query={destinationName} onQueryChange={setDestinationName} placeholder="Recipient / delivery destination" directory={pricingRequest.data} onSelect={(p) => { setDestination({ lat: p.lat, lng: p.lng }); setDestinationName(p.name); }} />
         <label>Destination<input readOnly value={destination ? `${destination.lat.toFixed(5)}, ${destination.lng.toFixed(5)}` : "Tap the map to set"} /></label>
         <button type="button" className="btn ghost sm" onClick={() => setActiveMap("destination")}><Navigation size={14} /> Set destination on map</button>
         <label>Parcel description<textarea rows={3} value={parcel.description} onChange={(e) => setParcel({ ...parcel, description: e.target.value })} placeholder="What are you sending? Include fragile items." /></label>
@@ -180,9 +191,9 @@ export default function DeliveryPage() {
         {progress > 0 && <div className="progress"><span style={{ width: progress + "%" }} /></div>}
       </div></div>
       <div className="card"><h2>Price &amp; manual payment</h2>
-        <MapView center={center} markers={[{ ...(collectionPoint || CHAMA), label: "Collection" }, ...(destination ? [{ ...destination, label: "Destination" }] : [])]} route={collectionPoint && destination && !routeInfo?.routeUnavailable ? (routeInfo?.points || [collectionPoint, destination]) : null} onMapClick={(p) => { if (activeMap === "collection") { setCollectionPoint(p); setCollectionAccuracy(null); setGpsError(""); } else setDestination(p); }} height={260} />
-        <p className="muted">Map selection: <b>{activeMap}</b>. {price ? `${price.km} km · approximately ${price.mins} min${routeInfo ? ` · ${routeInfo.source}` : ""}` : "Set both points to calculate the fare."}</p>
-        {routeInfo?.routeUnavailable && <div className="alert warn">No road route was found between these points in the mapping data. The price uses the straight-line distance only — check the pins are correct, or contact CMT support if this road is missing.</div>}
+        <MapView center={center} markers={[{ ...(collectionPoint || CHAMA), label: "Collection" }, ...(destination ? [{ ...destination, label: "Destination" }] : [])]} route={routeInfo?.points?.length > 1 ? routeInfo.points : null} onMapClick={(p) => { if (activeMap === "collection") { setCollectionPoint(p); setCollectionAccuracy(null); setGpsError(""); } else setDestination(p); }} height={260} />
+        <p className="muted">Map selection: <b>{activeMap}</b>. {price ? `${price.km} km · approximately ${price.mins} min road estimate · ${routeInfo.source}` : "Set both points to calculate a real road route and fare estimate."}</p>
+        {routeInfo?.routeUnavailable && <div className="alert warn">{routeInfo.error || ROUTE_UNAVAILABLE_MESSAGE}</div>}
         {price && <div className="fare-box"><span>CMT Delivery</span><b>{fmtZMW(price.amount)}</b></div>}
         <div className="form">
           <label>Payment method<select value={method} onChange={(e) => setMethod(e.target.value)}>{PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m.replaceAll("_", " ")}</option>)}</select></label>
@@ -192,7 +203,7 @@ export default function DeliveryPage() {
           <div className="alert warn"><ShieldCheck size={16} /> Payment stays pending until a CMT administrator verifies it. No automatic approval.</div>
           {!served && <div className="alert warn">CMT does not collect from this location yet. We currently serve: {(areasRequest.data || []).filter((a) => a.active !== false).map((a) => a.name).join(", ")}.</div>}
           <ErrorBox msg={err} />
-          <button className="btn primary block lg" onClick={book} disabled={busy || !price || !routeInfo || !served || !!activeDelivery || dataLoading || !!dataError}>{busy ? <Spinner /> : activeDelivery ? "Active delivery in progress" : "Book delivery"}</button>
+          <button className="btn primary block lg" onClick={book} disabled={busy || !price || !routeInfo || routeInfo?.routeUnavailable || !served || !!activeDelivery || dataLoading || !!dataError}>{busy ? <Spinner /> : activeDelivery ? "Active delivery in progress" : "Book delivery"}</button>
         </div>
       </div>
     </div>

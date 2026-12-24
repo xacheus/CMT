@@ -2,6 +2,7 @@
 // database, so tests/firestore.test.js runs exactly this code against firestore.rules.
 import { addDoc, collection, doc, getDocFromServer, getDocsFromServer, query, runTransaction, serverTimestamp, where, writeBatch } from "firebase/firestore";
 import { cancellationCharge, driverBalance, feeTerms, PASSENGER_CANCELLABLE, priceFor, quoteTrip, rideTotal, walletEffect } from "./money.js";
+import { activeFixedFare, quoteJourney } from "./pricing.js";
 import { isOnline } from "./network.js";
 import { SERVICE_UNAVAILABLE } from "./offlineQueue.js";
 
@@ -14,8 +15,38 @@ export const genRef = (p) => `${p}-${Date.now().toString(36).toUpperCase()}${Mat
 export const genPin = () => String(Math.floor(1000 + Math.random() * 9000));
 const fmt = (n) => `K ${Number(n || 0).toFixed(2)}`;
 
-/** Quote again with the prices stored right now, so an old tab gets a clear message. The rules check the price as well. */
-async function freshQuote(db, category, from, to, route, shownAmount) {
+/**
+ * Quote again with the approved prices stored right now, so an old tab gets a
+ * clear message. Firestore rules independently re-check the final amount.
+ */
+async function freshQuote(db, { category, from, to, route, shownAmount, pricingRuleId = null, routeId = null }) {
+  if (!route || route.routeUnavailable || !Number.isFinite(Number(route.distanceKm)) || !Number.isFinite(Number(route.durationMinutes))) {
+    throw new Error("A road route could not be calculated, so no fare can be confirmed. Try again or contact CMT support.");
+  }
+  if (routeId) {
+    const statusSnap = await getDocFromServer(doc(db, "route_status", routeId));
+    if (statusSnap.exists() && (statusSnap.data().active === false || statusSnap.data().status === "suspended")) {
+      throw new Error(statusSnap.data().reason || "This inter-town route is temporarily suspended. Please try again later or contact CMT support.");
+    }
+  }
+  if (pricingRuleId && pricingRuleId !== "default") {
+    const snap = await getDocFromServer(doc(db, "pricing_rules", pricingRuleId));
+    if (!snap.exists()) throw new Error("The approved pricing configuration for this journey is not available yet. Contact CMT support.");
+    const fixedSnap = routeId
+      ? await getDocFromServer(doc(db, "fixed_route_fares", `${routeId}__${category}`))
+      : null;
+    const quote = quoteJourney({
+      from, to, route, category,
+      pricingRule: snap.data(),
+      fixedFare: fixedSnap?.exists() ? activeFixedFare([{ ...fixedSnap.data(), id: fixedSnap.id }], routeId, category) : null,
+      averageKmh: category === "delivery" ? 25 : 30,
+    });
+    if (!quote) throw new Error("A road route could not be calculated, so no fare can be confirmed.");
+    if (Math.abs(quote.amount - shownAmount) > 0.01) {
+      throw Object.assign(new Error(`Prices have changed. The new price is ${fmt(quote.amount)}. Check it and confirm again.`), { code: "price-changed" });
+    }
+    return { price: null, quote };
+  }
   const snap = await getDocFromServer(doc(db, "pricing_rules", "default"));
   const price = priceFor(snap.exists() ? snap.data() : null, category);
   const quote = quoteTrip(price, from, to, route, category === "delivery" ? 25 : 30);
@@ -25,13 +56,20 @@ async function freshQuote(db, category, from, to, route, shownAmount) {
   return { price, quote };
 }
 
-export async function createRide(db, { user, profile, category, pickup, destination, destinationName = "", route, shownAmount, paymentMethod }) {
+export async function createRide(db, {
+  user, profile, category, pickup, destination, destinationName = "", route, shownAmount, paymentMethod,
+  pricingRuleId = null, routeId = null, routeDirection = "", fareBreakdown = null, routeSource = "",
+  originPlaceId = null, destinationPlaceId = null,
+}) {
   assertLiveService();
   const bookingRef = doc(collection(db, "bookings")), lockRef = doc(db, "booking_locks", user.uid);
   const ref = genRef("CMT"), pin = genPin();
   // A per-user lock makes double taps safe. It also remembers an unpaid
   // cancellation fee, which is added to the passenger's next ride.
-  const { price, quote } = await freshQuote(db, category, pickup, destination, route, shownAmount);
+  const { price, quote } = await freshQuote(db, {
+    category, from: pickup, to: destination, route, shownAmount, pricingRuleId, routeId,
+  });
+  const fees = price ? feeTerms(price) : quote.fees;
   const total = await runTransaction(db, async (tx) => {
     const lock = await tx.get(lockRef);
     if (lock.exists() && lock.data().status === "active") throw new Error("You already have an active booking. Complete or cancel it first.");
@@ -39,9 +77,12 @@ export async function createRide(db, { user, profile, category, pickup, destinat
     tx.set(bookingRef, {
       ref, passengerId: user.uid, passengerName: profile?.fullName || "", passengerPhone: profile?.phone || "", category, isDelivery: false,
       pickup, destination, destinationName, distanceKm: quote.km, etaMinutes: quote.mins,
-      fare: quote.amount, commission: quote.commission, fees: feeTerms(price), carriedFee,
+      fare: quote.amount, commission: quote.commission, fees, carriedFee,
       status: "requested", pin: null, driverId: null, driverName: "", driverPhone: "", driverPlate: "", driverPhoto: "",
       paymentMethod, paymentStatus: "pending", createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      ...(pricingRuleId ? { pricingRuleId } : {}),
+      ...(routeId ? { routeId, routeDirection, originPlaceId, destinationPlaceId, routeSource } : {}),
+      ...(fareBreakdown ? { fareBreakdown } : {}),
     });
     tx.set(lockRef, { passengerId: user.uid, bookingId: bookingRef.id, status: "active", feeDue: 0, createdAt: serverTimestamp() });
     tx.set(doc(db, "booking_pins", bookingRef.id), { bookingId: bookingRef.id, passengerId: user.uid, pin, createdAt: serverTimestamp() });
@@ -65,12 +106,17 @@ export async function cancelRide(db, { user, bookingId, expectedFee }) {
   });
 }
 
-export async function createDelivery(db, { user, profile, collectionPoint, destination, collectionName = "", destinationName = "", parcel, route, shownAmount, paymentMethod, reference = "", photo = {}, proof = {} }) {
+export async function createDelivery(db, {
+  user, profile, collectionPoint, destination, collectionName = "", destinationName = "", parcel, route, shownAmount,
+  paymentMethod, reference = "", photo = {}, proof = {}, pricingRuleId = null, fareBreakdown = null, routeSource = "",
+}) {
   assertLiveService();
   const parcelCategory = parcel.category || "general", parcelSize = parcel.size || "medium";
   const deliveryRef = doc(collection(db, "deliveries")), lockRef = doc(db, "delivery_locks", user.uid), paymentRef = doc(collection(db, "payments"));
   const ref = genRef("DLV"), pin = genPin();
-  const { quote } = await freshQuote(db, "delivery", collectionPoint, destination, route, shownAmount);
+  const { quote } = await freshQuote(db, {
+    category: "delivery", from: collectionPoint, to: destination, route, shownAmount, pricingRuleId,
+  });
   await runTransaction(db, async (tx) => {
     const lock = await tx.get(lockRef);
     if (lock.exists() && lock.data().status === "active") throw new Error("You already have an active delivery. Complete or cancel it first.");
@@ -83,6 +129,9 @@ export async function createDelivery(db, { user, profile, collectionPoint, desti
       status: "pending", driverId: null, driverName: "", paymentMethod, paymentReference: reference,
       paymentProofUrl: proof.url || "", paymentProofPublicId: proof.publicId || "", paymentStatus: "pending",
       createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      ...(pricingRuleId ? { pricingRuleId } : {}),
+      ...(fareBreakdown ? { fareBreakdown } : {}),
+      ...(routeSource ? { routeSource } : {}),
     });
     tx.set(lockRef, { passengerId: user.uid, deliveryId: deliveryRef.id, status: "active", createdAt: serverTimestamp() });
     tx.set(doc(db, "delivery_pins", deliveryRef.id), { deliveryId: deliveryRef.id, passengerId: user.uid, pin, createdAt: serverTimestamp() });

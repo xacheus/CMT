@@ -35,6 +35,7 @@ const AdminBookings = lazy(() => import("./pages/Admin").then((m) => ({ default:
 const AdminDeliveries = lazy(() => import("./pages/Admin").then((m) => ({ default: m.AdminDeliveries })));
 const AdminPayments = lazy(() => import("./pages/Admin").then((m) => ({ default: m.AdminPayments })));
 const AdminPricing = lazy(() => import("./pages/Admin").then((m) => ({ default: m.AdminPricing })));
+const AdminLocations = lazy(() => import("./pages/AdminLocations"));
 const AdminNotifications = lazy(() => import("./pages/Admin").then((m) => ({ default: m.AdminNotifications })));
 const AdminReports = lazy(() => import("./pages/Admin").then((m) => ({ default: m.AdminReports })));
 const AdminSupport = lazy(() => import("./pages/Admin").then((m) => ({ default: m.AdminSupport })));
@@ -94,6 +95,7 @@ function App() {
     <Route path="/admin/deliveries" element={guard(["admin"], <AdminDeliveries />)} />
     <Route path="/admin/payments" element={guard(["admin"], <AdminPayments />)} />
     <Route path="/admin/pricing" element={guard(["admin"], <AdminPricing />)} />
+    <Route path="/admin/locations" element={guard(["admin"], <AdminLocations />)} />
     <Route path="/admin/notifications" element={guard(["admin"], <AdminNotifications />)} />
     <Route path="/admin/reports" element={guard(["admin"], <AdminReports />)} />
     <Route path="/admin/support" element={guard(["admin"], <AdminSupport />)} />

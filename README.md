@@ -143,9 +143,29 @@ Brevo is the primary transactional email provider. The backend sends branded OTP
 
 ## Maps and push notifications
 
-- Set `VITE_GOOGLE_MAPS_API_KEY` for Google Maps, Places, and Directions. Without it, the app uses the OpenStreetMap fallback.
+- Set `VITE_GOOGLE_MAPS_API_KEY` for Google Maps autocomplete, place details and the **Routes API** (`routes.googleapis.com/directions/v2:computeRoutes`), which calculates real road routes, distances and travel times. Enable Maps JavaScript API, Places API and Routes API on the key. This is a public browser key (never a private key).
+- When Google Routes cannot be used, the app tries Google Directions and then a real OpenStreetMap road-routing provider. It **never** substitutes a straight-line distance or invented travel time: if no road route exists, no fare is shown and booking is disabled.
 - Set `VITE_FCM_VAPID_KEY` and enable Cloud Messaging in Firebase. The passenger/driver/admin Notifications page has an explicit **Enable push** opt-in. `public/firebase-messaging-sw.js` handles background messages.
-- FCM is optional; in-app Firestore notifications work without it.
+- FCM is optional; in-app notifications work without it.
+
+## Chama Boma operating area and inter-town routes
+
+The initial local operating area is **Chama Boma Town Centre, Chama District, Zambia** (OSM town node `-11.2163888, 33.1586173`, 4 km local radius). The 24 wards of Chama District are deliberately **not** loaded as town locations, and Matumbo/Lundazi are separate inter-town destinations — never Chama Boma neighbourhoods.
+
+Two bidirectional routes are available in passenger pickup and destination search:
+
+1. Chama Boma ↔ Matumbo (`chama-boma-matumbo`)
+2. Chama Boma ↔ Lundazi (`chama-boma-lundazi`)
+
+Structured directory collections (`service_areas`, `places`, `landmarks`, `place_aliases`, `routes`, `pricing_rules`, `fixed_route_fares`, `route_status`, plus `route_error_logs` for failed calculations) are readable by signed-in users and writable only by administrators. Verified baseline coordinates include source/verification details in `src/lib/locationData.js`; **no road distances, travel times or confirmed fares are stored in code**.
+
+**Admin → Locations & routes** lets an administrator:
+
+- Initialize the verified directory into Firestore (idempotent; never overwrites custom pricing, route status or calculated road data).
+- Edit the Chama Boma operating area; add, edit, verify, deactivate and photograph (via Cloudinary) local places and landmarks; manage aliases and local place names.
+- Manage the Matumbo and Lundazi destination records; activate or temporarily suspend either route with a reason.
+- Calculate real road distances and estimated travel times in **both directions** and review unavailable-route errors.
+- Configure the four separate pricing groups — `local_chama_boma`, `chama_matumbo`, `chama_lundazi`, `parcel_delivery` — including base/minimum/per-km rates, vehicle-category multipliers, waiting and cancellation charges, optional fixed route fares and promotional discounts.
 
 ## Vercel
 
@@ -174,7 +194,7 @@ vercel --prod
 
 ## Data and security notes
 
-Collections include `users`, `drivers`, `vehicles`, `bookings`, `deliveries`, `driver_locations`, `payments`, `wallets`, `wallet_transactions`, `withdrawals`, `ratings`, `notifications`, `support_tickets`, `complaints`, `promotions`, `pricing_rules`, `service_areas`, `payment_settings`, `audit_logs`, server-only `email_otps`/`email_deliveries`, plus private `booking_pins`/`delivery_pins` and duplicate-prevention lock collections.
+Collections include `users`, `drivers`, `vehicles`, `bookings`, `deliveries`, `driver_locations`, `payments`, `wallets`, `wallet_transactions`, `withdrawals`, `ratings`, `notifications`, `support_tickets`, `complaints`, `promotions`, `pricing_rules`, `service_areas`, `payment_settings`, `audit_logs`, the location/route directory (`places`, `landmarks`, `place_aliases`, `routes`, `fixed_route_fares`, `route_status`, `route_error_logs`), server-only `email_otps`/`email_deliveries`, plus private `booking_pins`/`delivery_pins` and duplicate-prevention lock collections.
 
 - Users cannot assign their own admin role or change their own role/status except soft-deleting their account.
 - Full driver identity/payment documents are readable only by that driver and admins.
@@ -189,7 +209,7 @@ Collections include `users`, `drivers`, `vehicles`, `bookings`, `deliveries`, `d
 
 ## Fares, fees and driver balances
 
-The formulas are in `src/lib/money.js`; `src/lib/trips.js` holds the writes that move a trip or money. `firestore.rules` recomputes fares and commission from the saved pricing, so a changed browser request is refused. **The rules contain a copy of the default prices and formulas: change both files together.** `functions/emailFunctions.js` has its own copy of the waiting-fee formula.
+The formulas are in `src/lib/money.js`, the directory-based quote engine in `src/lib/pricing.js`, and `src/lib/trips.js` holds the writes that move a trip or money. `firestore.rules` recomputes fares and commission from the saved route-specific pricing (including fixed route fares, promotions and route suspension), so a changed browser request is refused. **The rules contain a copy of the default prices and formulas: change both files together.** `functions/emailFunctions.js` has its own copy of the waiting-fee formula.
 
 - **Fare:** base + distance + time, at least the minimum fare. Commission is a percentage of the fare.
 - **Waiting:** charged per whole minute after the free minutes, from the driver's arrival to the trip start. It goes to the driver in full.
