@@ -6,7 +6,18 @@ import { useFirestoreCollection, useFirestoreDocument } from "../lib/firestoreDa
 import { dataSaverState, isLowData, setDataSaverOverride, watchDataSaver } from "../lib/network";
 import ConnectionStatus from "./ConnectionStatus";
 import PageErrorBoundary from "./PageErrorBoundary";
-import { prefetchLikelyRoutes } from "../lib/prefetch.js";
+import { prefetchLikelyRoutes, prefetchRoute } from "../lib/prefetch.js";
+
+/**
+ * Warm the chunk behind a nav link when the pointer hovers it or the
+ * keyboard focuses it, so the click that follows feels instant. Runs only
+ * when prefetching is allowed (never in data-saver mode or on 2G/3G) and
+ * at most once per route per session — see src/lib/prefetch.js.
+ */
+const prefetchOnHover = (to) => ({
+  onMouseEnter: () => prefetchRoute(to),
+  onFocus: () => prefetchRoute(to),
+});
 
 export function Logo({ light }) {
   // Transparent SVG lockup (CMT letters + full-name pill + tagline). The old
@@ -41,7 +52,7 @@ export function Header() {
       {/* Desktop link bar (hidden on mobile — bottom navigation takes over —
           and hidden for admins on desktop, where the sidebar is primary). */}
       <nav className="nav" aria-label="Primary">
-        {links.map(([to, label, Icon]) => <NavLink key={to} to={to} end={to === "/" || to === "/admin" || to === "/driver"}><Icon size={17} /> {label}</NavLink>)}
+        {links.map(([to, label, Icon]) => <NavLink key={to} to={to} end={to === "/" || to === "/admin" || to === "/driver"} {...prefetchOnHover(to)}><Icon size={17} /> {label}</NavLink>)}
       </nav>
       <div className="header-actions">
         {user ? <>
@@ -62,7 +73,7 @@ export function Header() {
 function AdminSidebar() {
   return <aside className="admin-sidebar" aria-label="Admin sections">
     <p className="admin-sidebar-title">CMT Administration</p>
-    {ADMIN_LINKS.map(([to, label, Icon]) => <NavLink key={to} to={to} end={to === "/admin"}><Icon size={17} /> {label}</NavLink>)}
+    {ADMIN_LINKS.map(([to, label, Icon]) => <NavLink key={to} to={to} end={to === "/admin"} {...prefetchOnHover(to)}><Icon size={17} /> {label}</NavLink>)}
   </aside>;
 }
 
@@ -87,7 +98,7 @@ export function BottomNav() {
     return location.pathname === to || location.pathname.startsWith(`${to}/`);
   };
   const tab = ([to, label, Icon]) => (
-    <NavLink key={to} to={to} className={isActive(to) ? "bottom-tab active" : "bottom-tab"} aria-current={isActive(to) ? "page" : undefined}>
+    <NavLink key={to} to={to} className={isActive(to) ? "bottom-tab active" : "bottom-tab"} aria-current={isActive(to) ? "page" : undefined} {...prefetchOnHover(to)}>
       <Icon size={21} aria-hidden="true" /><span>{label}</span>
     </NavLink>
   );
@@ -114,7 +125,7 @@ export function BottomNav() {
     {moreOpen && role === "admin" && <div className="more-sheet-backdrop" role="dialog" aria-modal="true" aria-label="More admin sections" onClick={(e) => { if (e.target === e.currentTarget) setMoreOpen(false); }}>
       <div className="more-sheet">
         <div className="row-between"><h2>All admin sections</h2><button className="icon-btn" onClick={() => setMoreOpen(false)} aria-label="Close"><X size={20} /></button></div>
-        <div className="more-grid">{ADMIN_LINKS.map(([to, label, Icon]) => <NavLink key={to} to={to} end={to === "/admin"} onClick={() => setMoreOpen(false)}><Icon size={18} /> {label}</NavLink>)}</div>
+        <div className="more-grid">{ADMIN_LINKS.map(([to, label, Icon]) => <NavLink key={to} to={to} end={to === "/admin"} onClick={() => setMoreOpen(false)} {...prefetchOnHover(to)}><Icon size={18} /> {label}</NavLink>)}</div>
       </div>
     </div>}
   </>;
