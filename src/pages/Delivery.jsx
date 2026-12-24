@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { doc, getDoc } from "firebase/firestore";
-import { db } from "../lib/firebase";
+import { db } from "../lib/firestore";
 import { useAuth } from "../context/AuthContext";
 import { clearSettingsCache, fmtZMW, getPricingRules, getPaymentSettings, getServiceAreas, notify, PAYMENT_METHODS } from "../lib/domain";
 import { canResubmitDeliveryPayment, inServiceArea, missingPaymentDetail, priceFor, quoteTrip } from "../lib/money";

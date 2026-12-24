@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { addDoc, collection, doc, getDocs, query, serverTimestamp, setDoc, updateDoc, where } from "firebase/firestore";
+import { addDoc, collection, doc, getDocs, limit, query, serverTimestamp, setDoc, startAfter, updateDoc, where } from "firebase/firestore";
 import { useLocation, useNavigate } from "react-router-dom";
-import { db } from "../lib/firebase";
+import { db } from "../lib/firestore";
 import { useAuth } from "../context/AuthContext";
 import { CATEGORIES, getPricingRules, clearSettingsCache, getServiceAreas, fmtZMW, notify, getPaymentSettings, PAYMENT_METHODS } from "../lib/domain";
 import { canSubmitPayment, cancellationCharge, inServiceArea, missingPaymentDetail, PASSENGER_CANCELLABLE, priceFor, quoteTrip, rideTotal, waitingFee } from "../lib/money";
@@ -15,13 +15,14 @@ import { MapPin, Navigation, X, Star, CreditCard, History, Wallet, LifeBuoy, Bel
 import { CHAMA_TOWN as CHAMA } from "../lib/geo";
 import PushToggle from "../components/PushToggle";
 import { useAsyncData, useFirestoreCollection, useFirestoreDocument } from "../lib/firestoreData";
-import { isLowData } from "../lib/network";
+import { isLowData, useLowData } from "../lib/network";
 
 const ACTIVE = ["requested", "accepted", "arriving_at_pickup", "arrived_at_pickup", "in_progress"];
 const byNewest = (a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0);
 
 export default function PassengerHome() {
   const { user, profile } = useAuth(); const navigate = useNavigate(); const location = useLocation();
+  const lowData = useLowData();
   // Bottom-nav "Book" tab lands here: bring the booking form into view.
   useEffect(() => { if (location.hash === "#book") document.getElementById("book")?.scrollIntoView({ behavior: "smooth", block: "start" }); }, [location.hash]);
   const [cat, setCat] = useState("car");
@@ -44,7 +45,7 @@ export default function PassengerHome() {
   // does, the assigned driver's single doc is tracked separately below) and is
   // paused in data-saver mode -- otherwise every GPS write by every online
   // driver is downloaded by every passenger with this page open.
-  const driverLocations = useFirestoreCollection("driver_locations", [["isOnline", "==", true]], { enabled: !!user && !hasActiveBooking && !isLowData(), limitTo: 30 });
+  const driverLocations = useFirestoreCollection("driver_locations", [["isOnline", "==", true]], { enabled: !!user && !hasActiveBooking && !lowData, limitTo: 30 });
   const savedAddresses = useAsyncData(async () => {
     if (!user) return [];
     const snap = await getDocs(query(collection(db, "saved_addresses"), where("userId", "==", user.uid)));
@@ -243,11 +244,27 @@ export function SupportPage() {
   return <div className="page"><h1><LifeBuoy size={24} /> Support</h1><SuccessBox msg={msg} /><ErrorBox msg={err} /><div className="card" style={{ maxWidth: 560 }}><div className="form"><label>Request type<select value={f.type} onChange={(e) => setF({ ...f, type: e.target.value })}><option value="support">Support request</option><option value="complaint">Complaint</option></select></label><label>Subject<input value={f.subject} onChange={(e) => setF({ ...f, subject: e.target.value })} /></label><label>Message<textarea rows={4} value={f.message} onChange={(e) => setF({ ...f, message: e.target.value })} /></label><button className="btn primary" onClick={send}>Submit ticket</button></div></div><div className="card" style={{ maxWidth: 560 }}><h3><Phone size={16} /> Need urgent help?</h3><p className="muted">For an emergency, contact the local emergency services first. CMT support can then investigate the trip or delivery.</p></div></div>;
 }
 
+const NOTIFICATION_PAGE = 50;
+
 export function NotificationsPage() {
   const { user } = useAuth();
-  const request = useFirestoreCollection("notifications", [["userId", "==", user?.uid]], { enabled: !!user, orderBy: ["createdAt", "desc"], limitTo: 100 });
-  const [err, setErr] = useState("");
-  const rows = [...request.rows].sort(byNewest);
+  // Same bounded query as the header badge, so both share one Firestore
+  // listener. Older notifications are fetched only when explicitly requested.
+  const request = useFirestoreCollection("notifications", [["userId", "==", user?.uid]], { enabled: !!user, orderBy: ["createdAt", "desc"], limitTo: NOTIFICATION_PAGE });
+  const [older, setOlder] = useState([]), [loadingOlder, setLoadingOlder] = useState(false), [hasMore, setHasMore] = useState(false), [err, setErr] = useState("");
+  useEffect(() => { if (request.rows.length === NOTIFICATION_PAGE) setHasMore(true); }, [request.rows.length]);
+  const rows = [...request.rows, ...older.filter((o) => !request.rows.some((r) => r.id === o.id))].sort(byNewest);
+  const lastRow = rows[rows.length - 1];
+  const loadOlder = async () => {
+    if (!user || !lastRow?.createdAt) return;
+    setLoadingOlder(true); setErr("");
+    try {
+      const snap = await getDocs(query(collection(db, "notifications"), where("userId", "==", user.uid), orderBy("createdAt", "desc"), startAfter(lastRow.createdAt), limit(NOTIFICATION_PAGE)));
+      const fetched = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      setOlder((current) => [...current, ...fetched.filter((n) => !current.some((c) => c.id === n.id))]);
+      setHasMore(fetched.length === NOTIFICATION_PAGE);
+    } catch (error) { setErr(error.message); } finally { setLoadingOlder(false); }
+  };
   const markRead = async (id) => { setErr(""); try { await updateDoc(doc(db, "notifications", id), { read: true }); } catch (error) { setErr(error.message); } };
-  return <div className="page"><h1><Bell size={24} /> Notifications</h1><PushToggle /><ErrorBox msg={err} /><ErrorBox msg={request.error} onRetry={request.retry} />{request.loading ? <p className="muted" role="status">Loading notifications…</p> : request.error ? null : rows.length === 0 ? <Empty title="No notifications" /> : rows.map((n) => <div key={n.id} className="card notif"><b>{n.title}</b><p>{n.body}</p><small className="muted">{fmtDate(n.createdAt)}</small>{!n.read && <button className="link" onClick={() => markRead(n.id)}>Mark read</button>}</div>)}</div>;
+  return <div className="page"><h1><Bell size={24} /> Notifications</h1><PushToggle /><ErrorBox msg={err} /><ErrorBox msg={request.error} onRetry={request.retry} />{request.loading ? <p className="muted" role="status">Loading notifications…</p> : request.error ? null : rows.length === 0 ? <Empty title="No notifications" /> : <>{rows.map((n) => <div key={n.id} className="card notif"><b>{n.title}</b><p>{n.body}</p><small className="muted">{fmtDate(n.createdAt)}</small>{!n.read && <button className="link" onClick={() => markRead(n.id)}>Mark read</button>}</div>)}{hasMore && <button className="btn ghost block" onClick={loadOlder} disabled={loadingOlder}>{loadingOlder ? <Spinner /> : "Load older notifications"}</button>}</>}</div>;
 }

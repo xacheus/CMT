@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { addDoc, collection, deleteDoc, doc, getDoc, getDocs, runTransaction, serverTimestamp, setDoc, updateDoc, writeBatch } from "firebase/firestore";
-import { db } from "../lib/firebase";
+import { db } from "../lib/firestore";
 import { useAuth } from "../context/AuthContext";
 import { DEFAULT_PRICING, DEFAULT_PAYMENT_SETTINGS, PAYMENT_METHODS, clearSettingsCache, fmtZMW, getPaymentSettings, getPricingRules, audit } from "../lib/domain";
 import { DEFAULT_SERVICE_AREA, CHAMA_TOWN } from "../lib/geo";
@@ -8,14 +8,19 @@ import MapView from "../components/MapView";
 import { driverBalance, driverEarning, priceFor, recordedRevenue, rideTotal, waitingFee } from "../lib/money";
 import { adminCancelTrip, recordSettlement, refundPayment, reviewPayment, reviewWithdrawal, waiveCancellationFee } from "../lib/trips";
 import { testBrevoEmail, brevoConfigStatus } from "../lib/email";
-import { deleteFromCloudinary, uploadToCloudinary, FOLDERS, optimized } from "../lib/cloudinary";
+import { deleteFromCloudinary, uploadToCloudinary, FOLDERS } from "../lib/cloudinary";
+import { optimized } from "../lib/media.js";
+import { useLowData } from "../lib/network";
 import { Badge, Empty, ErrorBox, SuccessBox, Spinner, statusTone, fmtDate } from "../components/ui";
 import { Users, Car, Package, Wallet, CreditCard, Tag, Megaphone, BarChart3, ScrollText, ShieldCheck, Search, Download, CheckCircle2, XCircle, Eye, FileCheck, LifeBuoy, MapPin, Plus, Trash2 } from "lucide-react";
 import { useAsyncData, useFirestoreCollection } from "../lib/firestoreData";
 
-function useCollection(name) {
-  return useFirestoreCollection(name);
+function useCollection(name, options = {}) {
+  return useFirestoreCollection(name, [], options);
 }
+// Display-only logs and messages grow without bound; stream only the newest
+// page so an administrator's browser does not download the entire history.
+const RECENT_PAGE = { orderBy: ["createdAt", "desc"], limitTo: 100 };
 const sorted = (rows) => [...rows].sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
 const dateOf = (value) => value?.toDate ? value.toDate() : value ? new Date(value) : null;
 const activeStatuses = ["requested", "accepted", "arriving_at_pickup", "arrived_at_pickup", "in_progress"];
@@ -124,7 +129,7 @@ export function AdminUsers() {
 }
 
 export function AdminDrivers() {
-  const { user } = useAuth(); const { rows, error, loading, retry } = useCollection("drivers"); const { term, setTerm, filtered } = useSearch(rows, ["fullName", "email", "phone", "plate", "verificationStatus"]);
+  const { user } = useAuth(); const lowData = useLowData(); const { rows, error, loading, retry } = useCollection("drivers"); const { term, setTerm, filtered } = useSearch(rows, ["fullName", "email", "phone", "plate", "verificationStatus"]);
   const [selected, setSelected] = useState(null), [msg, setMsg] = useState(""), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
   const review = async (status) => {
     if (!selected) return; if (["rejected", "suspended", "deactivated"].includes(status) && !confirm(`Mark this driver ${status}?`)) return;
@@ -149,7 +154,7 @@ export function AdminDrivers() {
   };
   return <div className="page"><h1><FileCheck size={25} /> Driver management</h1><ErrorBox msg={error} onRetry={retry} /><SuccessBox msg={msg} /><ErrorBox msg={err} /><SearchInput value={term} onChange={setTerm} placeholder="Search drivers, plates or status" />
     {loading ? <p className="muted" role="status">Loading drivers…</p> : error ? null : filtered.length === 0 ? <Empty title="No drivers found" hint="Try a different search or check back later." /> : <div className="table-wrap"><table><thead><tr><th>Driver</th><th>Category / plate</th><th>Verification</th><th>Rating</th><th>Documents</th><th>Review</th></tr></thead><tbody>{filtered.map((d) => <tr key={d.id}><td><b>{d.fullName}</b><small>{d.email} · {d.phone}</small></td><td>{d.category}<br />{d.plate || "No plate"}</td><td><Badge tone={statusTone(d.verificationStatus)}>{d.verificationStatus}</Badge></td><td>{d.rating || "—"} ({d.ratingCount || 0})</td><td>{d.licenceDocUrl ? <a href={d.licenceDocUrl} target="_blank" rel="noreferrer">Licence / ID</a> : "—"}{d.vehiclePhotoUrl && <> · <a href={d.vehiclePhotoUrl} target="_blank" rel="noreferrer">Vehicle</a></>}</td><td><button className="btn ghost sm" onClick={() => { setSelected(d); setErr(""); setMsg(""); }}>Review</button></td></tr>)}</tbody></table></div>}
-    {selected && <Modal title={`Review ${selected.fullName}`} err={err} msg={msg} onClose={() => setSelected(null)}><div className="driver-review"><p><b>National ID:</b> {selected.nationalId || "—"}</p><p><b>Licence:</b> {selected.licenceNo || "—"}</p><p><b>Emergency contact:</b> {selected.emergencyContact || "—"}</p>{selected.profilePhotoUrl && <img className="review-photo" src={optimized(selected.profilePhotoUrl, 300)} alt="Driver profile" loading="lazy" decoding="async" />}{selected.licenceDocUrl && <a className="btn secondary" href={selected.licenceDocUrl} target="_blank" rel="noreferrer"><Eye size={15} /> Open verification document</a>}<div className="row">{["approved", "under_review", "rejected", "suspended", "deactivated"].map((s) => <button key={s} className={s === "approved" ? "btn primary sm" : "btn ghost sm"} onClick={() => review(s)} disabled={busy}>{s.replaceAll("_", " ")}</button>)}</div><h3>Vehicle verification</h3><div className="row"><button className="btn primary sm" onClick={() => reviewVehicle("approved")}>Approve vehicle</button><button className="btn danger-ghost sm" onClick={() => reviewVehicle("rejected")}>Reject vehicle</button></div></div></Modal>}
+    {selected && <Modal title={`Review ${selected.fullName}`} err={err} msg={msg} onClose={() => setSelected(null)}><div className="driver-review"><p><b>National ID:</b> {selected.nationalId || "—"}</p><p><b>Licence:</b> {selected.licenceNo || "—"}</p><p><b>Emergency contact:</b> {selected.emergencyContact || "—"}</p>{selected.profilePhotoUrl && <img className="review-photo" src={optimized(selected.profilePhotoUrl, lowData ? 160 : 300)} alt="Driver profile" loading="lazy" decoding="async" />}{selected.licenceDocUrl && <a className="btn secondary" href={selected.licenceDocUrl} target="_blank" rel="noreferrer"><Eye size={15} /> Open verification document</a>}<div className="row">{["approved", "under_review", "rejected", "suspended", "deactivated"].map((s) => <button key={s} className={s === "approved" ? "btn primary sm" : "btn ghost sm"} onClick={() => review(s)} disabled={busy}>{s.replaceAll("_", " ")}</button>)}</div><h3>Vehicle verification</h3><div className="row"><button className="btn primary sm" onClick={() => reviewVehicle("approved")}>Approve vehicle</button><button className="btn danger-ghost sm" onClick={() => reviewVehicle("rejected")}>Reject vehicle</button></div></div></Modal>}
   </div>;
 }
 
@@ -217,8 +222,8 @@ export function AdminPricing() {
     setBusy(true); setErr("");
     try { await setDoc(doc(db, "pricing_rules", "default"), { ...pricing, updatedBy: user.uid, updatedAt: serverTimestamp() }, { merge: true }); await setDoc(doc(db, "payment_settings", "default"), { ...settings, updatedBy: user.uid, updatedAt: serverTimestamp() }, { merge: true }); await audit(user.uid, "pricing.payment_settings.updated", "settings", "default", { pricing: true, paymentSettings: true }); clearSettingsCache(); setMsg("Pricing and payment settings saved. New bookings use these rules."); } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
-  const changeArea = async (action, row, write) => { setErr(""); try { await write(); await audit(user.uid, `service_area.${action}`, "service_areas", row.id, { name: row.name }); setMsg(`Service area ${action}.`); } catch (e) { setErr(e.message); } };
-  const addArea = async () => { setErr(""); if (!area.name.trim() || !(Number(area.radiusKm) > 0) || area.lat === "" || area.lng === "") return setErr("Enter a name, latitude, longitude and radius."); try { await addDoc(collection(db, "service_areas"), { ...area, lat: Number(area.lat), lng: Number(area.lng), radiusKm: Number(area.radiusKm), active: true, createdAt: serverTimestamp() }); await audit(user.uid, "service_area.created", "service_areas", area.name, area); setMsg("Service area added."); } catch (e) { setErr(e.message); } };
+  const changeArea = async (action, row, write) => { setErr(""); try { await write(); await audit(user.uid, `service_area.${action}`, "service_areas", row.id, { name: row.name }); clearSettingsCache(); setMsg(`Service area ${action}.`); } catch (e) { setErr(e.message); } };
+  const addArea = async () => { setErr(""); if (!area.name.trim() || !(Number(area.radiusKm) > 0) || area.lat === "" || area.lng === "") return setErr("Enter a name, latitude, longitude and radius."); try { await addDoc(collection(db, "service_areas"), { ...area, lat: Number(area.lat), lng: Number(area.lng), radiusKm: Number(area.radiusKm), active: true, createdAt: serverTimestamp() }); await audit(user.uid, "service_area.created", "service_areas", area.name, area); clearSettingsCache(); setMsg("Service area added."); } catch (e) { setErr(e.message); } };
   return <div className="page"><h1><Tag size={25} /> Pricing &amp; payment settings</h1><ErrorBox msg={dataError} onRetry={retryData} />{dataLoading && <p className="muted" role="status">Loading pricing and payment settings…</p>}<ErrorBox msg={err} /><SuccessBox msg={msg} />
     <div className="card"><h2>Category pricing (ZMW)</h2><div className="table-wrap"><table><thead><tr><th>Category</th><th>Base</th><th>Per km</th><th>Per minute</th><th>Minimum</th><th>Free waiting (min)</th><th>Waiting / min</th><th>Cancellation</th><th>Commission %</th></tr></thead><tbody>{Object.keys(pricing).filter((k) => ["car", "moto", "bicycle", "delivery"].includes(k)).map((cat) => <tr key={cat}><td><b>{cat}</b></td>{[["baseFare", "Base"], ["perKm", "Km"], ["perMinute", "Minute"], ["minimumFare", "Minimum"], ["freeWaitingMinutes", "Free waiting"], ["waitingPerMinute", "Waiting"], ["cancellationFee", "Cancellation"], ["commissionRate", "Commission"]].map(([key]) => <td key={key}><input className="table-input" type="number" min="0" step={key === "freeWaitingMinutes" ? "1" : "0.01"} value={pricing[cat]?.[key] ?? 0} onChange={(e) => field(cat, key, e.target.value)} /></td>)}</tr>)}</tbody></table></div><p className="muted">Commission is stored as a decimal (0.15 = 15%). Existing bookings keep their quoted fare. Waiting and cancellation charges apply to rides only.</p></div>
     <div className="card"><h2>Manual payment instructions</h2><p className="muted">Only enter real CMT merchant details here. Private credentials must never be stored in the browser or Firestore.</p><div className="form"><label>Currency<input value={settings.currency} onChange={(e) => setSettings({ ...settings, currency: e.target.value })} /></label>{PAYMENT_METHODS.map((m) => <label key={m}>{m.replaceAll("_", " ")} instructions<textarea rows={2} value={settings.instructions?.[m] || ""} onChange={(e) => setSettings({ ...settings, instructions: { ...settings.instructions, [m]: e.target.value } })} /></label>)}<label className="check"><input type="checkbox" checked={!!settings.requireProof} onChange={(e) => setSettings({ ...settings, requireProof: e.target.checked })} /> Require payment proof</label><label className="check"><input type="checkbox" checked={!!settings.requireReference} onChange={(e) => setSettings({ ...settings, requireReference: e.target.checked })} /> Require payment reference</label><button className="btn primary" onClick={save} disabled={busy || dataLoading || !!dataError}>{busy ? <Spinner /> : "Save all settings & audit"}</button></div></div>
@@ -230,7 +235,7 @@ export function AdminPricing() {
 
 export function AdminNotifications() {
   const { user } = useAuth(); const [form, setForm] = useState({ audience: "all", title: "", body: "" }), [banner, setBanner] = useState(null), [msg, setMsg] = useState(""), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
-  const banners = useCollection("promotions");
+  const banners = useCollection("promotions", RECENT_PAGE);
   const send = async () => {
     if (!form.title.trim() || !form.body.trim()) return setErr("Title and message are required.");
     setBusy(true); setErr("");
@@ -287,7 +292,7 @@ export function AdminReports() {
 }
 
 export function AdminSupport() {
-  const { user } = useAuth(); const tickets = useCollection("support_tickets"), complaints = useCollection("complaints");
+  const { user } = useAuth(); const tickets = useCollection("support_tickets", RECENT_PAGE), complaints = useCollection("complaints", RECENT_PAGE);
   const dataError = tickets.error || complaints.error, dataLoading = tickets.loading || complaints.loading;
   const retryData = () => { tickets.retry(); complaints.retry(); };
   const [msg, setMsg] = useState(""), [err, setErr] = useState("");
@@ -307,12 +312,13 @@ export function AdminDeliveries() {
 }
 
 export function AdminAudit() {
-  const { rows, error, loading, retry } = useCollection("audit_logs"); const { term, setTerm, filtered } = useSearch(rows, ["action", "targetType", "targetId", "adminUid"]);
-  return <div className="page"><h1><ScrollText size={25} /> Administrator audit log</h1><ErrorBox msg={error} onRetry={retry} /><SearchInput value={term} onChange={setTerm} placeholder="Search action, record or administrator" />{loading ? <p className="muted" role="status">Loading audit log…</p> : error ? null : filtered.length === 0 ? <Empty title="No audit events found" hint="Try a different search." /> : <div className="table-wrap"><table><thead><tr><th>Date</th><th>Administrator</th><th>Action</th><th>Record</th><th>Details</th></tr></thead><tbody>{sorted(filtered).map((a) => <tr key={a.id}><td>{fmtDate(a.createdAt)}</td><td>{a.adminUid}</td><td><code>{a.action}</code></td><td>{a.targetType}/{a.targetId}</td><td><pre>{JSON.stringify(a.details || {}, null, 2)}</pre></td></tr>)}</tbody></table></div>}</div>;
+  const { rows, error, loading, retry } = useCollection("audit_logs", RECENT_PAGE); const { term, setTerm, filtered } = useSearch(rows, ["action", "targetType", "targetId", "adminUid"]);
+  return <div className="page"><h1><ScrollText size={25} /> Administrator audit log</h1><ErrorBox msg={error} onRetry={retry} /><p className="muted">Showing the newest {rows.length} audit events.</p><SearchInput value={term} onChange={setTerm} placeholder="Search action, record or administrator" />{loading ? <p className="muted" role="status">Loading audit log…</p> : error ? null : filtered.length === 0 ? <Empty title="No audit events found" hint="Try a different search." /> : <div className="table-wrap"><table><thead><tr><th>Date</th><th>Administrator</th><th>Action</th><th>Record</th><th>Details</th></tr></thead><tbody>{sorted(filtered).map((a) => <tr key={a.id}><td>{fmtDate(a.createdAt)}</td><td>{a.adminUid}</td><td><code>{a.action}</code></td><td>{a.targetType}/{a.targetId}</td><td><pre>{JSON.stringify(a.details || {}, null, 2)}</pre></td></tr>)}</tbody></table></div>}</div>;
 }
 
 export function AdminFleet() {
-  const locations = useCollection("driver_locations");
+  const lowData = useLowData();
+  const locations = useFirestoreCollection("driver_locations", [["isOnline", "==", true]], { limitTo: lowData ? 20 : 100 });
   const drivers = useCollection("drivers");
   const online = locations.rows.filter((d) => d.isOnline && d.lat != null);
   const nameOf = (uid) => drivers.rows.find((d) => d.id === uid)?.fullName || uid;

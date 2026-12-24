@@ -1,6 +1,5 @@
 import { initializeApp } from "firebase/app";
 import { getAuth } from "firebase/auth";
-import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager } from "firebase/firestore";
 
 export const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || "AIzaSyC-j51pp64XIRtJ2WkBR58gzo1gRdT_6JA",
@@ -13,22 +12,8 @@ export const firebaseConfig = {
 export const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 
-// IndexedDB makes repeat visits and offline reads cheaper. If a browser cannot
-// provide persistence (or another tab owns it), Firestore safely uses memory.
-let firestore;
-try {
-  if (typeof window !== "undefined" && "indexedDB" in window) {
-    firestore = initializeFirestore(app, {
-      localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
-    });
-  } else {
-    firestore = getFirestore(app);
-  }
-} catch {
-  firestore = getFirestore(app);
-}
-export const db = firestore;
-
+// Firestore is initialized on demand in ./firestore.js so anonymous visitors
+// do not download the Firestore SDK before it is needed.
 // Firebase Storage is intentionally never imported or initialized. All media uses Cloudinary.
 // Load FCM only when the user explicitly enables push notifications.
 export async function getFcmMessaging() {

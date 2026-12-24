@@ -1,4 +1,5 @@
 import { auth } from "./firebase";
+import { isLowData } from "./network";
 
 // Cloudinary upload service — the ONLY file-storage path in CMT.
 // Sensitive uploads use signed uploads via the trusted Cloud Function (functions/index.js);
@@ -51,7 +52,8 @@ async function prepareForUpload(file) {
     try { bitmap = await createImageBitmap(file); } catch { return file; }
   }
   try {
-    const MAX_EDGE = 1600;
+    const lowData = isLowData();
+    const MAX_EDGE = lowData ? 1200 : 1600;
     const scale = Math.min(1, MAX_EDGE / Math.max(bitmap.width, bitmap.height));
     if (scale === 1 && file.size < 600 * 1024) return file;
     const canvas = document.createElement("canvas");
@@ -61,7 +63,7 @@ async function prepareForUpload(file) {
     if (!context) return file;
     context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     const isPng = file.type === "image/png";
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, isPng ? "image/png" : "image/jpeg", 0.82));
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, isPng ? "image/png" : "image/jpeg", lowData ? 0.72 : 0.82));
     if (!blob) return file;
     const name = `${file.name.replace(/\.[^.]+$/, "")}${isPng ? ".png" : ".jpg"}`;
     return new File([blob], name, { type: blob.type || file.type });
@@ -103,4 +105,4 @@ export async function deleteFromCloudinary(publicId, resourceType = "image") {
   if (!r.ok) throw new Error("Could not delete file");
   return r.json();
 }
-export const optimized = (url, w = 800) => url ? url.replace("/upload/", `/upload/w_${w},q_auto,f_auto/`) : "";
+export { optimized, imageWidth } from "./media.js";

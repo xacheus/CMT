@@ -1,27 +1,30 @@
 import { Link } from "react-router-dom";
-import { collection, getDocs, query, where } from "firebase/firestore";
 import { MapPin, ShieldCheck, Wallet, Bell, ArrowRight } from "lucide-react";
-import { db } from "../lib/firebase";
 import { CATEGORIES } from "../lib/domain";
 import { CategoryIcon, ErrorBox } from "../components/ui";
 import { useAsyncData } from "../lib/firestoreData";
-import { optimized } from "../lib/cloudinary";
+import { imageWidth, optimized } from "../lib/media.js";
 import { readStoredCache, writeStoredCache } from "../lib/cache";
+import { useLowData } from "../lib/network";
 import { useEffect, useState } from "react";
 
 const PROMOTIONS_KEY = "cmt:promotions:v1";
 
 export default function Landing() {
   // Promotions are public marketing data: render the last fetched copy
-  // instantly from local storage, then refresh it in the background --
-  // repeat visits need no network wait to show content.
+  // instantly from local storage and skip the network entirely while it is
+  // still fresh. Firebase/Firestore is loaded only when a refresh is needed.
   const [cached] = useState(() => readStoredCache(PROMOTIONS_KEY));
+  const lowData = useLowData();
   const promotionsRequest = useAsyncData(async () => {
-    const snap = await getDocs(query(collection(db, "promotions"), where("active", "==", true)));
+    const stored = readStoredCache(PROMOTIONS_KEY);
+    if (stored?.fresh) return stored.value;
+    const { collection, db, getDocs, limit, query, where } = await import("../lib/firestore.js");
+    const snap = await getDocs(query(collection(db, "promotions"), where("active", "==", true), limit(6)));
     return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
   }, []);
   useEffect(() => {
-    if (promotionsRequest.data) writeStoredCache(PROMOTIONS_KEY, promotionsRequest.data);
+    if (promotionsRequest.data) writeStoredCache(PROMOTIONS_KEY, promotionsRequest.data, 30 * 60 * 1000);
   }, [promotionsRequest.data]);
   const promotions = promotionsRequest.data || cached?.value || [];
   const showLoading = promotionsRequest.loading && !cached;
@@ -38,7 +41,7 @@ export default function Landing() {
     </section>
     {showLoading && <p className="muted center" role="status">Loading promotions…</p>}
     <ErrorBox msg={showError} onRetry={promotionsRequest.retry} />
-    {promotions.length > 0 && <section className="features">{promotions.map((p) => <div key={p.id} className="card feature promotion">{p.imageUrl && <img src={optimized(p.imageUrl, 800)} alt={p.title || "CMT promotion"} loading="lazy" decoding="async" />}<h3>{p.title}</h3><p className="muted">{p.body}</p></div>)}</section>}
+    {promotions.length > 0 && <section className="features">{promotions.map((p) => <div key={p.id} className="card feature promotion">{p.imageUrl && <img src={optimized(p.imageUrl, imageWidth(lowData))} alt={p.title || "CMT promotion"} loading="lazy" decoding="async" />}<h3>{p.title}</h3><p className="muted">{p.body}</p></div>)}</section>}
     <section className="features">
       {[["Live tracking", "Watch your driver approach in real time with trip PIN verification.", MapPin], ["Manual payments", "Cash, MTN MoMo, Airtel Money, Zamtel Money, bank transfer or CMT wallet — verified by our team.", Wallet], ["Verified drivers", "Every driver is identity- and document-verified before carrying passengers.", ShieldCheck], ["Instant alerts", "Booking, driver and payment updates pushed straight to you.", Bell]].map(([t, d, Icon]) => <div key={t} className="card feature"><Icon size={26} /><h3>{t}</h3><p className="muted">{d}</p></div>)}
     </section>
