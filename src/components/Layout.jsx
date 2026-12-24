@@ -6,6 +6,7 @@ import { useFirestoreCollection, useFirestoreDocument } from "../lib/firestoreDa
 import { dataSaverState, isLowData, setDataSaverOverride, watchDataSaver } from "../lib/network";
 import ConnectionStatus from "./ConnectionStatus";
 import PageErrorBoundary from "./PageErrorBoundary";
+import { prefetchLikelyRoutes } from "../lib/prefetch.js";
 
 export function Logo({ light }) {
   // Transparent SVG lockup (CMT letters + full-name pill + tagline). The old
@@ -123,6 +124,8 @@ export function Shell() {
   const location = useLocation();
   const { user, role } = useAuth();
   const isAdmin = role === "admin";
+  // Warm the tabs this role opens most, once, after the page is interactive.
+  useEffect(() => { if (user && role) prefetchLikelyRoutes(role); }, [user, role]);
   return <div className={isAdmin ? "shell shell-admin" : "shell"}>
     <Header />{isAdmin && <AdminSidebar />}<ConnectionStatus />
     <main className={user ? "main has-bottom-nav" : "main"}><PageErrorBoundary key={location.pathname}><Suspense fallback={<AuthLoading label="Loading page…" message="The requested page is loading. Your navigation will remain available." />}><Outlet /></Suspense></PageErrorBoundary></main>

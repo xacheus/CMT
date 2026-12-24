@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { createUserWithEmailAndPassword, signInWithEmailAndPassword } from "firebase/auth";
 import { deleteDoc, doc, setDoc, serverTimestamp, writeBatch } from "firebase/firestore";
-import { auth } from "../lib/firebase";
+import { createEmailAccount, signInWithEmailPassword } from "../lib/firebaseApp.js";
+import { authMessage } from "../lib/errors.js";
 import { db } from "../lib/firestore";
 import { ErrorBox, SuccessBox, Spinner } from "../components/ui";
 import { uploadToCloudinary, deleteFromCloudinary, FOLDERS } from "../lib/cloudinary";
@@ -16,22 +16,13 @@ const TERMS_VERSION = "2026-12-23";
 const consentRecord = () => ({ termsVersion: TERMS_VERSION, termsAcceptedAt: serverTimestamp() });
 const Consent = ({ children }) => <label className="check"><input type="checkbox" required /> <span>I agree to the <Link to="/terms" target="_blank">terms of service</Link> and to CMT using my personal data as described in the <Link to="/privacy" target="_blank">privacy policy</Link>{children}.</span></label>;
 
-const AUTH_MESSAGES = {
-  "auth/invalid-credential": "The email or password is not correct.",
-  "auth/email-already-in-use": "This email already has a CMT account. Sign in instead, or reset your password.",
-  "auth/too-many-requests": "Too many attempts. Wait a few minutes, or reset your password.",
-  "auth/network-request-failed": "No connection. Check your internet and try again.",
-  "auth/user-disabled": "This account has been disabled. Contact CMT support.",
-};
-const authMessage = (error) => AUTH_MESSAGES[error.code] || error.message;
-
 const shell = (title, sub, children) => <div className="auth-wrap"><div className="card auth-card"><Logo /><h1>{title}</h1><p className="muted">{sub}</p>{children}</div></div>;
 
 export function Login() {
   const [email, setEmail] = useState(""), [password, setPassword] = useState(""), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [info, setInfo] = useState("");
   const [resetOpen, setResetOpen] = useState(false), [emailOtpOpen, setEmailOtpOpen] = useState(false);
   const navigate = useNavigate();
-  const submit = async (e) => { e.preventDefault(); setErr(""); setBusy(true); try { await signInWithEmailAndPassword(auth, email, password); navigate("/"); } catch (e2) { setErr(authMessage(e2)); } finally { setBusy(false); } };
+  const submit = async (e) => { e.preventDefault(); setErr(""); setBusy(true); try { await signInWithEmailPassword(email, password); navigate("/"); } catch (e2) { setErr(authMessage(e2)); } finally { setBusy(false); } };
   const openFlow = (flow) => { setErr(""); setInfo(""); setResetOpen(flow === "reset"); setEmailOtpOpen(flow === "email"); };
   return shell("Welcome back", "Sign in to CMT — your role is detected securely from your account.", <>
     <ErrorBox msg={err} /><SuccessBox msg={info} />
@@ -51,7 +42,7 @@ export function Register() {
   const submit = async (e) => {
     e.preventDefault(); setErr(""); setBusy(true); let cred = null;
     try {
-      cred = await createUserWithEmailAndPassword(auth, f.email, f.password);
+      cred = await createEmailAccount(f.email, f.password);
       // Registration can only create a passenger or driver application, never an administrator.
       await setDoc(doc(db, "users", cred.user.uid), { uid: cred.user.uid, fullName: f.fullName, email: f.email, phone: f.phone, role: "user", status: "active", emailVerified: false, emailVerificationStatus: "unverified", ...consentRecord(), createdAt: serverTimestamp() });
       setRegisteredUser(cred.user);
@@ -75,7 +66,7 @@ export function DriverRegister() {
   const submit = async (e) => {
     e.preventDefault(); setErr(""); setBusy(true); let cred = null; const uploaded = [];
     try {
-      cred = await createUserWithEmailAndPassword(auth, f.email, f.password); const uid = cred.user.uid;
+      cred = await createEmailAccount(f.email, f.password); const uid = cred.user.uid;
       await setDoc(doc(db, "users", uid), { uid, fullName: f.fullName, email: f.email, phone: f.phone, role: "driver", status: "active", emailVerified: false, emailVerificationStatus: "unverified", ...consentRecord(), createdAt: serverTimestamp() });
       const profilePhoto = photo ? await uploadToCloudinary(photo, FOLDERS.drivers, { onProgress: setProgress }) : null;
       if (profilePhoto) uploaded.push(profilePhoto.publicId);
@@ -103,7 +94,7 @@ export function DriverRegister() {
     } finally { setBusy(false); }
   };
   if (registeredUser) return shell("Verify your email", "Your driver application was submitted. Verify your email with the six-digit code sent to you.", <EmailVerificationPanel user={registeredUser} autoRequest onVerified={() => navigate("/driver")} />);
-  return shell("Driver application", "Uploads go to Cloudinary (never Firebase Storage). An admin verifies your documents before you can accept paid trips.", <>
+  return shell("Driver application", "Your photos and documents are stored securely. A CMT administrator verifies them before you can accept paid trips.", <>
     <ErrorBox msg={err} /><form onSubmit={submit} className="form">
       <label>Full name<input required value={f.fullName} onChange={(e) => setF({ ...f, fullName: e.target.value })} /></label><label>Email<input type="email" required value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></label><label>Phone<input required value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></label><label>Password<input type="password" required minLength={6} value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} /></label>
       <label>National ID number<input required value={f.nationalId} onChange={(e) => setF({ ...f, nationalId: e.target.value })} /></label><label>Driving licence number<input value={f.licenceNo} onChange={(e) => setF({ ...f, licenceNo: e.target.value })} /></label>

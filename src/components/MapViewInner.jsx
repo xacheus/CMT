@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
-import { GOOGLE_MAPS_KEY } from "../lib/firebase";
+import { GOOGLE_MAPS_KEY } from "../lib/env.js";
 import { loadGoogleMaps } from "../lib/maps";
 import { isLowData, watchDataSaver } from "../lib/network";
 
@@ -53,7 +53,7 @@ export default function MapView({ center, markers = [], route = null, onMapClick
         map.addListener("click", (e) => clickRef.current?.({ lat: e.latLng.lat(), lng: e.latLng.lng() }));
         setMapReady(true);
         draw();
-      }).catch(() => { if (!cancelled) setError("Google Maps could not load. Check the API key and authorized domains."); });
+      }).catch(() => { if (!cancelled) setError("The map could not load. You can still search for a place or tap the map to set the location."); });
     } else {
       leafletMap = L.map(element.current, { preferCanvas: true }).setView([initialCenter.lat, initialCenter.lng], 14);
       if (!lowData) {

@@ -8,6 +8,7 @@ import { useFirestoreDocument } from "../lib/firestoreData";
 import { deleteFromCloudinary, FOLDERS, uploadToCloudinary } from "../lib/cloudinary";
 import { Badge, ErrorBox, Spinner, statusTone, SuccessBox } from "../components/ui";
 import EmailVerificationPanel from "../components/EmailVerificationPanel";
+import { userMessage } from "../lib/errors.js";
 
 const PAYOUT_METHODS = [["mtn_momo", "MTN Mobile Money"], ["airtel_money", "Airtel Money"], ["zamtel_money", "Zamtel Money"], ["bank_transfer", "Bank transfer"]];
 
@@ -28,7 +29,7 @@ function DriverDetails() {
       batch.update(doc(db, "users", user.uid), { phone: form.phone });
       await batch.commit();
       setMsg("Driver details updated.");
-    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+    } catch (e) { setErr(userMessage(e)); } finally { setBusy(false); }
   };
   return <div className="card" style={{ maxWidth: 520 }}><div className="row-between"><h2>Driver details</h2>{driver && <Badge tone={statusTone(driver.verificationStatus)}>{driver.verificationStatus.replaceAll("_", " ")}</Badge>}</div>
     <ErrorBox msg={request.error} onRetry={request.retry} /><ErrorBox msg={err} /><SuccessBox msg={msg} />
@@ -53,9 +54,9 @@ function ProfileForm() {
       }
       await updateDoc(doc(db, "users", user.uid), patch);
       setMsg("Profile updated."); setPhoto(null);
-    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+    } catch (e) { setErr(userMessage(e)); } finally { setBusy(false); }
   };
-  return <div className="card" style={{ maxWidth: 520 }}><SuccessBox msg={msg} /><ErrorBox msg={err} /><div className="form"><label>Full name<input value={name} onChange={(e) => setName(e.target.value)} /></label><label>Phone<input value={phone} onChange={(e) => setPhone(e.target.value)} /></label><label>Email<input value={user?.email || ""} readOnly /></label><label>Profile photograph (Cloudinary)<input type="file" accept="image/*" onChange={(e) => setPhoto(e.target.files[0])} /></label><button className="btn primary" onClick={save} disabled={busy}>{busy ? <Spinner /> : "Save changes"}</button></div></div>;
+  return <div className="card" style={{ maxWidth: 520 }}><SuccessBox msg={msg} /><ErrorBox msg={err} /><div className="form"><label>Full name<input value={name} onChange={(e) => setName(e.target.value)} /></label><label>Phone<input value={phone} onChange={(e) => setPhone(e.target.value)} /></label><label>Email<input value={user?.email || ""} readOnly /></label><label>Profile photograph<input type="file" accept="image/*" onChange={(e) => setPhoto(e.target.files[0])} /></label><button className="btn primary" onClick={save} disabled={busy}>{busy ? <Spinner /> : "Save changes"}</button></div></div>;
 }
 
 export default function AccountPage() {
@@ -63,7 +64,7 @@ export default function AccountPage() {
   const [err, setErr] = useState("");
   const del = async () => {
     if (!confirm("Delete your CMT account? You will be signed out and will no longer be able to use it.")) return;
-    try { await updateDoc(doc(db, "users", user.uid), { status: "deleted", deletedAt: serverTimestamp() }); await logout(); } catch (e) { setErr(e.message); }
+    try { await updateDoc(doc(db, "users", user.uid), { status: "deleted", deletedAt: serverTimestamp() }); await logout(); } catch (e) { setErr(userMessage(e)); }
   };
   return <div className="page"><h1><User size={24} /> Account</h1><ErrorBox msg={err} /><EmailVerificationPanel user={user} profile={profile} />
     <div className="card quick-links"><h2>Quick links</h2><div className="row">

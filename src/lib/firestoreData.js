@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { subscriptions } from "./subscriptions";
+import { backoffDelay, isTransient, userMessage } from "./errors.js";
 
 export const FIRESTORE_REQUEST_TIMEOUT_MS = 10000;
-const messageFor = (error) => error?.message || "The Firestore request could not be completed. Please try again.";
-const timeoutMessage = "The Firestore request timed out. Check your connection and try again.";
+/** Automatic retries for a dropped connection (never for permission errors). */
+export const MAX_AUTO_RETRIES = 2;
+const messageFor = (error) => userMessage(error);
+const timeoutMessage = "This is taking longer than usual. Please tap Retry.";
 
 /**
  * Track tab visibility so realtime listeners can pause while the app is in
@@ -93,6 +96,24 @@ function subscribeDocument(emit, path) {
 }
 
 /**
+ * Retry a failed live query a couple of times with jittered backoff. A phone
+ * that briefly loses signal recovers without the customer having to tap
+ * anything; a non-transient failure (e.g. permission) is left to the user.
+ */
+function useAutoRetry(error, retry, resetKey) {
+  const attempts = useRef(0);
+  useEffect(() => { attempts.current = 0; }, [resetKey]);
+  useEffect(() => {
+    if (!error || !isTransient(error) || attempts.current >= MAX_AUTO_RETRIES) return undefined;
+    const timer = setTimeout(() => {
+      attempts.current += 1;
+      retry();
+    }, backoffDelay(attempts.current + 1));
+    return () => clearTimeout(timer);
+  }, [error, retry]);
+}
+
+/**
  * Subscribe to a collection query and expose explicit loading/error states.
  * Filters are primitive field/operator/value tuples, as used by the existing pages.
  *
@@ -137,6 +158,7 @@ export function useFirestoreCollection(name, filters = [], options = {}) {
   }, [queryKey, enabled]);
 
   const retry = useCallback(() => subscriptions.retry(queryKey), [queryKey]);
+  useAutoRetry(state.error, retry, queryKey);
   return { ...state, retry };
 }
 
@@ -167,6 +189,7 @@ export function useFirestoreDocument(path, options = {}) {
   }, [key, path, enabled]);
 
   const retry = useCallback(() => (key ? subscriptions.retry(key) : undefined), [key]);
+  useAutoRetry(state.error, retry, key);
   return { ...state, retry };
 }
 
@@ -204,5 +227,6 @@ export function useAsyncData(loader, deps = []) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [attempt, depsKey]);
 
+  useAutoRetry(state.error, retry, depsKey);
   return { ...state, retry };
 }

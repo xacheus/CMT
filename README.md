@@ -22,7 +22,7 @@ CMT is a responsive ride-hailing and parcel-delivery platform for Chama, Zambia,
 
 ### Performance and data usage
 
-- **Fast first paint:** the app shell, auth and landing page do not import Firestore. The Firestore SDK (~87 kB gzipped) loads on demand in `src/lib/firestore.js` when a user signs in or a screen needs app data. Firebase Auth/Firestore hosts are DNS-prefetched rather than preconnected, so anonymous visitors avoid unused TLS connections. FCM is likewise loaded only after the user explicitly enables push notifications.
+- **Fast first paint (measured):** `index.html` paints a CMT-branded shell from ~1.9 kB of inline critical CSS before any JavaScript runs. The first payload is only the entry, React and the stylesheet — **73.2 KiB gzip** in total, down from 126.4 KiB before the optimisation round. Neither the account SDK nor the records SDK is imported on the first-paint path any more: `src/lib/env.js` holds public configuration, `src/lib/constants.js` holds the dependency-free domain constants the landing page needs, and `src/lib/firebaseApp.js` (the only place the account SDK is initialised) is reached exclusively through `import()` — by `AuthContext` after mount, by `firestore.js` on demand, and by the pages that need a write. The previous eager facade (`src/lib/firebase.js`) is gone, so the records SDK (~80 KiB gzip) and auth (~37 KiB) never delay the homepage. `tests/bootstrap.test.js` walks the static import graph and fails if that ever regresses. FCM is loaded only after the user explicitly enables push notifications.
 - Firestore uses IndexedDB persistent caching where supported, with an in-memory fallback. Cached profiles are **not** treated as verified authorization: protected pages wait for a fresh server profile, and reconnecting refreshes it so stale admin roles cannot be used offline.
 - **One live stream per query:** `src/lib/subscriptions.js` reference-counts `onSnapshot` channels and caches the last snapshot for 60 seconds. Components asking for the same query (the header badge and notifications page, the bottom nav and driver pages, etc.) share a single stream instead of downloading duplicates, and remounts render from memory immediately. Realtime listeners pause when the tab is hidden and resume cache-first on return.
 - Display lists and broadcast queries are bounded newest-first (`limitTo` in `src/lib/firestoreData.js`): header badge and notifications (50, with on-demand "Load older"), ride history and passenger bookings/deliveries (50), wallet transactions (50), driver incoming-requests / pending-deliveries broadcasts (50), and admin audit/support/promotion lists (100). Live fleet queries only online drivers. Deploy with `firebase deploy --only firestore:indexes` (composites in `firestore.indexes.json`). Queries that feed money totals (driver earnings, wallet payment sums, admin stats) intentionally stay unbounded so balances remain exact. The passenger nearby-driver stream stops once a booking is active and in data-saver mode.
@@ -32,12 +32,29 @@ CMT is a responsive ride-hailing and parcel-delivery platform for Chama, Zambia,
 - Delivery PINs are immutable, so each is fetched once and cached for the session; a missing PIN degrades one row instead of failing the page. Saved addresses use one-time reads; active bookings, payments, notifications and roles remain live where needed.
 - The Leaflet/Google map bundle and its tiles load only when the map scrolls near the viewport; maps reuse layers and pan instead of recreating on every center update. Data-saver mode pauses map tiles while retaining map selection. Branding is served as small SVGs (the unused full-size PNGs are not deployed), below-the-fold images use lazy loading, Cloudinary URLs are sized once and re-sized idempotently (`src/lib/media.js`: 360 px in low-data mode, 800 px otherwise), and photos/proofs/documents are downscaled on-device to a 1600 px long edge (1200 px / lower quality in low-data mode) before upload. Hashed build assets are cached immutably for a year (`vercel.json`), so repeat visits transfer mainly HTML.
 
+### Offline, caching and slow networks
+
+- **App cache (`public/cmt-sw.js`):** after the first visit, navigations are network-first with a 4 s fallback to the cached shell, and hashed assets/brand images are cache-first. Cross-origin requests, `/api/*` and non-GET requests are never cached, so no private record, payment or location can be stored by the worker. A new deployment is picked up immediately when online; a dropped connection shows the last shell instead of a blank page. The worker is versioned and old caches are deleted on activation; `vercel.json` serves it with `no-cache` and `Service-Worker-Allowed: /`.
+- **Quiet, bounded retries:** transient query failures retry twice with exponential backoff plus jitter (never permission errors, never an infinite spinner). Place/route requests have an 8 s timeout and one jittered retry. Every data hook has a visible retry, and auth/profile verification has a 10 s ceiling.
+- **Offline messaging:** the connection banner only appears after four seconds offline, disappears on reconnect and can be dismissed; it is worded as CMT service status, never as network diagnostics.
+- **Prefetching:** after the page is interactive, the tabs for the signed-in role are prefetched while the browser is idle. Prefetching is skipped in data-saver mode and on 2G/3G/save-data connections.
+
+### White-label policy
+
+CMT customers must never see an internal provider's name. Public-facing copy, labels, placeholders, errors, emails, legal pages and the admin interface use CMT language only; provider names are allowed in source comments, module specifiers, identifiers, server logs and deployment configuration. `tests/whitelabel.test.js` tokenises every source file (string literals + JSX text, comments and code excluded) and fails the build on a leak, and also checks the HTML shell. Two licensed credits remain on the map itself (Google's map attribution, or "© OpenStreetMap contributors" when the fallback tiles are used) because the map data licences require them. The only provider names left in the admin dashboard are inside a collapsed *Technical diagnostic names (internal)* block.
+
+### Environment variables
+
+`npm run check:env` audits configuration without ever printing a value: it checks that every variable the source reads is documented, that public variables use the `VITE_` prefix, that no server secret is exposed publicly, and (with `--check-present` via `npm run audit:env`) which names are present in the current environment. `tests/env.test.js` runs the same audit. Remember that `VITE_*` values are inlined at **build** time: after changing one on the host, redeploy.
+
 ## Run locally
 
 ```bash
 cp .env.example .env
 npm install
 npm run dev
+npm test          # 46 tests, including the white-label, bootstrap and config guards
+npm run check:env # configuration audit (names only)
 ```
 
 The dev server binds to `0.0.0.0:5173` and accepts the Arena preview host. Create a production build with:

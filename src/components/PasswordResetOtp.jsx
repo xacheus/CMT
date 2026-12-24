@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { signOut } from "firebase/auth";
-import { auth } from "../lib/firebase";
+import { signOutCurrentUser } from "../lib/firebaseApp.js";
 import { requestPasswordResetOtp, verifyPasswordResetOtp } from "../lib/email";
 import { ErrorBox, SuccessBox, Spinner } from "./ui";
+import { userMessage } from "../lib/errors.js";
 
 export default function PasswordResetOtp({ initialEmail = "", onDone, onCancel }) {
   const [email, setEmail] = useState(initialEmail), [code, setCode] = useState(""), [newPassword, setNewPassword] = useState(""), [confirm, setConfirm] = useState("");
@@ -14,7 +14,7 @@ export default function PasswordResetOtp({ initialEmail = "", onDone, onCancel }
       setCode("");
       setPending(true);
       setInfo("If a CMT account exists for this email, a six-digit reset code has been sent. It expires in 5 minutes.");
-    } catch (error) { setErr(error.message); } finally { setBusy(false); }
+    } catch (error) { setErr(userMessage(error)); } finally { setBusy(false); }
   };
   const reset = async (event) => {
     event.preventDefault();
@@ -24,9 +24,9 @@ export default function PasswordResetOtp({ initialEmail = "", onDone, onCancel }
     setBusy(true); setErr("");
     try {
       await verifyPasswordResetOtp({ email, code, newPassword });
-      await signOut(auth).catch(() => {});
+      await signOutCurrentUser().catch(() => {});
       onDone?.();
-    } catch (error) { setErr(error.message); } finally { setBusy(false); }
+    } catch (error) { setErr(userMessage(error)); } finally { setBusy(false); }
   };
   return <div className="password-reset">
     <h3>Reset password with a code</h3>

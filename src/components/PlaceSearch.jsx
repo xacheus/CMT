@@ -3,6 +3,7 @@ import { MapPin, Search, X } from "lucide-react";
 import { placeDetails, placePredictions } from "../lib/maps";
 import { useLowData } from "../lib/network";
 import { ErrorBox, Spinner } from "./ui";
+import { userMessage } from "../lib/errors.js";
 
 const RECENTS_KEY = "cmt:recent-places:v1";
 
@@ -46,7 +47,7 @@ export default function PlaceSearch({ query, onQueryChange, onSelect, placeholde
         setResults(predictions); setErr("");
         if (!predictions.length) setErr("No matching places found yet. Tap the map to drop a pin, then use “Save destination” to keep it.");
       } catch (e) {
-        if (seq === requestSeq.current) { setResults([]); setErr(e.message); }
+        if (seq === requestSeq.current) { setResults([]); setErr(userMessage(e)); }
       } finally { if (seq === requestSeq.current) setBusy(false); }
     }, lowDataRef.current ? 600 : 300);
     return () => clearTimeout(timer);
@@ -57,7 +58,7 @@ export default function PlaceSearch({ query, onQueryChange, onSelect, placeholde
     if ((resolved.lat == null || resolved.lng == null) && resolved.placeId) {
       setBusy(true); setErr("");
       try { resolved = await placeDetails(resolved.placeId); }
-      catch (e) { setErr(e.message); setBusy(false); return; }
+      catch (e) { setErr(userMessage(e)); setBusy(false); return; }
       setBusy(false);
     }
     if (resolved.lat == null || resolved.lng == null) return;

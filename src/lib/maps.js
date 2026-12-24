@@ -1,4 +1,4 @@
-import { GOOGLE_MAPS_KEY } from "./firebase";
+import { GOOGLE_MAPS_KEY } from "./env.js";
 import { haversineKm } from "./domain";
 import { CHAMA_TOWN, nominatimViewbox } from "./geo";
 import { createCachedRequest } from "./cache";
@@ -10,7 +10,7 @@ const routeRequest = createCachedRequest(10 * 60 * 1000, 40);
 
 export function loadGoogleMaps() {
   if (window.google?.maps?.places) return Promise.resolve(window.google.maps);
-  if (!GOOGLE_MAPS_KEY) return Promise.reject(new Error("Google Maps key is not configured"));
+  if (!GOOGLE_MAPS_KEY) return Promise.reject(new Error("Map search is not available right now. Tap the map to set the location instead."));
   if (!googlePromise) googlePromise = new Promise((resolve, reject) => {
     const existing = document.getElementById("cmt-google-maps");
     const script = existing || document.createElement("script");
@@ -18,23 +18,38 @@ export function loadGoogleMaps() {
     script.src = `https://maps.googleapis.com/maps/api/js?key=${GOOGLE_MAPS_KEY}&libraries=places`;
     script.async = true;
     script.defer = true;
-    script.onload = () => window.google?.maps ? resolve(window.google.maps) : reject(new Error("Google Maps failed to load"));
-    script.onerror = () => reject(new Error("Google Maps failed to load"));
+    script.onload = () => window.google?.maps ? resolve(window.google.maps) : reject(new Error("The map could not load. Tap the map to set the location instead."));
+    script.onerror = () => reject(new Error("The map could not load. Tap the map to set the location instead."));
     if (!existing) document.head.appendChild(script);
   });
   return googlePromise;
 }
 
-async function fetchJson(url) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
-  try {
-    const response = await fetch(url, { headers: { Accept: "application/json" }, signal: controller.signal });
-    if (!response.ok) throw new Error("The location service is unavailable");
-    return await response.json();
-  } finally {
-    clearTimeout(timer);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * One request with a hard timeout plus one jittered retry. Place search and
+ * routing are the two calls most likely to hit a flaky mobile connection, and
+ * a silent second attempt is far better than making the customer retype.
+ */
+async function fetchJson(url, { attempts = 2, timeoutMs = 8000 } = {}) {
+  let lastError;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch(url, { headers: { Accept: "application/json" }, signal: controller.signal });
+      if (!response.ok) throw new Error("The location service is unavailable");
+      return await response.json();
+    } catch (error) {
+      lastError = error;
+      if (!isOnline()) break;
+      if (attempt < attempts) await sleep(400 + Math.random() * 500);
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  throw lastError || new Error("The location service is unavailable");
 }
 
 function googlePlaceSearch(q) {
@@ -57,7 +72,7 @@ async function searchUncached(q) {
   if (GOOGLE_MAPS_KEY) {
     try { return await googlePlaceSearch(q); } catch { /* use the lighter OSM provider as a fallback */ }
   }
-  if (!isOnline()) throw new Error("You are offline. Reconnect to search for places.");
+  if (!isOnline()) throw new Error("Place search is unavailable right now. Please try again in a moment.");
   // Zambia-only results, soft-biased toward Chama town: a search for
   // "Chama Market" must not return a same-named place in another country.
   const limit = isLowData() ? 3 : 6;
@@ -154,7 +169,7 @@ function googleRoute(origin, destination) {
     new maps.DirectionsService().route(request, (result, status) => {
       if (status !== "OK" || !result.routes?.length) return reject(new Error("No driving route found"));
       const [primary, ...rest] = result.routes;
-      resolve({ ...summariseGoogleRoute(maps, primary, origin, destination), source: "Google Directions", alternatives: rest.slice(0, 2).map((r) => summariseGoogleRoute(maps, r, origin, destination)) });
+      resolve({ ...summariseGoogleRoute(maps, primary, origin, destination), source: "CMT road route", alternatives: rest.slice(0, 2).map((r) => summariseGoogleRoute(maps, r, origin, destination)) });
     });
   }));
 }
@@ -163,7 +178,7 @@ async function routeUncached(origin, destination, lowData) {
   if (GOOGLE_MAPS_KEY && !lowData) {
     try { return await googleRoute(origin, destination); } catch { /* try OSRM below */ }
   }
-  if (!isOnline()) throw new Error("You are offline");
+  if (!isOnline()) throw new Error("The route could not be calculated just now. Please try again in a moment.");
   const coordinates = `${origin.lng},${origin.lat};${destination.lng},${destination.lat}`;
   const overview = lowData ? "false" : "simplified";
   const alternatives = lowData ? "false" : "true";
@@ -177,7 +192,7 @@ async function routeUncached(origin, destination, lowData) {
       distanceKm: r.distance / 1000, durationMinutes: r.duration / 60,
     };
   };
-  return { ...summarise(route), source: lowData ? "OpenStreetMap low-data route" : "OpenStreetMap routing", alternatives: (data.routes || []).slice(1, 3).map(summarise) };
+  return { ...summarise(route), source: lowData ? "CMT route (low data)" : "CMT road route", alternatives: (data.routes || []).slice(1, 3).map(summarise) };
 }
 
 const pointKey = (p) => `${Number(p.lat).toFixed(5)},${Number(p.lng).toFixed(5)}`;

@@ -1,9 +1,10 @@
 import { Link } from "react-router-dom";
+import { CONTACT_EMAIL, CONTACT_PHONE } from "../lib/env.js";
 
 // These pages describe what the code does today. Update them, UPDATED, and
 // TERMS_VERSION in Auth.jsx together when data use or charges change.
 const UPDATED = "23 December 2026";
-const EMAIL = import.meta.env.VITE_CONTACT_EMAIL || "", PHONE = import.meta.env.VITE_CONTACT_PHONE || "";
+const EMAIL = CONTACT_EMAIL, PHONE = CONTACT_PHONE;
 
 const Contact = () => <p>Send a request from <Link to="/support">Support</Link> after signing in{EMAIL && <>, email <a href={`mailto:${EMAIL}`}>{EMAIL}</a></>}{PHONE && <>, or call <a href={`tel:${PHONE}`}>{PHONE}</a></>}.</p>;
 const Page = ({ title, children }) => <div className="page legal"><h1>{title}</h1><p className="muted">CMT — Chama Mobility Transport, Chama, Zambia · Last updated {UPDATED}</p><div className="card">{children}</div></div>;
@@ -32,7 +33,7 @@ export function PrivacyPage() {
       <li><b>Approved drivers</b> see the name, phone number, pickup and destination on requests waiting for a driver, so they can accept them.</li>
       <li><b>Passengers</b> see their driver's name, phone number, photo, number plate and live location. Signed-in users can see the map position of online drivers.</li>
       <li><b>CMT administrators</b> see account, trip, payment and driver verification records.</li>
-      <li><b>Service providers</b> process data for us: Google Firebase (accounts and records), Cloudinary (photos and documents), Brevo (email), Vercel (website hosting), and OpenStreetMap services or Google Maps (maps, place search and routes, which receive the locations you search or travel between).</li>
+      <li><b>Service providers</b> process data for us under contract: secure cloud hosting and records for your account and trips, encrypted media storage for photos and documents, transactional email delivery for codes and receipts, and mapping services for place search and routes (which receive the locations you search or travel between).</li>
     </ul>
     <p>These providers store or process data on servers outside Zambia. We do not sell personal data.</p>
     <h2>How long we keep it</h2>

@@ -301,3 +301,10 @@ html { scroll-behavior: smooth; }
   html { scroll-behavior: auto; }
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+/* Internal diagnostics inside the admin dashboard: hidden by default so the
+   interface stays plain-language, available in one tap for support. */
+.tech-details { margin: .5rem 0; font-size: .78rem; }
+.tech-details summary { cursor: pointer; color: var(--muted); }
+.tech-details p { margin: .35rem 0 0; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .72rem; overflow-wrap: anywhere; }
+.connection-banner .icon-btn { margin-left: auto; color: inherit; }

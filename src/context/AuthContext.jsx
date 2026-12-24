@@ -1,13 +1,29 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { onAuthStateChanged, signOut } from "firebase/auth";
-import { auth } from "../lib/firebase";
 import { isOnline } from "../lib/network";
 
 const Ctx = createContext(null);
 export const useAuth = () => useContext(Ctx);
 export const PROFILE_VERIFICATION_TIMEOUT_MS = 10000;
 const VALID_ROLES = new Set(["user", "driver", "admin"]);
-const PROFILE_ERROR = "We could not verify your CMT profile. Check your connection and try again.";
+const PROFILE_ERROR = "We could not verify your CMT profile just now. Please try again.";
+const OFFLINE_PROFILE = "We could not verify your CMT profile just now. Please try again in a moment.";
+
+/**
+ * A local, non-sensitive hint that this device has signed in before. It is
+ * never used for authorisation — only to decide whether a returning visitor
+ * should see the verification screen (yes) or the landing page immediately
+ * (no). The role always comes from a fresh server snapshot.
+ */
+const HINT_KEY = "cmt:signed-in";
+export function hasSignedInHint() {
+  try { return localStorage.getItem(HINT_KEY) === "1"; } catch { return false; }
+}
+function setSignedInHint(value) {
+  try {
+    if (value) localStorage.setItem(HINT_KEY, "1");
+    else localStorage.removeItem(HINT_KEY);
+  } catch { /* private mode: the hint simply does not persist */ }
+}
 
 export function AuthLoading({ label = "Verifying your account", message = "CMT is checking your secure account. This will finish or show a retry option shortly." }) {
   return <div className="center" role="status"><div className="card auth-state-card"><div className="spinner" aria-hidden="true" /><h2>{label}</h2><p className="muted">{message}</p></div></div>;
@@ -24,9 +40,9 @@ export function ProfileUnavailable({ message }) {
 }
 
 /**
- * Authentication and profile state are deliberately separate. A cached Firestore
- * snapshot can make the header render, but it is never proof of a current role.
- * Only a fresh server snapshot can make protected content available.
+ * Authentication and profile state are deliberately separate. A cached
+ * snapshot can make the header render, but it is never proof of a current
+ * role. Only a fresh server snapshot can make protected content available.
  */
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
@@ -34,16 +50,23 @@ export function AuthProvider({ children }) {
   const [profileReady, setProfileReady] = useState(false);
   const [loading, setLoading] = useState(true);
   const [profileError, setProfileError] = useState(null);
+  const [hint, setHint] = useState(hasSignedInHint);
   const authVersion = useRef(0);
   const verificationTimer = useRef(null);
   const mounted = useRef(true);
+  const authRef = useRef(null);
+
+  const rememberHint = useCallback((value) => {
+    setSignedInHint(value);
+    setHint(value);
+  }, []);
 
   const clearVerificationTimer = useCallback(() => {
     if (verificationTimer.current) clearTimeout(verificationTimer.current);
     verificationTimer.current = null;
   }, []);
 
-  const isCurrent = useCallback((u, version) => mounted.current && authVersion.current === version && auth.currentUser?.uid === u.uid, []);
+  const isCurrent = useCallback((u, version) => mounted.current && authVersion.current === version && authRef.current?.currentUser?.uid === u.uid, []);
 
   const failProfile = useCallback((u, version, message) => {
     if (!isCurrent(u, version)) return;
@@ -51,6 +74,7 @@ export function AuthProvider({ children }) {
     setLoading(false);
     setProfileReady(false);
     setProfile(null);
+    // Never surface provider or SDK wording to the customer.
     setProfileError(message || PROFILE_ERROR);
   }, [clearVerificationTimer, isCurrent]);
 
@@ -72,22 +96,23 @@ export function AuthProvider({ children }) {
       return;
     }
     setProfile({ id: snap.id, ...data });
+    try { localStorage.setItem("cmt:role", data.role); } catch { /* the hint is optional */ }
   }, [clearVerificationTimer, isCurrent]);
 
   const scheduleVerificationTimeout = useCallback((u, version) => {
     if (!isCurrent(u, version) || verificationTimer.current) return;
     verificationTimer.current = setTimeout(() => {
       verificationTimer.current = null;
-      failProfile(u, version, isOnline() ? PROFILE_ERROR : "You are offline. Reconnect to verify your CMT profile.");
+      failProfile(u, version, isOnline() ? PROFILE_ERROR : OFFLINE_PROFILE);
     }, PROFILE_VERIFICATION_TIMEOUT_MS);
   }, [failProfile, isCurrent]);
 
   const refreshProfile = useCallback(async () => {
-    const u = auth.currentUser;
+    const u = authRef.current?.currentUser;
     if (!u) return;
     const version = authVersion.current;
     if (!isOnline()) {
-      failProfile(u, version, "You are offline. Reconnect to verify your CMT profile.");
+      failProfile(u, version, OFFLINE_PROFILE);
       return;
     }
     clearVerificationTimer();
@@ -107,7 +132,7 @@ export function AuthProvider({ children }) {
       const snap = await Promise.race([request, timeout]);
       if (isCurrent(u, version)) applyServerProfile(u, snap, version);
     } catch (error) {
-      failProfile(u, version, error?.message || PROFILE_ERROR);
+      failProfile(u, version, isOnline() ? PROFILE_ERROR : OFFLINE_PROFILE);
     } finally {
       if (requestTimer) clearTimeout(requestTimer);
     }
@@ -116,54 +141,76 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     mounted.current = true;
     let unsubProfile = null;
+    let unsubscribeAuth = null;
     let receivedServerSnapshot = false;
 
-    const unsubAuth = onAuthStateChanged(auth, (u) => {
-      const version = ++authVersion.current;
-      clearVerificationTimer();
-      if (unsubProfile) { unsubProfile(); unsubProfile = null; }
-      receivedServerSnapshot = false;
-      setUser(u);
-      setProfile(null);
-      setProfileReady(false);
-      setProfileError(null);
-      if (!u) { setLoading(false); return; }
+    const start = async () => {
+      let auth;
+      try {
+        // Loaded on demand: the account SDK is not part of the first paint.
+        auth = await (await import("../lib/firebaseApp.js")).getAuthInstance();
+      } catch {
+        if (mounted.current) {
+          setLoading(false);
+          setProfileError("CMT sign-in is temporarily unavailable. Please try again.");
+        }
+        return;
+      }
+      if (!mounted.current) return;
+      authRef.current = auth;
+      const { onAuthStateChanged } = await import("firebase/auth");
+      // The component may have unmounted while the SDK was loading.
+      if (!mounted.current) return;
 
-      setLoading(true);
-      scheduleVerificationTimeout(u, version);
-      import("../lib/firestore.js").then(({ db, doc, onSnapshot }) => {
-        if (!isCurrent(u, version)) return;
-        unsubProfile = onSnapshot(doc(db, "users", u.uid), { includeMetadataChanges: true }, (snap) => {
+      unsubscribeAuth = onAuthStateChanged(auth, (u) => {
+        const version = ++authVersion.current;
+        clearVerificationTimer();
+        if (unsubProfile) { unsubProfile(); unsubProfile = null; }
+        receivedServerSnapshot = false;
+        setUser(u);
+        setProfile(null);
+        setProfileReady(false);
+        setProfileError(null);
+        rememberHint(Boolean(u));
+        if (!u) { setLoading(false); return; }
+
+        setLoading(true);
+        scheduleVerificationTimeout(u, version);
+        import("../lib/firestore.js").then(({ db, doc, onSnapshot }) => {
           if (!isCurrent(u, version)) return;
-          if (snap.metadata?.fromCache || snap.metadata?.hasPendingWrites) {
-            // Cached/local-write roles are not proof of current authorization.
-            if (!isOnline()) failProfile(u, version, "You are offline. Reconnect to verify your CMT profile.");
-            else if (!receivedServerSnapshot) scheduleVerificationTimeout(u, version);
-            return;
-          }
-          receivedServerSnapshot = true;
-          applyServerProfile(u, snap, version);
-        }, (error) => {
-          failProfile(u, version, error?.message || PROFILE_ERROR);
+          unsubProfile = onSnapshot(doc(db, "users", u.uid), { includeMetadataChanges: true }, (snap) => {
+            if (!isCurrent(u, version)) return;
+            if (snap.metadata?.fromCache || snap.metadata?.hasPendingWrites) {
+              // Cached/local-write roles are not proof of current authorization.
+              if (!isOnline()) failProfile(u, version, OFFLINE_PROFILE);
+              else if (!receivedServerSnapshot) scheduleVerificationTimeout(u, version);
+              return;
+            }
+            receivedServerSnapshot = true;
+            applyServerProfile(u, snap, version);
+          }, () => {
+            failProfile(u, version, isOnline() ? PROFILE_ERROR : OFFLINE_PROFILE);
+          });
+        }).catch(() => {
+          failProfile(u, version, isOnline() ? PROFILE_ERROR : OFFLINE_PROFILE);
         });
-      }).catch((error) => {
-        failProfile(u, version, error?.message || PROFILE_ERROR);
+      }, () => {
+        const version = ++authVersion.current;
+        clearVerificationTimer();
+        if (unsubProfile) { unsubProfile(); unsubProfile = null; }
+        setUser(null);
+        setProfile(null);
+        setProfileReady(false);
+        setLoading(false);
+        setProfileError("Sign-in could not be verified. Please try again.");
       });
-    }, (error) => {
-      const version = ++authVersion.current;
-      clearVerificationTimer();
-      if (unsubProfile) { unsubProfile(); unsubProfile = null; }
-      setUser(null);
-      setProfile(null);
-      setProfileReady(false);
-      setLoading(false);
-      setProfileError(error?.message || "Authentication could not be verified. Please try again.");
-    });
+    };
+    start();
 
-    const refreshOnReconnect = () => { if (auth.currentUser) refreshProfile(); };
+    const refreshOnReconnect = () => { if (authRef.current?.currentUser) refreshProfile(); };
     const handleOffline = () => {
-      const u = auth.currentUser;
-      if (u) failProfile(u, authVersion.current, "You are offline. Reconnect to verify your CMT profile.");
+      const u = authRef.current?.currentUser;
+      if (u) failProfile(u, authVersion.current, OFFLINE_PROFILE);
     };
     if (typeof window !== "undefined") {
       window.addEventListener("online", refreshOnReconnect);
@@ -174,21 +221,26 @@ export function AuthProvider({ children }) {
       mounted.current = false;
       authVersion.current += 1;
       clearVerificationTimer();
-      unsubAuth();
+      if (unsubscribeAuth) unsubscribeAuth();
       if (unsubProfile) unsubProfile();
       if (typeof window !== "undefined") {
         window.removeEventListener("online", refreshOnReconnect);
         window.removeEventListener("offline", handleOffline);
       }
     };
-  }, [applyServerProfile, clearVerificationTimer, failProfile, refreshProfile, scheduleVerificationTimeout, isCurrent]);
+  }, [applyServerProfile, clearVerificationTimer, failProfile, refreshProfile, scheduleVerificationTimeout, isCurrent, rememberHint]);
 
   const role = profile?.role || null;
   const status = profile?.status || null;
   const isActive = status === "active";
-  const logout = useCallback(() => signOut(auth), []);
+  const logout = useCallback(async () => {
+    setSignedInHint(false);
+    setHint(false);
+    try { localStorage.removeItem("cmt:role"); } catch { /* optional hint */ }
+    await import("../lib/firebaseApp.js").then((m) => m.signOutCurrentUser()).catch(() => {});
+  }, []);
 
-  return <Ctx.Provider value={{ user, profile, profileReady, role, status, isActive, loading, profileError, refreshProfile, logout }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ user, profile, profileReady, role, status, isActive, loading, profileError, refreshProfile, logout, hasHint: hint }}>{children}</Ctx.Provider>;
 }
 
 /** Route guard: requires auth + a specific role + active status. */
