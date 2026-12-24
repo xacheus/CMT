@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 232" role="img" aria-label="CMT — Chama Mobility Transport. Every Ride. One Platform.">
+  <title>CMT — Chama Mobility Transport · Every Ride. One Platform.</title>
+  <polygon points="196,44 262,34 262,42" fill="#F47A20"/>
+  <polygon points="202,56 266,49 266,57" fill="#F47A20"/>
+  <polygon points="210,68 268,63 268,71" fill="#F47A20"/>
+  <text x="276" y="80" font-family="'Arial Black', Arial, Helvetica, sans-serif" font-size="72" font-weight="900" font-style="italic" letter-spacing="-1"><tspan fill="#FFFFFF">C</tspan><tspan fill="#F47A20">M</tspan><tspan fill="#FFFFFF">T</tspan></text>
+  <rect x="24" y="100" width="672" height="56" rx="28" fill="#1769AA"/>
+  <text x="360" y="138" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="33" font-weight="800" letter-spacing="1" fill="#FFFFFF">CHAMA MOBILITY TRANSPORT</text>
+  <line x1="24" y1="192" x2="128" y2="192" stroke="#F47A20" stroke-width="5" stroke-linecap="round"/>
+  <line x1="592" y1="192" x2="696" y2="192" stroke="#F47A20" stroke-width="5" stroke-linecap="round"/>
+  <text x="360" y="204" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="31" font-weight="700" font-style="italic" fill="#D5E3ED">Every Ride. One Platform.</text>
+</svg>

@@ -29,7 +29,7 @@ export default function Landing() {
   return <>
     <section className="hero">
       <div className="hero-inner">
-        <img src="/cmt-wordmark.webp" decoding="async" fetchPriority="high" width={590} height={184} alt="CMT — Chama Mobility Transport" className="hero-logo" />
+        <img src="/cmt-wordmark-full.svg" decoding="async" fetchPriority="high" width={720} height={232} alt="CMT — Chama Mobility Transport" className="hero-logo" />
         <h1>Every Ride. <span>One Platform.</span></h1>
         <p>Cars &amp; taxis, motorbikes, bicycles and parcel delivery across Chama, Zambia — booked in minutes, tracked live, paid your way.</p>
         <div className="hero-cta"><Link className="btn primary lg" to="/register">Book a ride <ArrowRight size={18} /></Link><Link className="btn outline lg" to="/driver-register">Become a driver</Link></div>

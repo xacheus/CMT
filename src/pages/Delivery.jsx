@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { doc, getDoc } from "firebase/firestore";
 import { db } from "../lib/firebase";
 import { useAuth } from "../context/AuthContext";
@@ -10,11 +10,10 @@ import MapView from "../components/MapView";
 import PlaceSearch from "../components/PlaceSearch";
 import { calculateRoute } from "../lib/maps";
 import { Badge, Empty, ErrorBox, SuccessBox, Spinner, statusTone, fmtDate } from "../components/ui";
-import { Package, MapPin, Navigation, ShieldCheck } from "lucide-react";
+import { Package, MapPin, Navigation, ShieldCheck, LocateFixed } from "lucide-react";
+import { CHAMA_TOWN as CHAMA } from "../lib/geo";
 import { useAsyncData, useFirestoreCollection, useFirestoreDocument } from "../lib/firestoreData";
 import { isLowData } from "../lib/network";
-
-const CHAMA = { lat: -11.8333, lng: 31.9167 };
 
 /** Shown on a delivery whose payment an administrator rejected. */
 function PayAgain({ delivery, user, settings, onPaid }) {
@@ -86,16 +85,22 @@ export default function DeliveryPage() {
     window.addEventListener("online", refresh);
     return () => window.removeEventListener("online", refresh);
   }, []);
-  useEffect(() => {
-    if (!navigator.geolocation) { setCollectionPoint(CHAMA); return; }
+  const [gpsError, setGpsError] = useState("");
+  // Best-effort GPS for the collection point; refusal is never blocking.
+  const detectCollection = useCallback(() => {
+    if (!navigator.geolocation) { setCollectionPoint(CHAMA); setGpsError("This browser has no GPS. Set the collection point on the map."); return; }
     const lowData = isLowData();
-    navigator.geolocation.getCurrentPosition((p) => setCollectionPoint({ lat: p.coords.latitude, lng: p.coords.longitude }), () => setCollectionPoint(CHAMA), { enableHighAccuracy: !lowData, maximumAge: lowData ? 60000 : 10000, timeout: 10000 });
+    navigator.geolocation.getCurrentPosition(
+      (p) => { setCollectionPoint({ lat: p.coords.latitude, lng: p.coords.longitude }); setGpsError(""); },
+      () => { setCollectionPoint((current) => current || CHAMA); setGpsError("Location was not shared. Collection is set to Chama town — move it on the map or allow location and try again."); },
+      { enableHighAccuracy: !lowData, maximumAge: lowData ? 60000 : 10000, timeout: 10000 });
   }, []);
+  useEffect(() => { detectCollection(); }, [detectCollection]);
   useEffect(() => {
     let cancelled = false;
     if (collectionPoint && destination) {
       setRouteInfo(null);
-      calculateRoute(collectionPoint, destination).then((info) => { if (!cancelled) setRouteInfo(info); }).catch(() => { if (!cancelled) setRouteInfo({ points: [collectionPoint, destination], source: "straight-line estimate" }); });
+      calculateRoute(collectionPoint, destination).then((info) => { if (!cancelled) setRouteInfo(info); }).catch(() => { if (!cancelled) setRouteInfo({ points: [collectionPoint, destination], source: "No road route found — straight-line estimate only", routeUnavailable: true }); });
     } else setRouteInfo(null);
     return () => { cancelled = true; };
   }, [collectionPoint?.lat, collectionPoint?.lng, destination?.lat, destination?.lng]);
@@ -134,7 +139,8 @@ export default function DeliveryPage() {
       <div className="card"><h2>Parcel details</h2><div className="form">
         <label>Collection name<input value={collectionName} onChange={(e) => setCollectionName(e.target.value)} placeholder="Sender / collection point" /></label>
         <label>Collection point<input readOnly value={collectionPoint ? `${collectionPoint.lat.toFixed(5)}, ${collectionPoint.lng.toFixed(5)}` : "Detecting…"} /></label>
-        <button type="button" className="btn ghost sm" onClick={() => setActiveMap("collection")}><MapPin size={14} /> Set collection on map</button>
+        {gpsError && <div className="alert warn" role="status">{gpsError}</div>}
+        <div className="row"><button type="button" className="btn ghost sm" onClick={detectCollection}><LocateFixed size={14} /> Use my GPS location</button><button type="button" className="btn ghost sm" onClick={() => setActiveMap("collection")}><MapPin size={14} /> Set collection on map</button></div>
         <label>Destination name<input value={destinationName} onChange={(e) => setDestinationName(e.target.value)} placeholder="Recipient / delivery destination" /></label>
         <PlaceSearch query={destinationName} onSelect={(p) => { setDestination({ lat: p.lat, lng: p.lng }); setDestinationName(p.name); }} />
         <label>Destination<input readOnly value={destination ? `${destination.lat.toFixed(5)}, ${destination.lng.toFixed(5)}` : "Tap the map to set"} /></label>
@@ -147,8 +153,9 @@ export default function DeliveryPage() {
         {progress > 0 && <div className="progress"><span style={{ width: progress + "%" }} /></div>}
       </div></div>
       <div className="card"><h2>Price &amp; manual payment</h2>
-        <MapView center={center} markers={[{ ...(collectionPoint || CHAMA), label: "Collection" }, ...(destination ? [{ ...destination, label: "Destination" }] : [])]} route={collectionPoint && destination ? (routeInfo?.points || [collectionPoint, destination]) : null} onMapClick={(p) => activeMap === "collection" ? setCollectionPoint(p) : setDestination(p)} height={260} />
+        <MapView center={center} markers={[{ ...(collectionPoint || CHAMA), label: "Collection" }, ...(destination ? [{ ...destination, label: "Destination" }] : [])]} route={collectionPoint && destination && !routeInfo?.routeUnavailable ? (routeInfo?.points || [collectionPoint, destination]) : null} onMapClick={(p) => { if (activeMap === "collection") { setCollectionPoint(p); setGpsError(""); } else setDestination(p); }} height={260} />
         <p className="muted">Map selection: <b>{activeMap}</b>. {price ? `${price.km} km · approximately ${price.mins} min${routeInfo ? ` · ${routeInfo.source}` : ""}` : "Set both points to calculate the fare."}</p>
+        {routeInfo?.routeUnavailable && <div className="alert warn">No road route was found between these points in the mapping data. The price uses the straight-line distance only — check the pins are correct, or contact CMT support if this road is missing.</div>}
         {price && <div className="fare-box"><span>CMT Delivery</span><b>{fmtZMW(price.amount)}</b></div>}
         <div className="form">
           <label>Payment method<select value={method} onChange={(e) => setMethod(e.target.value)}>{PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m.replaceAll("_", " ")}</option>)}</select></label>

@@ -13,7 +13,7 @@ export default function PasswordResetOtp({ initialEmail = "", onDone, onCancel }
       await requestPasswordResetOtp(email);
       setCode("");
       setPending(true);
-      setInfo("If a CMT account exists for this email, a six-digit reset code has been sent. It expires in 10 minutes.");
+      setInfo("If a CMT account exists for this email, a six-digit reset code has been sent. It expires in 5 minutes.");
     } catch (error) { setErr(error.message); } finally { setBusy(false); }
   };
   const reset = async (event) => {

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { canResubmitDeliveryPayment, cancellationCharge, DEFAULT_PRICING, driverBalance, feeTerms, inServiceArea, missingPaymentDetail, priceFor, quoteTrip, recordedRevenue, rideTotal, waitingFee, walletEffect } from "../src/lib/money.js";
 
 const at = (minute) => ({ toMillis: () => minute * 60000 });
-const A = { lat: -11.8333, lng: 31.9167 }, B = { lat: -11.8783, lng: 31.9167 }; // about 5 km apart
+const A = { lat: -11.2163888, lng: 33.1586173 }, B = { lat: -11.2613888, lng: 33.1586173 }; // Chama town, and a point about 5 km south
 
 test("quote uses the route when there is one and never goes below the straight line", () => {
   const routed = quoteTrip(DEFAULT_PRICING.car, A, B, { distanceKm: 7, durationMinutes: 12 });

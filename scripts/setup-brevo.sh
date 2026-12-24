@@ -156,7 +156,7 @@ if [ "$PEPPER_ONLY" = 0 ]; then
 fi
 echo "  CMT_OTP_PEPPER      = $(mask "$CMT_OTP_PEPPER")  -> Secret Manager ($PEPPER_SOURCE)"
 if [ "$PEPPER_ONLY" = 1 ]; then
-  echo "  NOTE: this REPLACES any existing pepper. Outstanding OTP codes (10-minute expiry) become invalid; users request new ones."
+  echo "  NOTE: this REPLACES any existing pepper. Outstanding OTP codes (5-minute expiry) become invalid; users request new ones."
 fi
 if [ "$PEPPER_ONLY" = 0 ]; then
   echo "  BREVO_SENDER_EMAIL  = $BREVO_SENDER_EMAIL  -> functions/.env"

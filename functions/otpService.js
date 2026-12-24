@@ -7,7 +7,9 @@ const { brevoSecrets, sendOtpEmail, safeError } = require("./emailService");
 const otpPepper = defineSecret("CMT_OTP_PEPPER");
 const otpSecrets = [...brevoSecrets, otpPepper];
 const OTP_PURPOSES = new Set(["email_verification", "password_reset", "email_login"]);
-const OTP_TTL_MS = 10 * 60 * 1000;
+// Five minutes, per the CMT security specification. The UI copy, email
+// template and EMAIL_SETUP.md must stay in step with this value.
+const OTP_TTL_MS = 5 * 60 * 1000;
 const RESEND_COOLDOWN_MS = 60 * 1000;
 const MAX_SENDS_PER_HOUR = 3;
 const MAX_ATTEMPTS = 5;
@@ -30,7 +32,10 @@ function toMillis(value) {
 function hashCode(uid, purpose, code) {
   const pepper = otpPepper.value();
   if (typeof pepper !== "string" || pepper.length < 32) {
-    throw new Error("CMT_OTP_PEPPER must be configured with a long random backend secret");
+    // Typed so the callable layer can tell the user the verification service
+    // is unavailable instead of surfacing a bare INTERNAL error. The real
+    // cause stays in the server log (see the callable wrapper).
+    throw new OtpError("CMT email verification is not configured on the server yet. Please contact CMT support — no code was sent.", "failed-precondition");
   }
   return crypto.createHmac("sha256", pepper).update(`${uid}:${purpose}:${code}`).digest("hex");
 }

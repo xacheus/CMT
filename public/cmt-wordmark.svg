@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 96" role="img" aria-label="CMT — Chama Mobility Transport">
+  <title>CMT — Chama Mobility Transport</title>
+  <!-- Speed lines (orange), echoing the original logo mark -->
+  <polygon points="2,40 42,33 42,39" fill="#F47A20"/>
+  <polygon points="6,50 44,45 44,51" fill="#F47A20"/>
+  <polygon points="12,60 46,57 46,63" fill="#F47A20"/>
+  <!-- CMT letters: navy C, orange M, navy T (original brand colours) -->
+  <text x="48" y="67" font-family="'Arial Black', Arial, Helvetica, sans-serif" font-size="60" font-weight="900" font-style="italic" letter-spacing="-1"><tspan fill="#102D46">C</tspan><tspan fill="#F47A20">M</tspan><tspan fill="#102D46">T</tspan></text>
+  <!-- Full-name pill, as in the original wordmark -->
+  <rect x="228" y="12" width="322" height="34" rx="17" fill="#102D46"/>
+  <text x="389" y="35" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="18.5" font-weight="800" letter-spacing="0.5" fill="#FFFFFF">CHAMA MOBILITY TRANSPORT</text>
+  <text x="389" y="72" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="17" font-weight="700" font-style="italic" fill="#102D46">Every Ride. One Platform.</text>
+</svg>

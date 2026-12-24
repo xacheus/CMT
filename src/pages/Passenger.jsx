@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { addDoc, collection, doc, getDocs, query, serverTimestamp, setDoc, updateDoc, where } from "firebase/firestore";
 import { useNavigate } from "react-router-dom";
 import { db } from "../lib/firebase";
@@ -11,19 +11,20 @@ import PlaceSearch from "../components/PlaceSearch";
 import { calculateRoute } from "../lib/maps";
 import { CategoryIcon, Empty, ErrorBox, SuccessBox, Spinner, Badge, statusTone, fmtDate } from "../components/ui";
 import { uploadToCloudinary, FOLDERS } from "../lib/cloudinary";
-import { MapPin, Navigation, X, Star, CreditCard, History, Wallet, LifeBuoy, Bell, Save, Phone } from "lucide-react";
+import { MapPin, Navigation, X, Star, CreditCard, History, Wallet, LifeBuoy, Bell, Save, Phone, LocateFixed } from "lucide-react";
+import { CHAMA_TOWN as CHAMA } from "../lib/geo";
 import PushToggle from "../components/PushToggle";
 import { useAsyncData, useFirestoreCollection, useFirestoreDocument } from "../lib/firestoreData";
 import { isLowData } from "../lib/network";
 
-const CHAMA = { lat: -11.8333, lng: 31.9167 }; // Chama, Zambia
 const ACTIVE = ["requested", "accepted", "arriving_at_pickup", "arrived_at_pickup", "in_progress"];
 const byNewest = (a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0);
 
 export default function PassengerHome() {
   const { user, profile } = useAuth(); const navigate = useNavigate();
   const [cat, setCat] = useState("car");
-  const [pickup, setPickup] = useState(null), [dest, setDest] = useState(null), [destName, setDestName] = useState("");
+  const [pickup, setPickup] = useState(null), [dest, setDest] = useState(null), [destName, setDestName] = useState(""), [pickupName, setPickupName] = useState("");
+  const [gpsError, setGpsError] = useState(""), [mapTarget, setMapTarget] = useState("destination");
   const [routeInfo, setRouteInfo] = useState(null);
   const [err, setErr] = useState(""), [info, setInfo] = useState(""), [busy, setBusy] = useState(false);
   const [rating, setRating] = useState(5), [payMethod, setPayMethod] = useState("cash"), [payRef, setPayRef] = useState(""), [proof, setProof] = useState(null);
@@ -52,16 +53,23 @@ export default function PassengerHome() {
   const bookings = [...userBookings.rows].sort(byNewest);
   const drivers = driverLocations.rows.filter((d) => d.isOnline && d.verificationStatus === "approved" && d.category === cat).slice(0, 20);
   const saved = [...justSaved, ...(savedAddresses.data || []).filter((a) => !justSaved.some((j) => j.id === a.id))];
-  useEffect(() => {
-    if (!navigator.geolocation) { setPickup(CHAMA); return; }
+  // GPS is best-effort and never blocks booking: on refusal/failure the
+  // pickup falls back to Chama town centre and the passenger can move the
+  // pickup marker, search for the pickup, or retry detection below.
+  const detectPickup = useCallback(() => {
+    if (!navigator.geolocation) { setPickup(CHAMA); setGpsError("This browser has no GPS. Tap the map in Pickup mode, or search for your pickup place."); return; }
     const lowData = isLowData();
-    navigator.geolocation.getCurrentPosition((p) => setPickup({ lat: p.coords.latitude, lng: p.coords.longitude }), () => setPickup(CHAMA), { enableHighAccuracy: !lowData, maximumAge: lowData ? 60000 : 10000, timeout: 10000 });
+    navigator.geolocation.getCurrentPosition(
+      (p) => { setPickup({ lat: p.coords.latitude, lng: p.coords.longitude }); setGpsError(""); },
+      () => { setPickup((current) => current || CHAMA); setGpsError("Location was not shared. Your pickup is set to Chama town — you can move it on the map, search for a place, or allow location and try again."); },
+      { enableHighAccuracy: !lowData, maximumAge: lowData ? 60000 : 10000, timeout: 10000 });
   }, []);
+  useEffect(() => { detectPickup(); }, [detectPickup]);
   useEffect(() => {
     let cancelled = false;
     if (pickup && dest) {
       setRouteInfo(null);
-      calculateRoute(pickup, dest).then((info) => { if (!cancelled) setRouteInfo(info); }).catch(() => { if (!cancelled) setRouteInfo({ points: [pickup, dest], source: "straight-line estimate" }); });
+      calculateRoute(pickup, dest).then((info) => { if (!cancelled) setRouteInfo(info); }).catch(() => { if (!cancelled) setRouteInfo({ points: [pickup, dest], source: "No road route found — straight-line estimate only", routeUnavailable: true }); });
     } else setRouteInfo(null);
     return () => { cancelled = true; };
   }, [pickup?.lat, pickup?.lng, dest?.lat, dest?.lng]);
@@ -153,6 +161,10 @@ export default function PassengerHome() {
         <div className="cats">{CATEGORIES.map((c) => <button key={c.id} className={cat === c.id ? "cat active" : "cat"} onClick={() => chooseCategory(c.id)}><CategoryIcon icon={c.icon} /><b>{c.label}</b><small>{c.desc}</small></button>)}</div>
         <div className="form">
           <label>Pickup (current location)<input readOnly value={pickup ? `${pickup.lat.toFixed(5)}, ${pickup.lng.toFixed(5)}` : "Detecting…"} /></label>
+          {gpsError && <div className="alert warn" role="status">{gpsError}</div>}
+          <div className="row"><button type="button" className="btn ghost sm" onClick={detectPickup}><LocateFixed size={14} /> Use my GPS location</button><button type="button" className="btn ghost sm" onClick={() => setMapTarget("pickup")} aria-pressed={mapTarget === "pickup"}><MapPin size={14} /> Set pickup on map</button></div>
+          <label>Pickup place name<input value={pickupName} onChange={(e) => setPickupName(e.target.value)} placeholder="e.g. Chama Market, Hospital…" /></label>
+          <PlaceSearch query={pickupName} onSelect={(p) => { setPickup({ lat: p.lat, lng: p.lng }); setPickupName(p.name); setGpsError(""); }} />
           <label>Destination name<input value={destName} onChange={(e) => setDestName(e.target.value)} placeholder="e.g. Chama Market, Hospital…" /></label>
           <PlaceSearch query={destName} onSelect={(p) => { setDest({ lat: p.lat, lng: p.lng }); setDestName(p.name); }} />
           <label>Destination (tap map to set)<input readOnly value={dest ? `${dest.lat.toFixed(5)}, ${dest.lng.toFixed(5)}` : "Tap the map"} /></label>
@@ -167,7 +179,7 @@ export default function PassengerHome() {
         </div>
         {saved.length > 0 && <div className="recent"><h3>Saved addresses</h3>{saved.map((a) => <button key={a.id} className="chip" onClick={() => { setDest({ lat: a.lat, lng: a.lng }); setDestName(a.name); }}><MapPin size={13} /> {a.name}</button>)}</div>}
       </div>
-      <div className="card map-card"><MapView center={pickup || CHAMA} markers={[{ ...(pickup || CHAMA), label: "Pickup" }, ...(dest ? [{ ...dest, label: "Destination" }] : []), ...(trackedDriver?.lat != null ? [{ lat: trackedDriver.lat, lng: trackedDriver.lng, label: "Your driver" }] : []), ...drivers.map((d) => ({ lat: d.lat, lng: d.lng, label: "Available driver" }))]} route={pickup && dest ? (routeInfo?.points || [pickup, dest]) : null} onMapClick={(p) => setDest(p)} /><p className="muted"><Navigation size={13} /> {activeBooking ? (trackedDriver?.lat != null ? "Tracking your driver live." : activeBooking.driverId ? "Your driver's live location is not available right now." : "Waiting for a driver to accept.") : `${drivers.length} nearby ${cat} driver(s) online and approved.`} Tap the map to set your destination.{routeInfo && ` Route: ${routeInfo.source}.`}</p></div>
+      <div className="card map-card"><div className="row"><button type="button" className="btn ghost sm" onClick={() => setMapTarget("destination")} aria-pressed={mapTarget === "destination"}><Navigation size={14} /> Set destination on map</button><button type="button" className="btn ghost sm" onClick={() => setMapTarget("pickup")} aria-pressed={mapTarget === "pickup"}><MapPin size={14} /> Set pickup on map</button></div><MapView center={pickup || CHAMA} markers={[{ ...(pickup || CHAMA), label: "Pickup" }, ...(dest ? [{ ...dest, label: "Destination" }] : []), ...(trackedDriver?.lat != null ? [{ lat: trackedDriver.lat, lng: trackedDriver.lng, label: "Your driver" }] : []), ...drivers.map((d) => ({ lat: d.lat, lng: d.lng, label: "Available driver" }))]} route={pickup && dest && !routeInfo?.routeUnavailable ? (routeInfo?.points || [pickup, dest]) : null} onMapClick={(p) => { if (mapTarget === "pickup") { setPickup(p); setGpsError(""); } else setDest(p); }} /><p className="muted"><Navigation size={13} /> {activeBooking ? (trackedDriver?.lat != null ? "Tracking your driver live." : activeBooking.driverId ? "Your driver's live location is not available right now." : "Waiting for a driver to accept.") : `${drivers.length} nearby ${cat} driver(s) online and approved.`} Tap the map to set the {mapTarget}.{routeInfo && !routeInfo.routeUnavailable && ` Route: ${routeInfo.source}${routeInfo.alternatives?.length ? ` (${routeInfo.alternatives.length + 1} route options)` : ""}.`}</p>{routeInfo?.routeUnavailable && <div className="alert warn">No road route was found between these points in the mapping data. The fare below uses the straight-line distance only — check the pins are correct, or contact CMT support if this road is missing.</div>}</div>
     </div>
     {booking && <div className="card tracking">
       <div className="row-between"><h2>{ACTIVE.includes(booking.status) ? "Active" : "Latest"} booking · {booking.ref}</h2><Badge tone={statusTone(booking.status)}>{booking.status.replaceAll("_", " ")}</Badge></div>

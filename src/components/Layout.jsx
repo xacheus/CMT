@@ -8,7 +8,11 @@ import ConnectionStatus from "./ConnectionStatus";
 import PageErrorBoundary from "./PageErrorBoundary";
 
 export function Logo({ light }) {
-  return <Link to="/" className="logo"><img src="/cmt-logo.webp" alt="CMT" width={46} height={46} decoding="async" /><span className={light ? "light" : ""}>CMT<small>Chama Mobility Transport</small></span></Link>;
+  // Transparent SVG lockup (CMT letters + full-name pill + tagline). The old
+  // header squeezed the wide raster icon into 46px beside HTML text, so the
+  // wordmark never actually displayed; the SVG keeps its natural 560:96
+  // ratio at every size and stays readable on mobile.
+  return <Link to="/" className="logo" aria-label="CMT — Chama Mobility Transport home"><img src={light ? "/cmt-wordmark-light.svg" : "/cmt-wordmark.svg"} alt="CMT — Chama Mobility Transport" width={560} height={96} decoding="async" className="logo-img" /></Link>;
 }
 export function Header() {
   const { user, profile, role, logout } = useAuth();
@@ -44,7 +48,7 @@ export function Header() {
 }
 export function Shell() {
   const location = useLocation();
-  return <><Header /><ConnectionStatus /><main className="main"><PageErrorBoundary key={location.pathname}><Suspense fallback={<AuthLoading label="Loading page…" message="The requested page is loading. Your navigation will remain available." />}><Outlet /></Suspense></PageErrorBoundary></main><footer className="footer"><img src="/cmt-wordmark.webp" loading="lazy" decoding="async" width={490} height={153} alt="CMT — Every Ride. One Platform." /><p>CMT · Chama Mobility Transport · Every Ride. One Platform. · Chama, Zambia</p><p><Link to="/privacy">Privacy policy</Link> · <Link to="/terms">Terms of service</Link></p><p><DataSaverToggle /></p></footer></>; }
+  return <><Header /><ConnectionStatus /><main className="main"><PageErrorBoundary key={location.pathname}><Suspense fallback={<AuthLoading label="Loading page…" message="The requested page is loading. Your navigation will remain available." />}><Outlet /></Suspense></PageErrorBoundary></main><footer className="footer"><img src="/cmt-wordmark-light.svg" loading="lazy" decoding="async" width={720} height={232} alt="CMT — Every Ride. One Platform." className="footer-logo" /><p>CMT · Chama Mobility Transport · Every Ride. One Platform. · Chama, Zambia</p><p><Link to="/privacy">Privacy policy</Link> · <Link to="/terms">Terms of service</Link></p><p><DataSaverToggle /></p></footer></>; }
 
 function DataSaverToggle() {
   const [state, setState] = useState(dataSaverState);

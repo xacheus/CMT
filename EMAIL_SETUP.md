@@ -22,7 +22,7 @@ BREVO_API_KEY='paste-key-here' BREVO_SENDER_EMAIL='notifications@your-domain.tld
 
 The script inserts `BREVO_API_KEY` and a freshly generated `CMT_OTP_PEPPER` into Firebase Secret Manager for project `cmt-97eeb` (override with `FIREBASE_PROJECT=...`), writes only the non-secret sender email/name into the git-ignored `functions/.env`, and prints the deploy + test steps. It never prints secret values.
 
-Pepper only: `./scripts/setup-brevo.sh --pepper-only` generates and sets just `CMT_OTP_PEPPER` (no Brevo key or sender prompts). Replacing the pepper invalidates outstanding OTP codes (10-minute expiry), so users simply request new ones after rotation. Deploy Functions afterwards so they pick up the new secret version. The manual equivalent follows below.
+Pepper only: `./scripts/setup-brevo.sh --pepper-only` generates and sets just `CMT_OTP_PEPPER` (no Brevo key or sender prompts). Replacing the pepper invalidates outstanding OTP codes (5-minute expiry), so users simply request new ones after rotation. Deploy Functions afterwards so they pick up the new secret version. The manual equivalent follows below.
 
 > **Do not add Brevo variables to Vercel.** CMT on Vercel is a static Vite build that only reads `VITE_*` variables, and anything `VITE_`-prefixed is baked into the public JavaScript bundle. `BREVO_API_KEY`, `CMT_OTP_PEPPER`, and `BREVO_SENDER_*` belong to the Firebase Functions environment/secrets only (see also the Vercel table in README).
 
@@ -91,12 +91,38 @@ Official provider guidance: [Authenticate your domain with Brevo](https://help.b
 ## 3. Deploy and verify
 
 1. Set the non-secret sender parameters in `functions/.env` (`BREVO_SENDER_EMAIL`, `BREVO_SENDER_NAME`) and deploy with `firebase deploy --only functions` (add `--only firestore:rules` if rules changed). The `email_otps` and `email_deliveries` collections are server-only for writes; users can read only their own delivery records and administrators can audit them.
-2. As an active admin, open the deployed CMT Admin dashboard → Security → **Send Brevo test email to me** (calls the admin-only `testBrevoEmail` function). If Brevo is not configured yet it fails generically — check the Functions logs for the specific missing setting (API key, sender email, or sender authentication).
+2. As an active admin, open the deployed CMT Admin dashboard → Security → **Send Brevo test email to me** (calls the admin-only `testBrevoEmail` function). If Brevo is not configured yet it now fails with a specific message (missing key/sender, rejected credentials, unverified sender, or provider unavailable); the full detail is in the Functions logs.
 3. Confirm the message uses the CMT navy/orange HTML template and a readable text alternative. The six-digit code must appear only in the message body, never in the subject.
 4. Check Brevo's message logs and Firestore `email_deliveries`: `pending → sent`, or `failed` with a sanitized error. Temporary provider/transport failures are retried a bounded number of times; permanent errors are not repeatedly sent.
-5. Test registration, email verification, password reset, and optional email-code sign-in. A code expires after 10 minutes, has a 60-second resend cooldown, is limited to three sends per hour and five validation attempts, and is consumed after successful validation.
+5. Test registration, email verification, password reset, and optional email-code sign-in. A code expires after 5 minutes, has a 60-second resend cooldown, is limited to three sends per hour and five validation attempts, and is consumed after successful validation.
 6. Confirm Firestore `users/{uid}.emailVerified` remains false until the trusted `verifyEmailOtp` function validates the code. Legacy Firebase Auth email-link verification flags are not treated as CMT verification.
 7. Exercise booking creation, driver assignment, trip/delivery completion, receipts, manual-payment review/status, driver application decisions, and administrator support alerts. Email failure is logged and must not roll back or block the underlying Firebase workflow.
+
+### Troubleshooting: a bare "INTERNAL" error on email verification
+
+The Brevo endpoint (`https://api.brevo.com/v3/smtp/email`), the `api-key`
+header and the payload shape in `functions/emailService.js` are correct, so
+an `INTERNAL` failure means the deployed Functions cannot complete the send.
+In order of likelihood:
+
+1. **Backend secrets/params not present on the deployed Functions.** Any of
+   `BREVO_API_KEY`, `CMT_OTP_PEPPER` (Secret Manager) or `BREVO_SENDER_EMAIL`
+   (`functions/.env`, baked in at deploy time) missing makes every OTP request
+   fail. Run `./scripts/setup-brevo.sh --check`, then redeploy with
+   `firebase deploy --only functions` (setting a secret alone does not update
+   already-deployed functions).
+2. **Sender not verified in Brevo** (Settings → Senders, Domains, IPs), or the
+   `BREVO_SENDER_EMAIL` value differs from the verified sender. Brevo answers
+   400/403; domain authentication is §2 above.
+3. **Wrong/expired API key**, or a key created on a different Brevo account
+   than the verified sender. Brevo answers 401.
+4. **Functions deployed to a different region/project** than the web app calls
+   (`getFunctions` defaults to `us-central1` in project `cmt-97eeb`).
+
+Since the error-mapping repair, these cases return an actionable
+`failed-precondition`/`unavailable` message to the user (never the API key)
+and log `Brevo API <status>: <detail>` server-side. The Admin dashboard
+Brevo test button is the fastest end-to-end check.
 
 ## 4. Security and privacy notes
 
