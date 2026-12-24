@@ -466,3 +466,43 @@ test("email-code sign-in validates the requested email before minting a token", 
   assert.equal(seen[0].purpose, "email_login");
   assert.deepEqual(authState.log.map((entry) => entry.type), ["token"]);
 });
+
+test("OTP codes expire after five minutes (CMT security specification)", async () => {
+  const database = new FakeFirestore(), sent = [];
+  const service = loadOtpService(database, sent);
+  assert.equal(service.OTP_TTL_MS, 5 * 60 * 1000);
+  await service.issueOtp({ uid: "user-ttl", email: "user@example.com", purpose: "email_verification" });
+  const stored = database.documents.get("email_otps/user-ttl_email_verification");
+  const ttlMs = stored.expiresAt.toMillis() - stored.lastSentAt.toMillis();
+  assert.ok(ttlMs > 4 * 60 * 1000 && ttlMs <= 5 * 60 * 1000 + 1000, `expected ~5 minute TTL, got ${ttlMs}ms`);
+  const templates = require("../emailTemplates.js");
+  const message = templates.otpEmail({ code: "123456", purpose: "email_verification" });
+  assert.match(message.html, /expires in <strong[^>]*>5 minutes<\/strong>/);
+  assert.match(message.text, /expires in 5 minutes/);
+});
+
+test("Brevo configuration failures surface as actionable errors, never bare INTERNAL", async () => {
+  const cases = [
+    ["brevo_not_configured", "failed-precondition", /not configured/],
+    ["brevo_auth", "failed-precondition", /rejected the server credentials/],
+    ["brevo_rejected", "failed-precondition", /could not send the message: Sender is not verified/],
+    ["brevo_unavailable", "unavailable", /temporarily unavailable/],
+  ];
+  for (const [brevoCode, expectedCode, pattern] of cases) {
+    const database = new FakeFirestore();
+    database.documents.set("users/u1", { uid: "u1", email: "user@example.com", status: "active", fullName: "Test User" });
+    const failure = new Error(brevoCode === "brevo_rejected" ? "Brevo API 400: Sender is not verified" : `Brevo failure (${brevoCode})`);
+    failure.code = brevoCode;
+    const { functions, authState } = loadEmailFunctions(database, {
+      issueOtp: async () => { throw failure; },
+    });
+    authState.users.set("u1", { uid: "u1", email: "user@example.com" });
+    await assert.rejects(
+      functions.requestEmailVerificationOtp({ auth: { uid: "u1" }, data: {} }),
+      (error) => error.code === expectedCode && pattern.test(error.message),
+      `expected ${brevoCode} -> ${expectedCode}`);
+    // A failed send must never mark the profile pending or verified.
+    assert.equal(database.documents.get("users/u1").emailVerified, undefined);
+    assert.equal(database.documents.get("users/u1").emailVerificationStatus, undefined);
+  }
+});

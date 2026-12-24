@@ -1,0 +1,14 @@
+{
+  "name": "CMT — Chama Mobility Transport",
+  "short_name": "CMT",
+  "description": "Every Ride. One Platform. Cars, motorbikes, bicycles and parcel delivery in Chama, Zambia.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#102D46",
+  "theme_color": "#102D46",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/cmt-favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

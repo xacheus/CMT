@@ -12,7 +12,7 @@ export default function EmailLoginOtp({ initialEmail = "", onDone, onCancel }) {
       await requestEmailLoginOtp(email);
       setCode("");
       setPending(true);
-      setInfo("If a CMT account exists for this email, a six-digit sign-in code has been sent.");
+      setInfo("If a CMT account exists for this email, a six-digit sign-in code has been sent. It expires in 5 minutes.");
     } catch (error) { setErr(error.message); } finally { setBusy(false); }
   };
   const verify = async (event) => {

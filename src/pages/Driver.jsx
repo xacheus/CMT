@@ -10,8 +10,13 @@ import { fmtDate, Badge, Empty, ErrorBox, SuccessBox, Spinner, statusTone } from
 import MapView from "../components/MapView";
 import { Car, Package, MapPin, Navigation, Power, Wallet, Star, CheckCircle2, XCircle, ArrowRight, ShieldCheck } from "lucide-react";
 import { useFirestoreCollection, useFirestoreDocument } from "../lib/firestoreData";
+import { CHAMA_TOWN as CHAMA, directionsUrl } from "../lib/geo";
 
-const CHAMA = { lat: -11.8333, lng: 31.9167 };
+const NavigateButton = ({ to, label }) => {
+  const href = directionsUrl(null, to);
+  if (!href) return null;
+  return <a className="btn secondary sm" href={href} target="_blank" rel="noreferrer"><Navigation size={15} /> {label}</a>;
+};
 const finishedAt = (job) => { const at = job.completedAt || job.deliveredAt || job.createdAt; return at?.toDate ? at.toDate() : null; };
 const eligible = (driver, item) => item.category === driver?.category || (item.isDelivery && ["delivery", "moto", "bicycle"].includes(driver?.category));
 
@@ -102,6 +107,8 @@ function TripCard({ trip, driver, onChanged }) {
     <div className="row-between"><div><b>{trip.ref}</b><span className="muted"> · {trip.category}</span></div><Badge tone={statusTone(trip.status)}>{trip.status.replaceAll("_", " ")}</Badge></div>
     <div className="route"><MapPin size={16} /><span>{trip.pickup?.lat?.toFixed(5)}, {trip.pickup?.lng?.toFixed(5)}</span><ArrowRight size={15} /><span>{trip.destinationName || `${trip.destination?.lat?.toFixed(5)}, ${trip.destination?.lng?.toFixed(5)}`}</span></div>
     <p className="muted">{trip.distanceKm} km · {fmtZMW(trip.fare)} · Passenger: {trip.passengerName || "CMT passenger"}{trip.passengerPhone && !["completed", "cancelled"].includes(trip.status) && <> · <a href={`tel:${trip.passengerPhone}`}>{trip.passengerPhone}</a></>}</p>
+    {["accepted", "arriving_at_pickup", "arrived_at_pickup"].includes(trip.status) && <div className="row"><NavigateButton to={trip.pickup} label="Navigate to pickup" /></div>}
+    {trip.status === "in_progress" && <div className="row"><NavigateButton to={trip.destination} label="Navigate to destination" /></div>}
     <ErrorBox msg={err} /><SuccessBox msg={msg} />
     {trip.status === "requested" && <div className="row"><button className="btn primary" disabled={!canAccept || busy} onClick={accept}>{busy ? <Spinner /> : <><CheckCircle2 size={16} /> Accept request</>}</button><button className="btn danger-ghost" disabled={!canAccept || busy} onClick={reject}><XCircle size={16} /> Reject</button></div>}
     {trip.status === "accepted" && <div className="row"><button className="btn secondary" onClick={() => act(["accepted"], { status: "arriving_at_pickup" }, "Driver is approaching pickup.")}>Mark approaching</button><button className="btn primary" onClick={() => act(["accepted", "arriving_at_pickup"], { status: "arrived_at_pickup", arrivedAt: serverTimestamp() }, "Marked arrived at pickup.")}>Mark arrived</button></div>}
@@ -230,6 +237,8 @@ export function DriverDeliveries() {
   const act = async (d, from, patch, message) => { setBusy(true); setErr(""); try { await transitionTrip(db, "deliveries", d.id, from, patch); setMsg(message); } catch (e) { setErr(e.message); } finally { setBusy(false); } };
   const accept = async (d) => { if (driver?.verificationStatus !== "approved" || !driver?.isOnline || !canCourier) return setErr("Go online with an approved courier account first."); await act(d, ["pending"], { status: "accepted", driverId: user.uid, driverName: driver.fullName, driverPhone: driver.phone, acceptedAt: serverTimestamp() }, "Delivery accepted."); };
   return <div className="page"><h1><Package size={24} /> Delivery jobs</h1><ErrorBox msg={err} /><ErrorBox msg={dataError} onRetry={retryData} />{dataLoading && <p className="muted" role="status">Loading delivery jobs…</p>}<SuccessBox msg={msg} />{driver && driver.verificationStatus !== "approved" && <div className="alert warn"><ShieldCheck size={18} /> Delivery jobs appear here after CMT approves your documents.</div>}{dataError || dataLoading ? null : items.length === 0 ? <Empty title="No delivery jobs" /> : items.map((d) => <div className="card trip-card" key={d.id}><div className="row-between"><b>{d.ref}</b><Badge tone={statusTone(d.status)}>{d.status.replaceAll("_", " ")}</Badge></div><p>{d.parcelDescription} · {d.recipientName} · {fmtZMW(d.price)}</p><p className="muted">Collection: {d.collectionName || "map pin"} → Destination: {d.destinationName || "map pin"}</p>
+    {["accepted", "arriving_at_pickup", "arrived_at_pickup"].includes(d.status) && <div className="row"><NavigateButton to={d.collectionPoint} label="Navigate to collection" /></div>}
+    {["parcel_collected", "in_transit"].includes(d.status) && <div className="row"><NavigateButton to={d.destination} label="Navigate to destination" /></div>}
     {d.status === "pending" && <button className="btn primary" onClick={() => accept(d)} disabled={busy}>Accept delivery</button>}
     {d.status === "accepted" && <div className="row"><button className="btn secondary" onClick={() => act(d, ["accepted"], { status: "arriving_at_pickup" }, "Courier approaching collection.")}>Approaching pickup</button><button className="btn primary" onClick={() => act(d, ["accepted", "arriving_at_pickup"], { status: "arrived_at_pickup" }, "Arrived at collection")}>Arrived at pickup</button></div>}
     {d.status === "arriving_at_pickup" && <button className="btn primary" disabled={busy} onClick={() => act(d, ["arriving_at_pickup"], { status: "arrived_at_pickup" }, "Arrived at collection")}>Arrived at pickup</button>}

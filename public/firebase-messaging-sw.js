@@ -13,7 +13,7 @@ messaging.onBackgroundMessage((payload) => {
   const notification = payload.notification || {};
   self.registration.showNotification(notification.title || "CMT", {
     body: notification.body || "You have a new CMT update.",
-    icon: "/cmt-logo.webp",
+    icon: "/icon-192.png",
     data: payload.data || {}
   });
 });

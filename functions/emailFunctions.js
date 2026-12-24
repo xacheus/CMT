@@ -7,14 +7,42 @@ const templates = require("./emailTemplates");
 const { otpSecrets, normalizeEmail, validEmail, issueOtp, validateOtp } = require("./otpService");
 
 function db() { return admin.firestore(); }
+/**
+ * Map any thrown error to a callable error the user can act on.
+ *
+ * Root cause of the reported bare "INTERNAL" on email verification: missing
+ * backend configuration (BREVO_API_KEY / BREVO_SENDER_EMAIL / CMT_OTP_PEPPER
+ * on the deployed Functions) and Brevo rejections (bad key, unverified
+ * sender) were plain Errors, so every failure collapsed to functions/internal
+ * with no hint which part was broken. Typed BrevoError/OtpError codes now
+ * map to failed-precondition/unavailable with a specific message, while the
+ * full detail is always logged server-side with safeError().
+ */
+function toHttpsError(error) {
+  if (error instanceof HttpsError) return error;
+  const allowed = new Set(["invalid-argument", "unauthenticated", "permission-denied", "not-found", "resource-exhausted", "failed-precondition", "unavailable", "internal"]);
+  if (allowed.has(error?.code)) return new HttpsError(error.code, error.message || "Email request failed");
+  switch (error?.code) {
+    case "brevo_not_configured":
+      return new HttpsError("failed-precondition", "CMT email service is not configured yet, so no code was sent. Please contact CMT support.");
+    case "brevo_auth":
+      return new HttpsError("failed-precondition", "CMT email provider rejected the server credentials or sender, so no code was sent. Please contact CMT support.");
+    case "brevo_rejected": {
+      const detail = String(error.message || "").replace(/^Brevo API \d+:\s*/, "").trim();
+      return new HttpsError("failed-precondition", detail ? `The email provider could not send the message: ${detail}` : "The email provider could not send the message. Please contact CMT support.");
+    }
+    case "brevo_unavailable":
+      return new HttpsError("unavailable", "CMT email service is temporarily unavailable, so no code was sent. Please try again in a few minutes.");
+    default:
+      return new HttpsError("internal", "Email request failed unexpectedly. Please try again, and contact CMT support if it keeps happening.");
+  }
+}
 function callable(handler) {
   return async (request) => {
     try { return await handler(request); } catch (error) {
-      if (error instanceof HttpsError) throw error;
-      const allowed = new Set(["invalid-argument", "unauthenticated", "permission-denied", "not-found", "resource-exhausted", "failed-precondition", "internal"]);
-      const code = allowed.has(error?.code) ? error.code : "internal";
-      const message = code === "internal" ? "Email request failed. Please try again." : (error?.message || "Email request failed");
-      throw new HttpsError(code, message);
+      // Detail stays in server logs; the user gets the mapped message above.
+      console.error(`CMT email callable failed: ${safeError(error)}`);
+      throw toHttpsError(error);
     }
   };
 }
@@ -327,8 +355,39 @@ async function supportStatusEmail(collection, event) {
 const emailOnSupportTicketUpdated = onDocumentUpdated({ document: "support_tickets/{ticketId}", secrets: brevoSecrets }, emailTrigger((event) => supportStatusEmail("support_tickets", event)));
 const emailOnComplaintUpdated = onDocumentUpdated({ document: "complaints/{complaintId}", secrets: brevoSecrets }, emailTrigger((event) => supportStatusEmail("complaints", event)));
 
+const emailOnWithdrawalCreated = onDocumentCreated({ document: "withdrawals/{withdrawalId}", secrets: brevoSecrets }, emailTrigger(async (event) => {
+  const withdrawal = event.data.data(), withdrawalId = event.params.withdrawalId;
+  const details = [["Reference", withdrawalId], ["Amount", amount(withdrawal.amount)], ["Status", String(withdrawal.status || "pending").replaceAll("_", " ")]];
+  if (withdrawal.type === "settlement") {
+    await sendTransactional(withdrawal.driverId, "Commission payment recorded", "CMT recorded your commission payment. It has been added back to your driver balance.", details, withdrawalId, "withdrawal");
+    return;
+  }
+  await sendTransactional(withdrawal.driverId, "Withdrawal request received", "Your withdrawal request is waiting for administrator review. No payment is made automatically.", details, withdrawalId, "withdrawal");
+  await sendToUsers(await adminIds(), (uid) => ({ userId: uid, template: "transactional", data: { title: "New CMT withdrawal request", message: "A driver withdrawal request is waiting for review.", details: [...details, ["Driver", withdrawal.driverName || withdrawal.driverId || ""]] }, relatedId: withdrawalId, relatedType: "withdrawal" }));
+}));
+
+const emailOnWithdrawalUpdated = onDocumentUpdated({ document: "withdrawals/{withdrawalId}", secrets: brevoSecrets }, emailTrigger(async (event) => {
+  const before = event.data.before.data(), after = event.data.after.data();
+  if (before.status === after.status || after.type === "settlement") return;
+  const withdrawalId = event.params.withdrawalId;
+  const details = [["Reference", withdrawalId], ["Amount", amount(after.amount)], ["Status", String(after.status).replaceAll("_", " ")]];
+  await sendTransactional(after.driverId, `Withdrawal ${String(after.status).replaceAll("_", " ")}`, `Your CMT withdrawal request is now ${String(after.status).replaceAll("_", " ")}.`, details, withdrawalId, "withdrawal");
+}));
+
+// Security notification: a password reset through the OTP flow updates
+// passwordResetAt on the profile; tell the account holder immediately.
+const emailOnUserUpdated = onDocumentUpdated({ document: "users/{userId}", secrets: brevoSecrets }, emailTrigger(async (event) => {
+  const before = event.data.before.data(), after = event.data.after.data();
+  const stamp = (v) => v?.toMillis ? v.toMillis() : (v ? String(v) : null);
+  if (stamp(before.passwordResetAt) === stamp(after.passwordResetAt) || !after.passwordResetAt) return;
+  await sendTransactional(event.params.userId, "Security: your CMT password was changed", "Your CMT password was just changed using an email verification code. If this was not you, contact CMT support immediately and secure your email account.", [["Time (UTC)", dateString(after.passwordResetAt)]], event.params.userId, "security");
+}));
+
 module.exports = {
   testBrevoEmail,
+  emailOnWithdrawalCreated,
+  emailOnWithdrawalUpdated,
+  emailOnUserUpdated,
   requestEmailVerificationOtp,
   verifyEmailOtp,
   requestPasswordResetOtp,

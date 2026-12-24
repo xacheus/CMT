@@ -15,6 +15,26 @@ function safeError(error) {
   return String(error?.message || error || "Unknown email delivery error").slice(0, 500);
 }
 
+/**
+ * Typed Brevo failures. The callable layer maps these to clear, actionable
+ * messages instead of a generic INTERNAL: a missing key/sender, a rejected
+ * key or unverified sender, and a provider outage are different problems
+ * with different fixes, and the operator (or user) must be able to tell
+ * them apart without reading server logs. `code` values:
+ *  - brevo_not_configured: BREVO_API_KEY or BREVO_SENDER_EMAIL missing
+ *  - brevo_auth:           Brevo answered 401/403 (bad key or sender rights)
+ *  - brevo_rejected:       Brevo answered 400 (usually unverified sender or
+ *                          invalid recipient); Brevo's own message is kept
+ *  - brevo_unavailable:    429/5xx or network failure after retries
+ */
+class BrevoError extends Error {
+  constructor(message, code, status = null) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+}
+
 /** Send through Brevo's transactional API. The API key is read only from the backend secret. */
 async function sendBrevoEmail({ to, subject, html, text, userId = null, template = "transactional", relatedId = null, relatedType = null, purpose = null }) {
   if (!to) throw new Error("An email recipient is required");
@@ -39,7 +59,11 @@ async function sendBrevoEmail({ to, subject, html, text, userId = null, template
     const apiKey = brevoApiKey.value();
     const senderEmail = brevoSenderEmail.value();
     const senderName = brevoSenderName.value() || "CMT — Chama Mobility Transport";
-    if (!apiKey || !senderEmail) throw new Error("Brevo is not configured. Set BREVO_API_KEY and BREVO_SENDER_EMAIL in the backend environment.");
+    if (!apiKey || !senderEmail) {
+      throw new BrevoError(
+        `Brevo is not configured on the deployed Functions (${!apiKey ? "BREVO_API_KEY secret missing" : "BREVO_SENDER_EMAIL missing"}). Run scripts/setup-brevo.sh and redeploy Functions.`,
+        "brevo_not_configured");
+    }
     const payload = JSON.stringify({
       sender: { name: senderName, email: senderEmail },
       to: [{ email: to }],
@@ -55,9 +79,10 @@ async function sendBrevoEmail({ to, subject, html, text, userId = null, template
       });
       const responseBody = await response.json().catch(() => ({}));
       if (!response.ok) {
-        const error = new Error(`Brevo API ${response.status}: ${responseBody.message || "Request failed"}`);
-        error.status = response.status;
-        throw error;
+        const detail = responseBody.message || "Request failed";
+        const code = response.status === 401 || response.status === 403 ? "brevo_auth"
+          : response.status === 400 ? "brevo_rejected" : "brevo_unavailable";
+        throw new BrevoError(`Brevo API ${response.status}: ${detail}`, code, response.status);
       }
       return responseBody;
     };
@@ -69,7 +94,13 @@ async function sendBrevoEmail({ to, subject, html, text, userId = null, template
         break;
       } catch (error) {
         const temporary = !error.status || error.status === 429 || error.status >= 500;
-        if (!temporary || attempt === 3) throw error;
+        if (!temporary) throw error;
+        if (attempt === 3) {
+          // Normalise transport failures so callers never have to guess:
+          // anything that is not a typed Brevo answer is a provider/network
+          // outage from the caller's point of view.
+          throw error instanceof BrevoError ? error : new BrevoError(`Could not reach Brevo: ${safeError(error)}`, "brevo_unavailable");
+        }
         await deliveryRef.update({ attempts: attempt + 1, updatedAt: FieldValue.serverTimestamp() }).catch(() => {});
         await new Promise((resolve) => setTimeout(resolve, attempt * 300 + Math.floor(Math.random() * 150)));
       }
@@ -134,4 +165,4 @@ async function sendOtpEmail({ uid, email, purpose, code, name = "" }) {
   });
 }
 
-module.exports = { brevoSecrets, sendBrevoEmail, sendUserEmail, sendOtpEmail, safeError };
+module.exports = { brevoSecrets, sendBrevoEmail, sendUserEmail, sendOtpEmail, safeError, BrevoError };

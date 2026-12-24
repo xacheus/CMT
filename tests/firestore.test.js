@@ -8,7 +8,7 @@ import { addDoc, collection, doc, getDoc, getDocs, query, runTransaction, server
 import { DEFAULT_PRICING, feeTerms, quoteTrip, rideTotal } from "../src/lib/money.js";
 import { adminCancelTrip, cancelDelivery, cancelRide, createDelivery, createRide, loadDriverBalance, recordSettlement, refundPayment, requestWithdrawal, resubmitDeliveryPayment, reviewPayment, reviewWithdrawal, submitRidePayment, transitionTrip, waiveCancellationFee } from "../src/lib/trips.js";
 
-const A = { lat: -11.8333, lng: 31.9167 }, B = { lat: -11.8783, lng: 31.95 };
+const A = { lat: -11.2163888, lng: 33.1586173 }, B = { lat: -11.2613888, lng: 33.1917 }; // Chama town area
 const ROUTE = { distanceKm: 8.4, durationMinutes: 14 };
 let env;
 const as = (uid) => env.authenticatedContext(uid).firestore();

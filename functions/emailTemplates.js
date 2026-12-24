@@ -56,8 +56,8 @@ function otpEmail({ code, purpose = "email_verification", name = "" }) {
       <div style="font-size:12px;font-weight:700;letter-spacing:1px;color:#647386;text-transform:uppercase;">Your CMT code</div>
       <div style="margin-top:8px;font-size:38px;line-height:1.2;font-weight:800;letter-spacing:8px;color:${NAVY};">${escapeHtml(code)}</div>
     </div>
-    <p style="margin:0;font-size:14px;line-height:1.6;color:#647386;">This code expires in <strong style="color:${NAVY};">10 minutes</strong>. For your security, CMT will never ask you to share it.</p>`;
-  const text = `${greeting}\n\n${instruction}\n\nYour CMT code: ${code}\n\nThis code expires in 10 minutes. Do not share it with anyone.`;
+    <p style="margin:0;font-size:14px;line-height:1.6;color:#647386;">This code expires in <strong style="color:${NAVY};">5 minutes</strong>. For your security, CMT will never ask you to share it.</p>`;
+  const text = `${greeting}\n\n${instruction}\n\nYour CMT code: ${code}\n\nThis code expires in 5 minutes. Do not share it with anyone.`;
   return { subject: `${title} — CMT security code`, html: layout({ title, preheader: instruction, content }), text };
 }
 
