@@ -1,4 +1,4 @@
-import { auth } from "./firebase";
+import { getCurrentIdToken, getCurrentUser } from "./firebaseApp.js";
 import { isLowData } from "./network";
 import {
   cloudinaryUploadUrl,
@@ -29,10 +29,14 @@ export function cloudinaryConfig() {
   };
 }
 
-function errorMessage(data, fallback) {
-  const message = data?.error?.message || data?.error || data?.message;
-  return typeof message === "string" && message.trim() ? message : fallback;
+/**
+ * Keep the provider's technical wording in the console for support, and give
+ * the customer a CMT message. Nothing internal is ever rendered in the UI.
+ */
+function logTechnical(context, detail) {
+  try { console.warn(`CMT upload: ${context}`, detail); } catch { /* console unavailable */ }
 }
+const UPLOAD_FAILED = "Your file could not be uploaded. Please try again.";
 
 export const FOLDERS = { passengers: "cmt/passengers", drivers: "cmt/drivers", vehicles: "cmt/vehicles", verification: "cmt/verification", deliveries: "cmt/deliveries", banners: "cmt/banners", payments: "cmt/payments" };
 const MAX_MB = 10;
@@ -45,7 +49,7 @@ export function validateFile(file, { imagesOnly = true } = {}) {
 }
 
 async function signedHeaders() {
-  const token = await auth.currentUser?.getIdToken();
+  const token = await getCurrentIdToken();
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
@@ -58,18 +62,21 @@ function xhrUpload(url, form, onProgress) {
       let d = null;
       try { d = JSON.parse(xhr.responseText); } catch { /* non-JSON (e.g. a hosting error page) */ }
       if (xhr.status >= 200 && xhr.status < 300 && d) resolve(d);
-      else reject(new Error(errorMessage(d, `Cloudinary upload failed (HTTP ${xhr.status})`)));
+      else {
+        logTechnical("upload rejected", { status: xhr.status, response: d });
+        reject(new Error(xhr.status === 401 || xhr.status === 403
+          ? "Your upload was not authorised. Sign out, sign in again and retry."
+          : UPLOAD_FAILED));
+      }
     };
-    xhr.onerror = () => reject(new Error("Network error during upload"));
+    xhr.onerror = () => reject(new Error("The upload was interrupted. Please try again."));
     xhr.send(form);
   });
 }
 
 /**
- * Ask one signer for upload credentials. Rejects with the signer's own
- * message (e.g. "Cloudinary signed uploads are not configured … Set
- * CLOUDINARY_API_KEY … on Vercel or in Firebase Secret Manager") instead of
- * a generic failure, so the cause is visible in the app and the logs.
+ * Ask one signer for upload credentials. Provider/configuration wording is
+ * logged for support and replaced with a CMT message in the interface.
  */
 async function fetchUploadSignature(endpoint, payload) {
   let response;
@@ -79,16 +86,19 @@ async function fetchUploadSignature(endpoint, payload) {
       headers: { "Content-Type": "application/json", ...await signedHeaders() },
       body: JSON.stringify(payload),
     });
-  } catch {
-    throw new Error(`Could not reach the upload signer at ${describeEndpoint(endpoint)}`);
+  } catch (error) {
+    logTechnical("upload service unreachable", { endpoint: describeEndpoint(endpoint), error });
+    throw new Error("Uploads are temporarily unavailable. Please try again.");
   }
   let data = null;
   try { data = await response.json(); } catch { /* e.g. the SPA fallback HTML on non-Vercel hosts */ }
   if (!response.ok) {
-    throw new Error(errorMessage(data, `Upload signer failed (HTTP ${response.status})`));
+    logTechnical("upload service refused the request", { endpoint: describeEndpoint(endpoint), status: response.status, data });
+    throw new Error("Uploads are temporarily unavailable. Please try again.");
   }
   if (!data || data.timestamp === undefined || !data.signature || !data.apiKey) {
-    throw new Error(`Upload signer at ${describeEndpoint(endpoint)} returned an unexpected response`);
+    logTechnical("upload service returned an unexpected response", { endpoint: describeEndpoint(endpoint), data });
+    throw new Error("Uploads are temporarily unavailable. Please try again.");
   }
   return data;
 }
@@ -103,11 +113,8 @@ async function requestUploadSignature(payload) {
       failures.push(`${describeEndpoint(endpoint)}: ${error.message}`);
     }
   }
-  throw new Error(
-    `Could not obtain a signed upload from the server (${failures.join("; ")}). ` +
-    "Check the signer secrets: CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET in Firebase Secret Manager (see scripts/setup-cloudinary.sh) " +
-    "or as server-only variables on Vercel, then redeploy.",
-  );
+  logTechnical("no upload service accepted the request", failures);
+  throw new Error("Uploads are temporarily unavailable. Please try again in a few minutes.");
 }
 
 /**
@@ -152,7 +159,7 @@ async function prepareForUpload(file) {
 export async function uploadToCloudinary(file, folder, { onProgress, resourceType = "image" } = {}) {
   const err = validateFile(file); if (err) throw new Error(err);
   const uploadFile = resourceType === "image" ? await prepareForUpload(file) : file;
-  const uid = auth.currentUser?.uid;
+  const uid = (await getCurrentUser())?.uid;
   const targetFolder = uid && folder !== FOLDERS.banners ? `${folder}/${uid}` : folder;
   const form = new FormData();
   form.append("file", uploadFile); form.append("folder", targetFolder);
@@ -199,10 +206,10 @@ export async function deleteFromCloudinary(publicId, resourceType = "image") {
     // A definitive refusal (bad folder/ownership) will not differ between
     // signers; config/network failures might, so only fall through on
     // those. 401/403/400 messages are surfaced immediately.
-    const message = errorMessage(data, `Could not delete file (HTTP ${r.status})`);
-    if ([400, 401, 403].includes(r.status)) throw new Error(message);
-    failures.push(`${describeEndpoint(endpoint)}: ${message}`);
+    logTechnical("file removal refused", { endpoint: describeEndpoint(endpoint), status: r.status, data });
+    if ([400, 401, 403].includes(r.status)) throw new Error("That file could not be removed. Contact CMT support if it keeps happening.");
+    failures.push(`${describeEndpoint(endpoint)} (HTTP ${r.status})`);
   }
-  throw new Error(`Could not delete file (${failures.join("; ")})`);
+  throw new Error("The file could not be removed right now. Please try again later.");
 }
 export { optimized, imageWidth } from "./media.js";

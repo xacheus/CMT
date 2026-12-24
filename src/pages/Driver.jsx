@@ -11,6 +11,7 @@ import MapView from "../components/MapView";
 import { Car, Package, MapPin, Navigation, Power, Wallet, Star, CheckCircle2, XCircle, ArrowRight, ShieldCheck, Bell } from "lucide-react";
 import { useFirestoreCollection, useFirestoreDocument } from "../lib/firestoreData";
 import { CHAMA_TOWN as CHAMA, directionsUrl } from "../lib/geo";
+import { userMessage } from "../lib/errors.js";
 
 const NavigateButton = ({ to, label }) => {
   const href = directionsUrl(null, to);
@@ -52,7 +53,7 @@ function useLocationTracking(driver) {
       lastSavedAt = now; lastSavedLocation = next; setLocation(next);
       setDoc(doc(db, "driver_locations", user.uid), { uid: user.uid, ...next, category: driver.category, isOnline: true, verificationStatus: driver.verificationStatus, updatedAt: serverTimestamp() }, { merge: true })
         .then(() => { if (!disposed) setError(""); })
-        .catch(() => { if (!disposed) setError("Live location could not be saved. Check your connection and permissions."); });
+        .catch(() => { if (!disposed) setError("Live location could not be saved. Allow location access and try again."); });
     };
     watch.current = navigator.geolocation.watchPosition(save, () => {
       if (!disposed) setError("Location permission or availability prevents live tracking. Allow location access and try again.");
@@ -78,7 +79,7 @@ function TripCard({ trip, driver, onChanged, driverLocation = null }) {
       await transitionTrip(db, "bookings", trip.id, from, patch);
       if (message) setMsg(message);
       onChanged?.();
-    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+    } catch (e) { setErr(userMessage(e)); } finally { setBusy(false); }
   };
   const accept = async () => {
     if (!canAccept) return setErr("Go online with an approved driver account to accept requests.");
@@ -88,16 +89,16 @@ function TripCard({ trip, driver, onChanged, driverLocation = null }) {
         status: "accepted", driverId: user.uid, driverName: driver.fullName, driverPhone: driver.phone,
         driverPlate: driver.plate || "", driverPhoto: driver.profilePhotoUrl || "", acceptedAt: serverTimestamp(),
       });
-      await notify(trip.passengerId, "Driver assigned", `${driver.fullName} accepted your booking ${trip.ref}.`, { bookingId: trip.id }).catch((error) => setErr(`Request was accepted, but the passenger notification could not be sent: ${error.message}`));
+      await notify(trip.passengerId, "Driver assigned", `${driver.fullName} accepted your booking ${trip.ref}.`, { bookingId: trip.id }).catch((error) => setErr(`Request was accepted, but the passenger notification could not be sent: ${userMessage(error)}`));
       setMsg("Request accepted. Navigate to the pickup and mark arrival when you get there.");
       onChanged?.();
-    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+    } catch (e) { setErr(userMessage(e)); } finally { setBusy(false); }
   };
   const reject = async () => {
     if (!canAccept) return setErr("Go online with an approved driver account to reject requests.");
     setBusy(true); setErr("");
     try { await transitionTrip(db, "bookings", trip.id, ["requested"], { rejectedDriverIds: arrayUnion(user.uid) }); setMsg("Request declined. It remains available to other eligible drivers."); onChanged?.(); }
-    catch (e) { setErr(e.message); } finally { setBusy(false); }
+    catch (e) { setErr(userMessage(e)); } finally { setBusy(false); }
   };
   const verify = async () => {
     if (!pin.trim()) return setErr("Enter the passenger trip PIN.");
@@ -153,8 +154,8 @@ export default function DriverDashboard() {
       const next = !driver.isOnline;
       await updateDoc(doc(db, "drivers", user.uid), { isOnline: next, lastOnlineAt: serverTimestamp() });
       await setDoc(doc(db, "driver_locations", user.uid), { uid: user.uid, category: driver.category, isOnline: next, verificationStatus: driver.verificationStatus, ...(next && location ? location : {}), updatedAt: serverTimestamp() }, { merge: true });
-      setMsg(next ? "You are online. Live location updates are active." : "You are offline. Location tracking has stopped.");
-    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+      setMsg(next ? "You are online. Live location updates are active." : "Location sharing is paused. Go online again to share your position.");
+    } catch (e) { setErr(userMessage(e)); } finally { setBusy(false); }
   };
   if (driverLoading || driverError) return <div className="page"><h1>Driver dashboard</h1><ErrorBox msg={driverError} onRetry={retryDriver} />{driverLoading && <p className="muted" role="status">Loading driver profile…</p>}</div>;
   return <div className="page">
@@ -210,7 +211,7 @@ export function DriverEarnings() {
     try {
       await requestWithdrawal(db, { driverId: user.uid, driverName: driver?.fullName || "", amount: Number(amount), available: balance.available });
       setMsg("Withdrawal request submitted for administrator review."); setAmount("");
-    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+    } catch (e) { setErr(userMessage(e)); } finally { setBusy(false); }
   };
   return <div className="page"><h1><Wallet size={24} /> Earnings</h1><ErrorBox msg={err} /><ErrorBox msg={dataError} onRetry={retryData} />{dataLoading && <p className="muted" role="status">Loading earnings…</p>}<SuccessBox msg={msg} />
     <label className="muted">Report period <select value={period} onChange={(e) => setPeriod(e.target.value)}><option value="all">All time</option><option value="daily">Last 24 hours</option><option value="weekly">Last 7 days</option><option value="monthly">Last 30 days</option></select></label>
@@ -235,7 +236,7 @@ export function DriverDeliveries() {
   const retryData = () => { retryDriver(); pendingRequest.retry(); assignedRequest.retry(); };
   const [err, setErr] = useState(""), [msg, setMsg] = useState(""), [pins, setPins] = useState({}), [busy, setBusy] = useState(false);
   const items = [...assigned, ...pending.filter((p) => !assigned.some((a) => a.id === p.id))];
-  const act = async (d, from, patch, message) => { setBusy(true); setErr(""); try { await transitionTrip(db, "deliveries", d.id, from, patch); setMsg(message); } catch (e) { setErr(e.message); } finally { setBusy(false); } };
+  const act = async (d, from, patch, message) => { setBusy(true); setErr(""); try { await transitionTrip(db, "deliveries", d.id, from, patch); setMsg(message); } catch (e) { setErr(userMessage(e)); } finally { setBusy(false); } };
   const accept = async (d) => { if (driver?.verificationStatus !== "approved" || !driver?.isOnline || !canCourier) return setErr("Go online with an approved courier account first."); await act(d, ["pending"], { status: "accepted", driverId: user.uid, driverName: driver.fullName, driverPhone: driver.phone, acceptedAt: serverTimestamp() }, "Delivery accepted."); };
   return <div className="page"><h1><Package size={24} /> Delivery jobs</h1><ErrorBox msg={err} /><ErrorBox msg={dataError} onRetry={retryData} />{dataLoading && <p className="muted" role="status">Loading delivery jobs…</p>}<SuccessBox msg={msg} />{driver && driver.verificationStatus !== "approved" && <div className="alert warn"><ShieldCheck size={18} /> Delivery jobs appear here after CMT approves your documents.</div>}{dataError || dataLoading ? null : items.length === 0 ? <Empty title="No delivery jobs" /> : items.map((d) => <div className="card trip-card" key={d.id}><div className="row-between"><b>{d.ref}</b><Badge tone={statusTone(d.status)}>{d.status.replaceAll("_", " ")}</Badge></div><p>{d.parcelDescription}{[d.parcelCategory, d.parcelSize].filter(Boolean).length ? ` · ${[d.parcelCategory, d.parcelSize].filter(Boolean).join(" / ")}` : ""} · {d.recipientName} · {fmtZMW(d.price)}</p><p className="muted">Collection: {d.collectionName || "map pin"} → Destination: {d.destinationName || "map pin"}</p>
     {["accepted", "arriving_at_pickup", "arrived_at_pickup"].includes(d.status) && <div className="row"><NavigateButton to={d.collectionPoint} label="Navigate to collection" /></div>}
@@ -270,7 +271,7 @@ export function DriverRequests() {
     try {
       await transitionTrip(db, "deliveries", d.id, ["pending"], { status: "accepted", driverId: user.uid, driverName: driver.fullName, driverPhone: driver.phone, acceptedAt: serverTimestamp() });
       setMsg(`Delivery ${d.ref} accepted. Open Deliveries to continue.`);
-    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+    } catch (e) { setErr(userMessage(e)); } finally { setBusy(false); }
   };
   if (driverLoading || driverError) return <div className="page"><h1>Requests</h1><ErrorBox msg={driverError} onRetry={retryDriver} />{driverLoading && <p className="muted" role="status">Loading…</p>}</div>;
   return <div className="page"><h1><Bell size={24} /> Requests</h1><p className="muted">{approved ? "New work near you. Accept to start; rejected rides stay available to other drivers." : "Requests unlock after CMT approves your driver application."}</p>

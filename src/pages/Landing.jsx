@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { MapPin, ShieldCheck, Wallet, Bell, ArrowRight } from "lucide-react";
-import { CATEGORIES } from "../lib/domain";
+import { CATEGORIES } from "../lib/constants.js";
 import { CategoryIcon, ErrorBox } from "../components/ui";
 import { useAsyncData } from "../lib/firestoreData";
 import { imageWidth, optimized } from "../lib/media.js";
@@ -16,18 +16,33 @@ export default function Landing() {
   // still fresh. Firebase/Firestore is loaded only when a refresh is needed.
   const [cached] = useState(() => readStoredCache(PROMOTIONS_KEY));
   const lowData = useLowData();
+  // Promotions are marketing content, not part of the critical path. The
+  // stored copy renders immediately; the refresh waits until the browser is
+  // idle so it never competes with the interface (or a booking) for a slow
+  // connection. In data-saver mode a stored copy is used as-is.
+  const [idle, setIdle] = useState(false);
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    if ("requestIdleCallback" in window) {
+      const handle = window.requestIdleCallback(() => setIdle(true), { timeout: 3500 });
+      return () => window.cancelIdleCallback?.(handle);
+    }
+    const timer = setTimeout(() => setIdle(true), 2000);
+    return () => clearTimeout(timer);
+  }, []);
   const promotionsRequest = useAsyncData(async () => {
     const stored = readStoredCache(PROMOTIONS_KEY);
     if (stored?.fresh) return stored.value;
+    if (!idle || (lowData && stored)) return stored?.value || [];
     const { collection, db, getDocs, limit, query, where } = await import("../lib/firestore.js");
     const snap = await getDocs(query(collection(db, "promotions"), where("active", "==", true), limit(6)));
     return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-  }, []);
+  }, [idle]);
   useEffect(() => {
     if (promotionsRequest.data) writeStoredCache(PROMOTIONS_KEY, promotionsRequest.data, 30 * 60 * 1000);
   }, [promotionsRequest.data]);
   const promotions = promotionsRequest.data || cached?.value || [];
-  const showLoading = promotionsRequest.loading && !cached;
+  const showLoading = promotionsRequest.loading && !cached && idle;
   const showError = cached ? "" : promotionsRequest.error;
   return <>
     <section className="hero">

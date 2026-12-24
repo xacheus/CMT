@@ -488,7 +488,8 @@ test("Brevo configuration failures surface as actionable errors, never bare INTE
   const cases = [
     ["brevo_not_configured", "failed-precondition", /not configured/],
     ["brevo_auth", "failed-precondition", /rejected the server credentials/],
-    ["brevo_rejected", "failed-precondition", /could not send the message: Sender is not verified/],
+    // The provider's own wording never reaches the customer (white-label).
+    ["brevo_rejected", "failed-precondition", /could not deliver the message/],
     ["brevo_unavailable", "unavailable", /temporarily unavailable/],
   ];
   for (const [brevoCode, expectedCode, pattern] of cases) {
@@ -504,6 +505,11 @@ test("Brevo configuration failures surface as actionable errors, never bare INTE
       functions.requestEmailVerificationOtp({ auth: { uid: "u1" }, data: {} }),
       (error) => error.code === expectedCode && pattern.test(error.message),
       `expected ${brevoCode} -> ${expectedCode}`);
+    // No provider name or raw provider detail in customer-facing errors.
+    await assert.rejects(
+      functions.requestEmailVerificationOtp({ auth: { uid: "u1" }, data: {} }),
+      (error) => !/Brevo|Sender is not verified/i.test(error.message),
+      "customer error must be white-labelled");
     // A failed send must never mark the profile pending or verified.
     assert.equal(database.documents.get("users/u1").emailVerified, undefined);
     assert.equal(database.documents.get("users/u1").emailVerificationStatus, undefined);

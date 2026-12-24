@@ -27,10 +27,10 @@ function toHttpsError(error) {
       return new HttpsError("failed-precondition", "CMT email service is not configured yet, so no code was sent. Please contact CMT support.");
     case "brevo_auth":
       return new HttpsError("failed-precondition", "CMT email provider rejected the server credentials or sender, so no code was sent. Please contact CMT support.");
-    case "brevo_rejected": {
-      const detail = String(error.message || "").replace(/^Brevo API \d+:\s*/, "").trim();
-      return new HttpsError("failed-precondition", detail ? `The email provider could not send the message: ${detail}` : "The email provider could not send the message. Please contact CMT support.");
-    }
+    case "brevo_rejected":
+      // The provider's own wording (which can name the provider) stays in the
+      // server log; the customer gets a CMT message only.
+      return new HttpsError("failed-precondition", "CMT could not deliver the message, so no code was sent. Please try again in a few minutes, or contact CMT support.");
     case "brevo_unavailable":
       return new HttpsError("unavailable", "CMT email service is temporarily unavailable, so no code was sent. Please try again in a few minutes.");
     default:
@@ -187,10 +187,10 @@ async function sendBrevoTestEmail(request) {
   if (profile.role !== "admin") throw new HttpsError("permission-denied", "Admin only");
   const requested = normalizeEmail(request.data?.email);
   const to = requested && validEmail(requested) ? requested : normalizeEmail(profile.email);
-  if (!to) throw new HttpsError("invalid-argument", "No recipient email available for the Brevo test");
+  if (!to) throw new HttpsError("invalid-argument", "No recipient email available for the test");
   const message = templates.transactionalEmail({
-    title: "CMT Brevo test email",
-    message: "This test message confirms CMT can send email through Brevo with the configured API key and authenticated sender. No action is needed.",
+    title: "CMT email delivery test",
+    message: "This test message confirms CMT can send email with the configured credentials and authenticated sender. No action is needed.",
     details: [["Sent to", to], ["Time (UTC)", new Date().toISOString()]],
   });
   const result = await sendBrevoEmail({ to, subject: message.subject, html: message.html, text: message.text, userId: uid, template: "brevo_test", relatedType: "brevo_test" });

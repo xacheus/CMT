@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { signInWithCustomToken } from "firebase/auth";
-import { auth } from "../lib/firebase";
+import { signInWithToken } from "../lib/firebaseApp.js";
 import { requestEmailLoginOtp, verifyEmailLoginOtp } from "../lib/email";
 import { ErrorBox, SuccessBox, Spinner } from "./ui";
+import { userMessage } from "../lib/errors.js";
 
 export default function EmailLoginOtp({ initialEmail = "", onDone, onCancel }) {
   const [email, setEmail] = useState(initialEmail), [code, setCode] = useState(""), [pending, setPending] = useState(false), [busy, setBusy] = useState(false), [err, setErr] = useState(""), [info, setInfo] = useState("");
@@ -13,7 +13,7 @@ export default function EmailLoginOtp({ initialEmail = "", onDone, onCancel }) {
       setCode("");
       setPending(true);
       setInfo("If a CMT account exists for this email, a six-digit sign-in code has been sent. It expires in 5 minutes.");
-    } catch (error) { setErr(error.message); } finally { setBusy(false); }
+    } catch (error) { setErr(userMessage(error)); } finally { setBusy(false); }
   };
   const verify = async (event) => {
     event.preventDefault();
@@ -21,9 +21,9 @@ export default function EmailLoginOtp({ initialEmail = "", onDone, onCancel }) {
     setBusy(true); setErr("");
     try {
       const { customToken } = await verifyEmailLoginOtp({ email, code });
-      await signInWithCustomToken(auth, customToken);
+      await signInWithToken(customToken);
       onDone?.();
-    } catch (error) { setErr(error.message); } finally { setBusy(false); }
+    } catch (error) { setErr(userMessage(error)); } finally { setBusy(false); }
   };
   return <div className="email-login-otp">
     <h3>Sign in with an email code</h3>

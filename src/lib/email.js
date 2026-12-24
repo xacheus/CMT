@@ -1,4 +1,4 @@
-import { app } from "./firebase";
+import { app } from "./firebaseApp.js";
 
 let functionsModulePromise;
 
@@ -16,7 +16,7 @@ export function friendlyEmailError(error) {
     return "CMT email service hit an unexpected problem and no code was sent. Please try again in a few minutes; if it keeps happening, contact CMT support.";
   }
   if (["functions/unavailable", "unavailable", "functions/deadline-exceeded", "functions/network-request-failed"].includes(code)) {
-    return "CMT email service is temporarily unavailable and no code was sent. Check your connection and try again in a few minutes.";
+    return "CMT email service is temporarily unavailable and no code was sent. Please try again in a few minutes.";
   }
   const message = String(error?.message || "").trim();
   if (message && !/^internal\b/i.test(message)) return message;

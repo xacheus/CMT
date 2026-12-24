@@ -15,6 +15,7 @@ import { setDoc, serverTimestamp } from "firebase/firestore";
 import { CHAMA_TOWN as CHAMA } from "../lib/geo";
 import { useAsyncData, useFirestoreCollection, useFirestoreDocument } from "../lib/firestoreData";
 import { isLowData } from "../lib/network";
+import { userMessage } from "../lib/errors.js";
 
 /** Shown on a delivery whose payment an administrator rejected. */
 function PayAgain({ delivery, user, settings, onPaid }) {
@@ -29,7 +30,7 @@ function PayAgain({ delivery, user, settings, onPaid }) {
       const uploaded = proof ? await uploadToCloudinary(proof, FOLDERS.payments) : {};
       await resubmitDeliveryPayment(db, { user, delivery, method, reference: needsReference ? reference.trim() : "", proof: uploaded });
       onPaid();
-    } catch (e) { setErr(e.message); setBusy(false); }
+    } catch (e) { setErr(userMessage(e)); setBusy(false); }
   };
   return <div className="pay-box"><h3>Submit payment again</h3><p className="muted">CMT rejected the last payment. The reason is in your notifications. Pay {fmtZMW(delivery.price)}, then submit it here.</p><ErrorBox msg={err} /><div className="form">
     <label>Paid with<select value={method} onChange={(e) => setMethod(e.target.value)}>{PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m.replaceAll("_", " ")}</option>)}</select></label>
@@ -45,7 +46,7 @@ function DeliveryRating({ delivery, user }) {
   const request = useFirestoreCollection("ratings", [["passengerId", "==", user?.uid], ["deliveryId", "==", delivery.id]], { enabled: !!user });
   const [stars, setStars] = useState(5), [msg, setMsg] = useState(""), [err, setErr] = useState("");
   const mine = request.rows[0];
-  const rate = async () => { setErr(""); try { await setDoc(doc(db, "ratings", delivery.id), { deliveryId: delivery.id, passengerId: user.uid, driverId: delivery.driverId, stars, createdAt: serverTimestamp() }); setMsg("Thanks for rating your courier."); } catch (e) { setErr(e.message); } };
+  const rate = async () => { setErr(""); try { await setDoc(doc(db, "ratings", delivery.id), { deliveryId: delivery.id, passengerId: user.uid, driverId: delivery.driverId, stars, createdAt: serverTimestamp() }); setMsg("Thanks for rating your courier."); } catch (e) { setErr(userMessage(e)); } };
   if (request.loading) return null;
   if (mine) return <p className="muted">You rated this delivery {mine.stars} {mine.stars === 1 ? "star" : "stars"}.</p>;
   return <div className="row"><ErrorBox msg={err} /><SuccessBox msg={msg} /><label>Rate courier <select value={stars} onChange={(e) => setStars(+e.target.value)}>{[1, 2, 3, 4, 5].map((s) => <option key={s} value={s}>{s} stars</option>)}</select></label><button className="btn primary sm" onClick={rate}><Star size={15} /> Submit rating</button></div>;
@@ -131,15 +132,15 @@ export default function DeliveryPage() {
       const delivery = await createDelivery(db, { user, profile, collectionPoint, destination, collectionName, destinationName, parcel, route: routeInfo, shownAmount: price.amount, paymentMethod: method, reference: needsReference ? reference : "", photo: photoUpload, proof: proofUpload });
       setMsg(`Delivery ${delivery.ref} created. Keep the recipient PIN ${delivery.pin} private and share it only when handing over the parcel.`);
       setParcel({ description: "", recipientName: "", recipientPhone: "", weight: "" }); setPhoto(null); setProof(null); setReference("");
-      await notify(user.uid, "Delivery booked", `${delivery.ref} is waiting for a courier. Delivery PIN: ${delivery.pin}.`).catch((error) => setErr(`Delivery was created, but the notification could not be sent: ${error.message}`));
+      await notify(user.uid, "Delivery booked", `${delivery.ref} is waiting for a courier. Delivery PIN: ${delivery.pin}.`).catch((error) => setErr(`Delivery was created, but the notification could not be sent: ${userMessage(error)}`));
     } catch (e) {
       if (e.code === "price-changed") { clearSettingsCache(); pricingRequest.retry(); }
-      setErr(e.message);
+      setErr(userMessage(e));
     } finally { setBusy(false); }
   };
   const cancel = async (d) => {
     if (d.status !== "pending") return setErr("Only pending deliveries can be cancelled by the customer.");
-    try { await cancelDelivery(db, { user, deliveryId: d.id }); setMsg("Delivery cancelled."); } catch (e) { setErr(e.message); }
+    try { await cancelDelivery(db, { user, deliveryId: d.id }); setMsg("Delivery cancelled."); } catch (e) { setErr(userMessage(e)); }
   };
   const activeDelivery = deliveries.find((d) => ["pending", "accepted", "arriving_at_pickup", "arrived_at_pickup", "parcel_collected", "in_transit"].includes(d.status));
   const center = collectionPoint || destination || CHAMA;
@@ -161,7 +162,7 @@ export default function DeliveryPage() {
         <label>Recipient phone<input value={parcel.recipientPhone} onChange={(e) => setParcel({ ...parcel, recipientPhone: e.target.value })} /></label>
         <label>Approximate weight (optional)<input value={parcel.weight} onChange={(e) => setParcel({ ...parcel, weight: e.target.value })} /></label>
         <div className="grid-2"><label>Parcel category<select value={parcel.category || "general"} onChange={(e) => setParcel({ ...parcel, category: e.target.value })}><option value="general">General goods</option><option value="documents">Documents</option><option value="food">Food</option><option value="fragile">Fragile</option><option value="large">Large / bulky</option></select></label><label>Parcel size<select value={parcel.size || "medium"} onChange={(e) => setParcel({ ...parcel, size: e.target.value })}><option value="small">Small (fits a bag)</option><option value="medium">Medium</option><option value="large">Large (needs space)</option></select></label></div>
-        <label>Parcel photograph (Cloudinary)<input type="file" accept="image/*" onChange={(e) => setPhoto(e.target.files[0])} /></label>
+        <label>Parcel photograph<input type="file" accept="image/*" onChange={(e) => setPhoto(e.target.files[0])} /></label>
         {progress > 0 && <div className="progress"><span style={{ width: progress + "%" }} /></div>}
       </div></div>
       <div className="card"><h2>Price &amp; manual payment</h2>

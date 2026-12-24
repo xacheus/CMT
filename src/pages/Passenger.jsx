@@ -16,6 +16,7 @@ import { CHAMA_TOWN as CHAMA } from "../lib/geo";
 import PushToggle from "../components/PushToggle";
 import { useAsyncData, useFirestoreCollection, useFirestoreDocument } from "../lib/firestoreData";
 import { isLowData, useLowData } from "../lib/network";
+import { userMessage } from "../lib/errors.js";
 
 const ACTIVE = ["requested", "accepted", "arriving_at_pickup", "arrived_at_pickup", "in_progress"];
 const byNewest = (a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0);
@@ -109,10 +110,10 @@ export default function PassengerHome() {
       const ride = await createRide(db, { user, profile, category: cat, pickup, destination: dest, destinationName: destName, route: routeInfo, shownAmount: fare.amount, paymentMethod: payMethod });
       setInfo(`Booking ${ride.ref} created. Your trip PIN is ${ride.pin} — share it with your driver on arrival.`);
       setDest(null); setDestName("");
-      await notify(user.uid, "Booking confirmed", `Ref ${ride.ref} — ${fmtZMW(ride.total)}. Waiting for a driver.`).catch((error) => setErr(`Booking was created, but the notification could not be sent: ${error.message}`));
+      await notify(user.uid, "Booking confirmed", `Ref ${ride.ref} — ${fmtZMW(ride.total)}. Waiting for a driver.`).catch((error) => setErr(`Booking was created, but the notification could not be sent: ${userMessage(error)}`));
     } catch (e) {
       if (e.code === "price-changed") { clearSettingsCache(); pricingRequest.retry(); }
-      setErr(e.message);
+      setErr(userMessage(e));
     } finally { setBusy(false); }
   };
   const cancel = async () => {
@@ -123,7 +124,7 @@ export default function PassengerHome() {
     try {
       const charged = await cancelRide(db, { user, bookingId: activeBooking.id, expectedFee: fee });
       setInfo(charged > 0 ? `Booking cancelled. A cancellation fee of ${fmtZMW(charged)} will be added to your next ride.` : "Booking cancelled.");
-    } catch (e) { setErr(e.message); }
+    } catch (e) { setErr(userMessage(e)); }
   };
   const saveAddress = async () => {
     if (!dest || !destName.trim()) return setErr("Enter a destination name and map location first.");
@@ -132,7 +133,7 @@ export default function PassengerHome() {
       const ref = await addDoc(collection(db, "saved_addresses"), { userId: user.uid, ...address, createdAt: serverTimestamp() });
       setJustSaved((current) => [{ id: ref.id, ...address }, ...current]);
       setInfo("Destination saved to your addresses.");
-    } catch (e) { setErr(e.message); }
+    } catch (e) { setErr(userMessage(e)); }
   };
   const needsReference = !["cash", "cmt_wallet"].includes(tripPayMethod);
   const paymentMissing = missingPaymentDetail({ method: tripPayMethod, reference: payRef, proof, settings: paySettings });
@@ -144,7 +145,7 @@ export default function PassengerHome() {
       const uploaded = proof ? await uploadToCloudinary(proof, FOLDERS.payments, {}) : {};
       await submitRidePayment(db, { user, ride: booking, method: tripPayMethod, reference: payRef, proof: uploaded });
       setInfo("Payment submitted for verification. An admin will approve or reject it shortly."); setPayRef(""); setProof(null);
-    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+    } catch (e) { setErr(userMessage(e)); } finally { setBusy(false); }
   };
   const rate = async () => {
     if (!booking?.driverId) return;
@@ -152,7 +153,7 @@ export default function PassengerHome() {
       await setDoc(doc(db, "ratings", booking.id), { bookingId: booking.id, passengerId: user.uid, driverId: booking.driverId, stars: rating, createdAt: serverTimestamp() });
       // A trusted Firestore trigger validates the completed booking and updates the driver aggregate.
       setInfo("Thanks for rating your driver.");
-    } catch (e) { setErr(e.message); }
+    } catch (e) { setErr(userMessage(e)); }
   };
   const chooseCategory = (id) => { if (id === "delivery") navigate("/deliveries"); else setCat(id); };
   return <div className="page">
@@ -188,7 +189,7 @@ export default function PassengerHome() {
       {["requested", "accepted", "arriving_at_pickup", "arrived_at_pickup"].includes(booking.status) && <p>Trip PIN: <b className="pin">{pinRequest.loading ? "Loading…" : tripPin || "Unavailable"}</b> — give this to your driver to start the trip.{!pinRequest.loading && !tripPin && <button className="link" onClick={pinRequest.retry}>Retry PIN</button>}</p>}
       {booking.driverName && <p>Driver: <b>{booking.driverName}</b> · {booking.driverPlate} · {booking.driverPhone}</p>}
       {booking.status === "completed" && <><p>Trip completed.</p>{myRating ? <p className="muted">You rated this trip {myRating.stars} {myRating.stars === 1 ? "star" : "stars"}.</p> : !ratingRequest.loading && <div className="row"><label>Rate driver <select value={rating} onChange={(e) => setRating(+e.target.value)}>{[1, 2, 3, 4, 5].map((s) => <option key={s} value={s}>{s} stars</option>)}</select></label><button className="btn primary" onClick={rate}><Star size={15} /> Submit rating</button></div>}</>}
-      {payable && <div className="pay-box"><h3><CreditCard size={16} /> Submit manual payment</h3><p className="muted">Pay {fmtZMW(rideTotal(booking))}, then submit it here. An admin verifies every payment — nothing is auto-approved.</p><div className="form"><label>Paid with<select value={tripPayMethod} onChange={(e) => setTripPay({ rideId: booking.id, method: e.target.value })}>{PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m.replaceAll("_", " ")}</option>)}</select></label>{tripPayMethod === "cmt_wallet" ? <div className="alert info">Wallet balance: {walletRequest.loading ? "loading…" : fmtZMW(walletBalance)}</div> : paySettings?.instructions?.[tripPayMethod] && <div className="alert info">{paySettings.instructions[tripPayMethod]}</div>}{needsReference && <label>Payment reference<input value={payRef} onChange={(e) => setPayRef(e.target.value)} placeholder="e.g. MoMo transaction ID" /></label>}{tripPayMethod !== "cmt_wallet" && <label>Proof photo (Cloudinary)<input type="file" accept="image/*" onChange={(e) => setProof(e.target.files[0])} /></label>}<button className="btn primary" onClick={submitPayment} disabled={busy || !!paymentMissing}>{busy ? <Spinner /> : "Submit for verification"}</button>{paymentMissing && <p className="muted">{paymentMissing}</p>}</div></div>}
+      {payable && <div className="pay-box"><h3><CreditCard size={16} /> Submit manual payment</h3><p className="muted">Pay {fmtZMW(rideTotal(booking))}, then submit it here. An admin verifies every payment — nothing is auto-approved.</p><div className="form"><label>Paid with<select value={tripPayMethod} onChange={(e) => setTripPay({ rideId: booking.id, method: e.target.value })}>{PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m.replaceAll("_", " ")}</option>)}</select></label>{tripPayMethod === "cmt_wallet" ? <div className="alert info">Wallet balance: {walletRequest.loading ? "loading…" : fmtZMW(walletBalance)}</div> : paySettings?.instructions?.[tripPayMethod] && <div className="alert info">{paySettings.instructions[tripPayMethod]}</div>}{needsReference && <label>Payment reference<input value={payRef} onChange={(e) => setPayRef(e.target.value)} placeholder="e.g. MoMo transaction ID" /></label>}{tripPayMethod !== "cmt_wallet" && <label>Payment proof photo<input type="file" accept="image/*" onChange={(e) => setProof(e.target.files[0])} /></label>}<button className="btn primary" onClick={submitPayment} disabled={busy || !!paymentMissing}>{busy ? <Spinner /> : "Submit for verification"}</button>{paymentMissing && <p className="muted">{paymentMissing}</p>}</div></div>}
       {booking.paymentSubmittedAt && ["pending", "under_review"].includes(booking.paymentStatus) && <div className="alert info">Your payment was submitted and is waiting for an administrator to check it.</div>}
       {["accepted", "arriving_at_pickup", "arrived_at_pickup"].includes(booking.status) && <p className="muted">You can submit your payment once the trip has started.</p>}
       {booking.status === "in_progress" && <p className="muted">The trip has started, so it can no longer be cancelled here. Contact CMT support if something is wrong.</p>}
@@ -229,10 +230,10 @@ export function WalletPage() {
       await addDoc(collection(db, "payments"), { type: "wallet_topup", ref: genRef("TOP"), userId: user.uid, amount, method: topup.method, reference: topup.reference, proofUrl, proofPublicId, status: "pending", createdAt: serverTimestamp() });
       setMsg("Wallet top-up submitted for administrator verification. Your balance will not change until approval.");
       setTopup({ amount: "", method: "mtn_momo", reference: "" }); setProof(null);
-    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+    } catch (e) { setErr(userMessage(e)); } finally { setBusy(false); }
   };
   return <div className="page"><h1><Wallet size={24} /> Wallet &amp; payments</h1><SuccessBox msg={msg} /><ErrorBox msg={err} /><ErrorBox msg={dataError} onRetry={retryData} />{dataLoading && <p className="muted" role="status">Loading wallet data…</p>}<div className="stats-grid"><div className="stat"><span>CMT wallet balance</span><b>{dataError || dataLoading ? "—" : fmtZMW(wallet?.balance || 0)}</b></div><div className="stat"><span>Approved manual payments</span><b>{dataError || dataLoading ? "—" : fmtZMW(pays.filter((p) => p.status === "approved").reduce((s, p) => s + p.amount, 0))}</b></div></div>
-    <div className="card" style={{ maxWidth: 560 }}><h2>Manual wallet top-up</h2><p className="muted">Pay using the administrator-provided instructions, then submit the reference. Approval is manual and audited.</p><div className="form"><label>Amount (ZMW)<input type="number" min="0.01" step="0.01" value={topup.amount} onChange={(e) => setTopup({ ...topup, amount: e.target.value })} /></label><label>Payment method<select value={topup.method} onChange={(e) => setTopup({ ...topup, method: e.target.value })}>{PAYMENT_METHODS.filter((m) => m !== "cmt_wallet").map((m) => <option key={m} value={m}>{m.replaceAll("_", " ")}</option>)}</select></label>{topup.method !== "cash" && paySettings?.instructions?.[topup.method] && <div className="alert info">{paySettings.instructions[topup.method]}</div>}<label>Payment reference<input value={topup.reference} onChange={(e) => setTopup({ ...topup, reference: e.target.value })} /></label><label>Proof photo (Cloudinary)<input type="file" accept="image/*" onChange={(e) => setProof(e.target.files[0])} /></label><button className="btn primary" onClick={submitTopup} disabled={busy}>{busy ? <Spinner /> : "Submit top-up for verification"}</button></div></div>
+    <div className="card" style={{ maxWidth: 560 }}><h2>Manual wallet top-up</h2><p className="muted">Pay using the administrator-provided instructions, then submit the reference. Approval is manual and audited.</p><div className="form"><label>Amount (ZMW)<input type="number" min="0.01" step="0.01" value={topup.amount} onChange={(e) => setTopup({ ...topup, amount: e.target.value })} /></label><label>Payment method<select value={topup.method} onChange={(e) => setTopup({ ...topup, method: e.target.value })}>{PAYMENT_METHODS.filter((m) => m !== "cmt_wallet").map((m) => <option key={m} value={m}>{m.replaceAll("_", " ")}</option>)}</select></label>{topup.method !== "cash" && paySettings?.instructions?.[topup.method] && <div className="alert info">{paySettings.instructions[topup.method]}</div>}<label>Payment reference<input value={topup.reference} onChange={(e) => setTopup({ ...topup, reference: e.target.value })} /></label><label>Payment proof photo<input type="file" accept="image/*" onChange={(e) => setProof(e.target.files[0])} /></label><button className="btn primary" onClick={submitTopup} disabled={busy}>{busy ? <Spinner /> : "Submit top-up for verification"}</button></div></div>
     <h2>Payment records</h2>{dataError || dataLoading ? null : pays.length === 0 ? <Empty title="No payments yet" hint="Manual payments you submit will appear here with their verification status." /> : <div className="table-wrap"><table><thead><tr><th>Ref</th><th>Type</th><th>Amount</th><th>Method</th><th>Reference</th><th>Status</th><th>Date</th></tr></thead><tbody>{pays.map((p) => <tr key={p.id}><td>{p.ref}</td><td>{p.type === "wallet_topup" ? "Wallet top-up" : "Trip / delivery"}</td><td>{fmtZMW(p.amount)}</td><td>{p.method.replaceAll("_", " ")}</td><td>{p.reference || "—"}</td><td><Badge tone={statusTone(p.status)}>{p.status.replaceAll("_", " ")}</Badge></td><td>{fmtDate(p.createdAt)}</td></tr>)}</tbody></table></div>}
     <h2>Wallet transactions</h2>{dataError || dataLoading ? null : transactions.length === 0 ? <Empty title="No wallet transactions" /> : <div className="table-wrap"><table><thead><tr><th>Type</th><th>Amount</th><th>Date</th></tr></thead><tbody>{transactions.map((t) => <tr key={t.id}><td>{t.type}</td><td>{fmtZMW(t.amount)}</td><td>{fmtDate(t.createdAt)}</td></tr>)}</tbody></table></div>}
   </div>;
@@ -240,7 +241,7 @@ export function WalletPage() {
 
 export function SupportPage() {
   const { user } = useAuth(); const [f, setF] = useState({ subject: "", message: "", type: "support" }), [msg, setMsg] = useState(""), [err, setErr] = useState("");
-  const send = async () => { setErr(""); try { if (!f.subject.trim() || !f.message.trim()) throw new Error("Subject and message are required."); await addDoc(collection(db, f.type === "complaint" ? "complaints" : "support_tickets"), { userId: user.uid, ...f, status: "open", createdAt: serverTimestamp() }); setMsg("Ticket submitted. Our team will respond shortly."); setF({ subject: "", message: "", type: "support" }); } catch (e) { setErr(e.message); } };
+  const send = async () => { setErr(""); try { if (!f.subject.trim() || !f.message.trim()) throw new Error("Subject and message are required."); await addDoc(collection(db, f.type === "complaint" ? "complaints" : "support_tickets"), { userId: user.uid, ...f, status: "open", createdAt: serverTimestamp() }); setMsg("Ticket submitted. Our team will respond shortly."); setF({ subject: "", message: "", type: "support" }); } catch (e) { setErr(userMessage(e)); } };
   return <div className="page"><h1><LifeBuoy size={24} /> Support</h1><SuccessBox msg={msg} /><ErrorBox msg={err} /><div className="card" style={{ maxWidth: 560 }}><div className="form"><label>Request type<select value={f.type} onChange={(e) => setF({ ...f, type: e.target.value })}><option value="support">Support request</option><option value="complaint">Complaint</option></select></label><label>Subject<input value={f.subject} onChange={(e) => setF({ ...f, subject: e.target.value })} /></label><label>Message<textarea rows={4} value={f.message} onChange={(e) => setF({ ...f, message: e.target.value })} /></label><button className="btn primary" onClick={send}>Submit ticket</button></div></div><div className="card" style={{ maxWidth: 560 }}><h3><Phone size={16} /> Need urgent help?</h3><p className="muted">For an emergency, contact the local emergency services first. CMT support can then investigate the trip or delivery.</p></div></div>;
 }
 
@@ -263,8 +264,8 @@ export function NotificationsPage() {
       const fetched = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       setOlder((current) => [...current, ...fetched.filter((n) => !current.some((c) => c.id === n.id))]);
       setHasMore(fetched.length === NOTIFICATION_PAGE);
-    } catch (error) { setErr(error.message); } finally { setLoadingOlder(false); }
+    } catch (error) { setErr(userMessage(error)); } finally { setLoadingOlder(false); }
   };
-  const markRead = async (id) => { setErr(""); try { await updateDoc(doc(db, "notifications", id), { read: true }); } catch (error) { setErr(error.message); } };
+  const markRead = async (id) => { setErr(""); try { await updateDoc(doc(db, "notifications", id), { read: true }); } catch (error) { setErr(userMessage(error)); } };
   return <div className="page"><h1><Bell size={24} /> Notifications</h1><PushToggle /><ErrorBox msg={err} /><ErrorBox msg={request.error} onRetry={request.retry} />{request.loading ? <p className="muted" role="status">Loading notifications…</p> : request.error ? null : rows.length === 0 ? <Empty title="No notifications" /> : <>{rows.map((n) => <div key={n.id} className="card notif"><b>{n.title}</b><p>{n.body}</p><small className="muted">{fmtDate(n.createdAt)}</small>{!n.read && <button className="link" onClick={() => markRead(n.id)}>Mark read</button>}</div>)}{hasMore && <button className="btn ghost block" onClick={loadOlder} disabled={loadingOlder}>{loadingOlder ? <Spinner /> : "Load older notifications"}</button>}</>}</div>;
 }

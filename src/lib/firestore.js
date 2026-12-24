@@ -1,5 +1,5 @@
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager } from "firebase/firestore";
-import { app } from "./firebase";
+import { app } from "./firebaseApp.js";
 
 // Firestore lives in its own module so that code on the critical boot path
 // (App shell, auth state, landing page) can load it on demand instead of

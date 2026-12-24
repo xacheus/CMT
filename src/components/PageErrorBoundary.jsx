@@ -18,6 +18,6 @@ export default class PageErrorBoundary extends React.Component {
 
   render() {
     if (!this.state.error) return this.props.children;
-    return <div className="center" role="alert"><div className="card auth-state-card"><AlertCircle size={28} /><h2>This page could not be displayed</h2><p className="muted">An unexpected rendering error occurred. Your account and saved data have not been changed.</p>{this.state.error.message && <p className="muted"><small>{this.state.error.message}</small></p>}<div className="row auth-state-actions"><button className="btn primary" onClick={this.retry}><RotateCcw size={15} /> Try again</button><button className="btn ghost" onClick={() => window.location.reload()}>Reload page</button></div></div></div>;
+    return <div className="center" role="alert"><div className="card auth-state-card"><AlertCircle size={28} /><h2>This page could not be displayed</h2><p className="muted">An unexpected rendering error occurred. Your account and saved data have not been changed.</p><div className="row auth-state-actions"><button className="btn primary" onClick={this.retry}><RotateCcw size={15} /> Try again</button><button className="btn ghost" onClick={() => window.location.reload()}>Reload page</button></div></div></div>;
   }
 }

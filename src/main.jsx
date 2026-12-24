@@ -1,11 +1,16 @@
-import React, { lazy } from "react";
+import React, { lazy, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AuthProvider, AuthLoading, ProfileUnavailable, RequireRole, useAuth } from "./context/AuthContext";
 import { Shell } from "./components/Layout";
+import Landing from "./pages/Landing";
+import { prefetchLikelyRoutes } from "./lib/prefetch.js";
 import "./styles.css";
 
-const Landing = lazy(() => import("./pages/Landing"));
+// The landing page is part of the first payload (it is what a new visitor
+// sees immediately). Everything else — dashboards, booking, delivery, admin —
+// is a separate chunk that is only downloaded when that route is opened or
+// prefetched while idle.
 const Login = lazy(() => import("./pages/Auth").then((m) => ({ default: m.Login })));
 const Register = lazy(() => import("./pages/Auth").then((m) => ({ default: m.Register })));
 const DriverRegister = lazy(() => import("./pages/Auth").then((m) => ({ default: m.DriverRegister })));
@@ -36,8 +41,19 @@ const AdminSupport = lazy(() => import("./pages/Admin").then((m) => ({ default: 
 const AdminAudit = lazy(() => import("./pages/Admin").then((m) => ({ default: m.AdminAudit })));
 const AdminFleet = lazy(() => import("./pages/Admin").then((m) => ({ default: m.AdminFleet })));
 
+/**
+ * "/" is the public homepage for a visitor, the passenger app for a
+ * passenger, and a redirect for a driver/administrator.
+ *
+ * While the account check is still running we show the page the device is
+ * most likely to need: visitors (no local sign-in hint) get the landing page
+ * immediately instead of a spinner, returning users get the short
+ * verification screen so they never see the marketing page flash and then
+ * disappear.
+ */
 function RoleHome() {
-  const { user, role, loading, profileReady, profileError } = useAuth();
+  const { user, role, loading, profileReady, profileError, hasHint } = useAuth();
+  if (loading && !user) return hasHint ? <AuthLoading /> : <Landing />;
   if (loading || (user && !profileReady && !profileError)) return <AuthLoading />;
   if (profileError) return <ProfileUnavailable message={profileError} />;
   if (!user) return <Landing />;
@@ -48,6 +64,9 @@ function RoleHome() {
 const guard = (roles, element) => <RequireRole roles={roles}>{element}</RequireRole>;
 
 function App() {
+  // The branded splash in index.html is removed as soon as React has painted
+  // the real interface, so a slow bundle can never leave a blank screen.
+  useEffect(() => { document.getElementById("cmt-splash")?.remove(); }, []);
   return <BrowserRouter><AuthProvider><Routes><Route element={<Shell />}>
     <Route path="/" element={<RoleHome />} />
     <Route path="/login" element={<Login />} />
@@ -84,3 +103,34 @@ function App() {
 }
 
 createRoot(document.getElementById("root")).render(<App />);
+
+// Post-render work: warm the next likely screens and install the app cache.
+// Neither is required for the app to work, and both refuse to run in
+// data-saver mode or on a slow connection.
+function afterPaint(callback) {
+  if (typeof window === "undefined") return;
+  if ("requestIdleCallback" in window) window.requestIdleCallback(callback, { timeout: 3000 });
+  else window.addEventListener("load", () => setTimeout(callback, 600), { once: true });
+}
+
+function roleHint() {
+  try { return localStorage.getItem("cmt:role"); } catch { return null; }
+}
+
+afterPaint(() => {
+  prefetchLikelyRoutes(roleHint() || "anonymous");
+  if (!("serviceWorker" in navigator)) return;
+  // Only in a real deployment (https). The worker caches the app shell so a
+  // returning visitor gets the interface instantly and a short connection
+  // drop does not turn into a blank page.
+  if (location.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(location.hostname)) return;
+  // Retire the previous notification worker (it controlled the whole origin,
+  // so it would block the app cache). Push can be re-enabled in one tap.
+  navigator.serviceWorker.getRegistrations?.().then((list) => {
+    list.forEach((registration) => {
+      const url = registration.active?.scriptURL || registration.installing?.scriptURL || registration.waiting?.scriptURL || "";
+      if (url.includes("firebase-messaging-sw")) registration.unregister().catch(() => {});
+    });
+  }).catch(() => {});
+  navigator.serviceWorker.register("/cmt-sw.js", { scope: "/" }).catch(() => { /* caching is optional */ });
+});

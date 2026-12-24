@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { requestEmailVerificationOtp, verifyEmailOtp } from "../lib/email";
 import { ErrorBox, SuccessBox, Spinner } from "./ui";
+import { userMessage } from "../lib/errors.js";
 
 export default function EmailVerificationPanel({ user, profile, autoRequest = false, onVerified }) {
   const [code, setCode] = useState(""), [pending, setPending] = useState(false), [busy, setBusy] = useState(false), [err, setErr] = useState(""), [info, setInfo] = useState(""), [justVerified, setJustVerified] = useState(false);
@@ -26,7 +27,7 @@ export default function EmailVerificationPanel({ user, profile, autoRequest = fa
       setCode("");
       setPending(true);
       setInfo(`A six-digit verification code was sent to ${user?.email || "your email"}. It expires in 5 minutes.`);
-    } catch (error) { setErr(error.message); } finally { setBusy(false); }
+    } catch (error) { setErr(userMessage(error)); } finally { setBusy(false); }
   };
   useEffect(() => {
     if (autoRequest && user && !verified && !requested.current) {
@@ -47,7 +48,7 @@ export default function EmailVerificationPanel({ user, profile, autoRequest = fa
       setJustVerified(true);
       setInfo("Email verified successfully.");
       onVerified?.();
-    } catch (error) { setErr(error.message); } finally { setBusy(false); }
+    } catch (error) { setErr(userMessage(error)); } finally { setBusy(false); }
   };
 
   if (verified) return <SuccessBox msg="Your CMT email is verified." />;
