@@ -1,15 +1,39 @@
 import { auth } from "./firebase";
 import { isLowData } from "./network";
+import {
+  cloudinaryUploadUrl,
+  describeEndpoint,
+  resolveCloudinaryConfig,
+} from "./cloudinaryConfig.js";
 
 // Cloudinary upload service — the ONLY file-storage path in CMT.
-// Sensitive uploads use signed uploads via the trusted Cloud Function (functions/index.js);
-// otherwise an unsigned preset is used. API secrets are NEVER in frontend code.
-const CLOUD = import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || "";
-// Unsigned-preset fallback ONLY. The signed "CMT" preset must not be used
-// here (Cloudinary would reject it without a signature); in the signed flow
-// the preset name comes from cmtCloudinarySign's response instead.
-const PRESET = import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET || "";
-const SIGN_ENDPOINT = import.meta.env.VITE_CLOUDINARY_SIGN_ENDPOINT || "";
+// Sensitive uploads use signed uploads via a trusted signer; the API secret
+// is NEVER in frontend code. Two signers are tried in order (see
+// ./cloudinaryConfig.js): the Firebase Cloud Function (cmtCloudinarySign,
+// secrets in Firebase Secret Manager) and the Vercel serverless signer in
+// api/cloudinary-sign.js (server-only CLOUDINARY_API_KEY /
+// CLOUDINARY_API_SECRET set on Vercel). Either one alone is enough, so
+// setting the Cloudinary variables on Vercel works even when the Firebase
+// secrets were never configured, and vice versa.
+const CONFIG = resolveCloudinaryConfig(import.meta.env);
+const CLOUD = CONFIG.cloudName;
+const PRESET = CONFIG.unsignedPreset;
+const SIGN_ENDPOINTS = CONFIG.signEndpoints;
+
+/** Secret-free snapshot of the effective config, for support/debugging. */
+export function cloudinaryConfig() {
+  return {
+    cloudName: CLOUD,
+    signEndpoints: [...SIGN_ENDPOINTS],
+    unsignedPreset: PRESET || undefined,
+  };
+}
+
+function errorMessage(data, fallback) {
+  const message = data?.error?.message || data?.error || data?.message;
+  return typeof message === "string" && message.trim() ? message : fallback;
+}
+
 export const FOLDERS = { passengers: "cmt/passengers", drivers: "cmt/drivers", vehicles: "cmt/vehicles", verification: "cmt/verification", deliveries: "cmt/deliveries", banners: "cmt/banners", payments: "cmt/payments" };
 const MAX_MB = 10;
 
@@ -30,10 +54,60 @@ function xhrUpload(url, form, onProgress) {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", url);
     xhr.upload.onprogress = (e) => { if (e.lengthComputable && onProgress) onProgress(Math.round((e.loaded / e.total) * 100)); };
-    xhr.onload = () => { try { const d = JSON.parse(xhr.responseText); xhr.status >= 200 && xhr.status < 300 ? resolve(d) : reject(new Error(d.error?.message || "Upload failed")); } catch { reject(new Error("Upload failed")); } };
+    xhr.onload = () => {
+      let d = null;
+      try { d = JSON.parse(xhr.responseText); } catch { /* non-JSON (e.g. a hosting error page) */ }
+      if (xhr.status >= 200 && xhr.status < 300 && d) resolve(d);
+      else reject(new Error(errorMessage(d, `Cloudinary upload failed (HTTP ${xhr.status})`)));
+    };
     xhr.onerror = () => reject(new Error("Network error during upload"));
     xhr.send(form);
   });
+}
+
+/**
+ * Ask one signer for upload credentials. Rejects with the signer's own
+ * message (e.g. "Cloudinary signed uploads are not configured … Set
+ * CLOUDINARY_API_KEY … on Vercel or in Firebase Secret Manager") instead of
+ * a generic failure, so the cause is visible in the app and the logs.
+ */
+async function fetchUploadSignature(endpoint, payload) {
+  let response;
+  try {
+    response = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...await signedHeaders() },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw new Error(`Could not reach the upload signer at ${describeEndpoint(endpoint)}`);
+  }
+  let data = null;
+  try { data = await response.json(); } catch { /* e.g. the SPA fallback HTML on non-Vercel hosts */ }
+  if (!response.ok) {
+    throw new Error(errorMessage(data, `Upload signer failed (HTTP ${response.status})`));
+  }
+  if (!data || data.timestamp === undefined || !data.signature || !data.apiKey) {
+    throw new Error(`Upload signer at ${describeEndpoint(endpoint)} returned an unexpected response`);
+  }
+  return data;
+}
+
+/** Try each configured signer in order until one returns a signature. */
+async function requestUploadSignature(payload) {
+  const failures = [];
+  for (const endpoint of SIGN_ENDPOINTS) {
+    try {
+      return await fetchUploadSignature(endpoint, payload);
+    } catch (error) {
+      failures.push(`${describeEndpoint(endpoint)}: ${error.message}`);
+    }
+  }
+  throw new Error(
+    `Could not obtain a signed upload from the server (${failures.join("; ")}). ` +
+    "Check the signer secrets: CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET in Firebase Secret Manager (see scripts/setup-cloudinary.sh) " +
+    "or as server-only variables on Vercel, then redeploy.",
+  );
 }
 
 /**
@@ -78,31 +152,57 @@ async function prepareForUpload(file) {
 export async function uploadToCloudinary(file, folder, { onProgress, resourceType = "image" } = {}) {
   const err = validateFile(file); if (err) throw new Error(err);
   const uploadFile = resourceType === "image" ? await prepareForUpload(file) : file;
-  if (!CLOUD) throw new Error("Cloudinary is not configured. Set VITE_CLOUDINARY_CLOUD_NAME in .env (see .env.example).");
   const uid = auth.currentUser?.uid;
   const targetFolder = uid && folder !== FOLDERS.banners ? `${folder}/${uid}` : folder;
   const form = new FormData();
-  form.append("file", uploadFile); form.append("folder", targetFolder); form.append("resource_type", resourceType);
-  if (SIGN_ENDPOINT) {
-    const sigRes = await fetch(SIGN_ENDPOINT, { method: "POST", headers: { "Content-Type": "application/json", ...await signedHeaders() }, body: JSON.stringify({ folder: targetFolder, resourceType, ownerId: uid }) });
-    if (!sigRes.ok) throw new Error("Could not obtain a signed upload from the server");
-    const { timestamp, signature, apiKey, uploadPreset } = await sigRes.json();
+  form.append("file", uploadFile); form.append("folder", targetFolder);
+  // NOTE: resource_type belongs in the upload URL path, not the form —
+  // sending it as an unsigned form field is at best ignored by Cloudinary.
+  try {
+    const { timestamp, signature, apiKey, uploadPreset } = await requestUploadSignature({
+      folder: targetFolder, resourceType, ownerId: uid,
+    });
     form.append("timestamp", timestamp); form.append("signature", signature); form.append("api_key", apiKey);
     // Signed presets (e.g. "CMT") must be sent back AND included in the
-    // signature — cmtCloudinarySign does both. Older Functions deployments
-    // won't return uploadPreset, in which case uploads simply omit it.
+    // signature — both signers do both. Older signers that return no
+    // preset simply upload without one.
     if (uploadPreset) form.append("upload_preset", uploadPreset);
-  } else if (PRESET) {
+  } catch (signedError) {
+    // Last resort only: a genuinely UNSIGNED preset configured on purpose.
+    // CONFIG.unsignedPreset is "" when VITE_CLOUDINARY_UPLOAD_PRESET=CMT
+    // (the signed preset), so that common Vercel mistake can never turn a
+    // diagnosable signer failure into a confusing Cloudinary rejection.
+    if (!PRESET) throw signedError;
     form.append("upload_preset", PRESET);
-  } else throw new Error("Set VITE_CLOUDINARY_UPLOAD_PRESET (unsigned) or VITE_CLOUDINARY_SIGN_ENDPOINT (signed).");
-  const data = await xhrUpload(`https://api.cloudinary.com/v1_1/${CLOUD}/${resourceType}/upload`, form, onProgress);
+  }
+  const data = await xhrUpload(cloudinaryUploadUrl(CLOUD, resourceType), form, onProgress);
   return { url: data.secure_url, publicId: data.public_id, secureUrl: data.secure_url };
 }
 
 export async function deleteFromCloudinary(publicId, resourceType = "image") {
-  if (!SIGN_ENDPOINT) throw new Error("Deletion requires the signed-upload Cloud Function (VITE_CLOUDINARY_SIGN_ENDPOINT).");
-  const r = await fetch(SIGN_ENDPOINT, { method: "DELETE", headers: { "Content-Type": "application/json", ...await signedHeaders() }, body: JSON.stringify({ publicId, resourceType }) });
-  if (!r.ok) throw new Error("Could not delete file");
-  return r.json();
+  const failures = [];
+  for (const endpoint of SIGN_ENDPOINTS) {
+    let r;
+    try {
+      r = await fetch(endpoint, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json", ...await signedHeaders() },
+        body: JSON.stringify({ publicId, resourceType }),
+      });
+    } catch {
+      failures.push(`${describeEndpoint(endpoint)}: could not reach the signer`);
+      continue;
+    }
+    let data = null;
+    try { data = await r.json(); } catch { /* non-JSON response */ }
+    if (r.ok && data) return data;
+    // A definitive refusal (bad folder/ownership) will not differ between
+    // signers; config/network failures might, so only fall through on
+    // those. 401/403/400 messages are surfaced immediately.
+    const message = errorMessage(data, `Could not delete file (HTTP ${r.status})`);
+    if ([400, 401, 403].includes(r.status)) throw new Error(message);
+    failures.push(`${describeEndpoint(endpoint)}: ${message}`);
+  }
+  throw new Error(`Could not delete file (${failures.join("; ")})`);
 }
 export { optimized, imageWidth } from "./media.js";

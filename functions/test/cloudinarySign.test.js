@@ -18,7 +18,7 @@ function loadWithMocks(modulePath, mocks) {
   try { return require(modulePath); } finally { Module._load = originalLoad; }
 }
 
-function loadSignFunction() {
+function loadSignFunction(overrides = {}) {
   class MockHttpsError extends Error { constructor(code, message) { super(message); this.code = code; } }
   const database = {
     doc: () => ({ get: async () => ({ exists: true, data: () => ({ role: "passenger", status: "active" }) }) }),
@@ -30,6 +30,7 @@ function loadSignFunction() {
     CLOUDINARY_API_KEY: "test-api-key",
     CLOUDINARY_API_SECRET: "test-api-secret",
     CLOUDINARY_CLOUD_NAME: "hpxm6znp",
+    ...overrides,
   };
   return loadWithMocks("../index.js", {
     "firebase-functions/v2/https": {
@@ -107,4 +108,39 @@ test("Cloudinary sign handler signs and returns the CMT upload preset by default
   );
   assert.equal(res.payload.signature, expected);
   assert.notEqual(res.payload.signature, withoutPreset);
+});
+
+test("Cloudinary credentials pasted with whitespace/quotes are trimmed before signing", async () => {
+  const functions = loadSignFunction({
+    CLOUDINARY_API_KEY: "  test-api-key\n",
+    CLOUDINARY_API_SECRET: '"test-api-secret"',
+    CLOUDINARY_CLOUD_NAME: " hpxm6znp ",
+  });
+  const folder = "cmt/passengers/user-1";
+  const { req, res } = mockRequestResponse({ folder, resourceType: "image", ownerId: "user-1" });
+  await functions.cmtCloudinarySign(req, res);
+
+  assert.equal(res.statusCode, null);
+  assert.equal(res.payload.apiKey, "test-api-key");
+  const expected = cloudinarySdk.utils.api_sign_request(
+    { folder, timestamp: res.payload.timestamp, upload_preset: "CMT" },
+    "test-api-secret",
+  );
+  assert.equal(res.payload.signature, expected);
+});
+
+test("missing Firebase secrets return an actionable 503 naming the missing variables", async () => {
+  const functions = loadSignFunction({
+    CLOUDINARY_API_KEY: "",
+    CLOUDINARY_API_SECRET: "",
+    CLOUDINARY_CLOUD_NAME: "",
+  });
+  const { req, res } = mockRequestResponse({ folder: "cmt/passengers/user-1", resourceType: "image", ownerId: "user-1" });
+  await functions.cmtCloudinarySign(req, res);
+
+  assert.equal(res.statusCode, 503);
+  assert.match(res.payload.error.message, /CLOUDINARY_API_KEY/);
+  assert.match(res.payload.error.message, /CLOUDINARY_API_SECRET/);
+  // Variables set only on Vercel never reach this function; say so.
+  assert.match(res.payload.error.message, /Vercel/);
 });

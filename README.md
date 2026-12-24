@@ -88,9 +88,14 @@ VITE_CLOUDINARY_CLOUD_NAME=hpxm6znp
 VITE_CLOUDINARY_SIGN_ENDPOINT=https://us-central1-cmt-97eeb.cloudfunctions.net/cmtCloudinarySign
 ```
 
-Signed uploads automatically apply the Cloudinary upload preset **`CMT`** (Cloudinary Console → Settings → Upload → Upload presets, Signing mode: **Signed**): `cmtCloudinarySign` includes `upload_preset` in the signature it generates and returns the preset name to the browser, which sends it with the upload. No preset variable is needed on Vercel for the signed flow — in particular, do **not** set `VITE_CLOUDINARY_UPLOAD_PRESET=CMT`, because that variable belongs to the unsigned fallback (below) and Cloudinary rejects a signed preset used without a signature. If the preset is ever renamed, set the non-secret Functions env var `CLOUDINARY_UPLOAD_PRESET` to the new name instead.
+Signed uploads automatically apply the Cloudinary upload preset **`CMT`** (Cloudinary Console → Settings → Upload → Upload presets, Signing mode: **Signed**): the signer includes `upload_preset` in the signature it generates and returns the preset name to the browser, which sends it with the upload. No preset variable is needed on Vercel for the signed flow — in particular, do **not** set `VITE_CLOUDINARY_UPLOAD_PRESET=CMT`, because that variable belongs to the unsigned fallback (below) and Cloudinary rejects a signed preset used without a signature (the app now ignores `CMT` there, but delete the variable if you set it). If the preset is ever renamed, set the non-secret signer env var `CLOUDINARY_UPLOAD_PRESET` to the new name instead.
 
-Configure the following in the Functions environment/secrets, never in `src`:
+Those two public frontend values also ship as fallbacks in `src/lib/cloudinaryConfig.js` (like the Firebase web config), because they are not secrets — uploads no longer fail just because a Vercel variable is missing, empty, misnamed, or was added after the last build. Values pasted with surrounding quotes/whitespace or a trailing slash are normalised. Remember that `VITE_*` values are baked in at **build time**: after changing them on Vercel, redeploy, and set them for Production *and* Preview if preview deployments should upload.
+
+The API secret itself must live server-side, in **one** of these two signers — the app tries the Firebase signer first and then the Vercel signer, so either one alone is enough:
+
+- **Vercel signer** (`api/cloudinary-sign.js`, deployed with the site): set the server-only variables `CLOUDINARY_API_KEY` and `CLOUDINARY_API_SECRET` (plus optionally `CLOUDINARY_CLOUD_NAME=hpxm6znp`, or a single `CLOUDINARY_URL=cloudinary://<api_key>:<api_secret>@hpxm6znp`) in **Vercel → Project → Settings → Environment Variables** — *without* a `VITE_` prefix, which would publish the secret in the built site. Variables set on Vercel are invisible to the browser bundle and to Firebase, so before this function existed, setting them there had no effect on uploads. It verifies the caller's Firebase ID token, enforces the same folder/ownership/admin rules as `cmtCloudinarySign`, and never exposes the secret. Visit `https://<deployment>/api/cloudinary-sign` to see which variables are missing.
+- **Firebase signer** (`cmtCloudinarySign` in `functions/index.js`): store the same three values in the Functions environment/secrets, never in `src`:
 
 ```bash
 firebase functions:secrets:set CLOUDINARY_CLOUD_NAME
@@ -98,9 +103,9 @@ firebase functions:secrets:set CLOUDINARY_API_KEY
 firebase functions:secrets:set CLOUDINARY_API_SECRET
 ```
 
-Run `./scripts/setup-cloudinary.sh` to insert all three values into Secret Manager with hidden prompts (or set them manually as above). As an alternative, a single `CLOUDINARY_URL=cloudinary://<api_key>:<api_secret>@hpxm6znp` env var on the sign function is parsed as a fallback — it contains the API secret, so keep it in Firebase env/secrets only, never in Git or Vercel. Verify anytime with `./scripts/setup-cloudinary.sh --check`.
+Run `./scripts/setup-cloudinary.sh` to insert all three values into Secret Manager with hidden prompts (or set them manually as above). As an alternative, a single `CLOUDINARY_URL=cloudinary://<api_key>:<api_secret>@hpxm6znp` env var on the sign function is parsed as a fallback — it contains the API secret, so keep it in Firebase env/secrets only, never in Git or in any `VITE_*` variable. Verify anytime with `./scripts/setup-cloudinary.sh --check`.
 
-Set `CMT_ALLOWED_ORIGINS` in the Functions environment to a comma-separated list of additional pilot origins if needed. The function also accepts the configured Vercel/Arena preview origins and verifies a Firebase ID token on every signed request.
+Upload errors now surface the signer's own message (for example which secret is missing, or `Account is not active`) instead of a generic failure, and a failed signer automatically falls through to the other one. Set `CMT_ALLOWED_ORIGINS` in the signer environment to a comma-separated list of additional pilot origins if needed. Both signers also accept the configured Vercel/Arena preview origins and verify a Firebase ID token on every signed request.
 
 Uploads are limited to 10 MB images/raw files and organized as `cmt/{passengers|drivers|vehicles|verification|deliveries|payments|banners}` with per-user subfolders where applicable. The frontend shows progress and success/failure feedback, stores Cloudinary URLs/public IDs in Firestore, and supports profile-photo replacement/deletion. `optimized()` applies Cloudinary width/quality/format transformations.
 
@@ -130,17 +135,18 @@ Add these in **Vercel → Project → Settings → Environment Variables** for *
 
 | Variable | Required | Value / notes |
 | --- | --- | --- |
-| `VITE_CLOUDINARY_CLOUD_NAME` | Yes — uploads fail without it | Your Cloudinary cloud name |
-| `VITE_CLOUDINARY_SIGN_ENDPOINT` | Yes (signed flow) | `https://us-central1-cmt-97eeb.cloudfunctions.net/cmtCloudinarySign` (adjust region if Functions were deployed elsewhere) |
-| `VITE_CLOUDINARY_UPLOAD_PRESET` | Alternative to the sign endpoint | Name of a separate **Unsigned** preset only — the signed `CMT` preset is applied automatically by the sign function and must not be set here; prefer signed for verification/payment documents |
+| `VITE_CLOUDINARY_CLOUD_NAME` | No (public fallback ships in the app) | Your Cloudinary cloud name (`hpxm6znp`); set it explicitly so Production/Preview can differ |
+| `VITE_CLOUDINARY_SIGN_ENDPOINT` | No (signed flow) | `https://us-central1-cmt-97eeb.cloudfunctions.net/cmtCloudinarySign` (adjust region if Functions were deployed elsewhere); the same-deployment Vercel signer at `/api/cloudinary-sign` is tried as a fallback either way |
+| `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` | One signer must have both | **Server-only** (no `VITE_` prefix) values for the Vercel signer in `api/cloudinary-sign.js`; or keep them in Firebase Secret Manager for `cmtCloudinarySign` instead — configure one side, not both |
+| `VITE_CLOUDINARY_UPLOAD_PRESET` | Alternative to a signer | Name of a separate **Unsigned** preset only — the signed `CMT` preset is applied automatically by the signer and must not be set here (delete it if it is set to `CMT`); prefer signed for verification/payment documents |
 | `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID` | No | Values in `.env.example`; `src/lib/firebase.js` ships them as fallbacks, setting them keeps deployments explicit and per-environment |
 | `VITE_GOOGLE_MAPS_API_KEY` | No | Empty = OpenStreetMap fallback |
 | `VITE_FCM_VAPID_KEY` | No | Empty disables the web-push opt-in |
 | `VITE_CONTACT_EMAIL`, `VITE_CONTACT_PHONE` | Recommended | Contact details on the `/privacy` and `/terms` pages; empty points people to in-app support |
 
-Never add secrets to Vercel: `BREVO_API_KEY`, `CMT_OTP_PEPPER`, `BREVO_SENDER_*`, `CLOUDINARY_API_SECRET` and `CLOUDINARY_API_KEY` belong in Firebase Functions secrets/env (see `functions/.env.example`). Every `VITE_*` value is publicly visible in the built site by design.
+Never add secrets to Vercel *as `VITE_*` variables*: `BREVO_API_KEY`, `CMT_OTP_PEPPER`, `BREVO_SENDER_*`, `CLOUDINARY_API_SECRET` and `CLOUDINARY_API_KEY` would be published in the built site. The Brevo/OTP secrets belong only in Firebase Functions secrets/env (see `functions/.env.example`); the Cloudinary pair may sit on Vercel only as the unprefixed server-only variables read by `api/cloudinary-sign.js`, or in Firebase Secret Manager for `cmtCloudinarySign`. Every `VITE_*` value is publicly visible in the built site by design — if a secret was ever given a `VITE_` prefix here, delete that variable and rotate the secret.
 
-If production uses a custom domain (not `*.vercel.app`), also allow that origin on the Cloudinary sign function: set `CMT_ALLOWED_ORIGINS=https://your-domain` in the **Functions** environment and redeploy Functions. `*.vercel.app` origins are already accepted.
+If production uses a custom domain (not `*.vercel.app`), also allow that origin on the Cloudinary signer: set `CMT_ALLOWED_ORIGINS=https://your-domain` in the signer environment (Vercel server variables and/or the Functions environment) and redeploy that side. `*.vercel.app` origins are already accepted.
 
 ```bash
 vercel --prod
