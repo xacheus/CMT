@@ -308,3 +308,66 @@ html { scroll-behavior: smooth; }
 .tech-details summary { cursor: pointer; color: var(--muted); }
 .tech-details p { margin: .35rem 0 0; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .72rem; overflow-wrap: anywhere; }
 .connection-banner .icon-btn { margin-left: auto; color: inherit; }
+
+/* ---- CMT location & route directory (Chama Boma + Matumbo / Lundazi) ---- */
+.step-block {
+  display: grid; gap: .7rem; padding-top: .9rem; border-top: 1px solid var(--border);
+}
+.step-block:first-child { border-top: 0; padding-top: 0; }
+.step-block h3 { display: flex; align-items: center; gap: .5rem; margin: 0; font-size: .98rem; }
+.step-no {
+  display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%;
+  background: var(--primary); color: #fff; font-size: .76rem; font-weight: 800;
+}
+.service-note { margin: .2rem 0 .9rem; font-size: .82rem; }
+.selected-place {
+  display: flex; align-items: flex-start; gap: .5rem; padding: .65rem .75rem;
+  background: #EDF5FB; border: 1px solid #C9E0F2; border-radius: 10px; color: var(--primary);
+}
+.selected-place b { display: block; font-size: .88rem; }
+.selected-place small { color: var(--muted); font-size: .76rem; }
+.quick-places { display: flex; flex-wrap: wrap; gap: .2rem; }
+.quick-places .chip[aria-pressed="true"] { border-color: var(--accent); background: #FFF1E4; font-weight: 700; }
+.verified-icon { color: var(--success); flex: none; }
+.place-suggestion .badge { margin-left: auto; align-self: center; }
+.destination-groups { display: grid; gap: .8rem; }
+.group-label {
+  display: flex; align-items: center; gap: .35rem; margin: 0 0 .35rem;
+  color: var(--primary); font-size: .82rem; font-weight: 700; text-transform: none;
+}
+.route-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; }
+.route-card {
+  display: grid; gap: .25rem; text-align: left; padding: .7rem .8rem; border-radius: 10px;
+  border: 1px solid var(--border); background: #F8FAFC; color: var(--primary); cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+.route-card:hover { border-color: var(--secondary); }
+.route-card.selected { border-color: var(--accent); background: #FFF4E9; box-shadow: 0 0 0 2px rgba(244,122,32,.15); }
+.route-card-title { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; font-size: .9rem; }
+.route-card small { color: var(--muted); font-size: .75rem; }
+.fare-detail { display: grid; gap: .25rem; margin: -.25rem 0 .4rem; }
+.fare-detail p { margin: 0; font-size: .78rem; line-height: 1.45; }
+.admin-tabs {
+  display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: 1rem;
+  border-bottom: 1px solid var(--border); padding-bottom: .5rem;
+}
+.admin-tab {
+  display: inline-flex; align-items: center; gap: .35rem; padding: .5rem .75rem;
+  border-radius: 9px; border: 1px solid transparent; background: transparent;
+  color: var(--muted); font-weight: 700; font-size: .82rem; cursor: pointer;
+}
+.admin-tab:hover { background: #EEF3F8; color: var(--primary); }
+.admin-tab.active { background: var(--primary); color: #fff; }
+.route-admin-list { display: grid; gap: .85rem; }
+.route-admin-card, .destination-admin-card, .pricing-config-card, .fixed-fare-block {
+  border: 1px solid var(--border); border-radius: 12px; padding: .9rem; margin-bottom: .8rem; background: #FBFCFE;
+}
+.pricing-config-card { display: grid; gap: .65rem; }
+.pricing-config-card h3, .route-admin-card h3, .destination-admin-card h3, .fixed-fare-block h3 { margin: 0; }
+.route-admin-card p, .destination-admin-card p { margin: .35rem 0; font-size: .84rem; }
+.fixed-fare-block label .row { margin-top: .35rem; }
+@media (max-width: 720px) {
+  .route-cards { grid-template-columns: 1fr; }
+  .admin-tabs { display: grid; grid-template-columns: 1fr 1fr; }
+  .admin-tab { justify-content: flex-start; }
+}

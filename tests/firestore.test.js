@@ -337,3 +337,66 @@ test("drivers can edit contact and payout details but nothing that was verified"
   await assertFails(edit({ verificationStatus: "approved" }, "new"));
   await assertFails(updateDoc(doc(as("pat"), "drivers/dan"), { phone: "1" }));
 });
+
+/** Structured location directory and route-specific booking rules. */
+test("the location directory is readable by passengers and writable only by admins", async () => {
+  const docData = { name: "Chama Boma Town Centre", category: "town_centre", scope: "local", lat: A.lat, lng: A.lng, active: true, verificationStatus: "verified", source: "OSM node 2700186407" };
+  const collections = ["places", "landmarks", "place_aliases", "routes", "fixed_route_fares", "route_status"];
+  for (const name of collections) {
+    await assertFails(setDoc(doc(as("pat"), name, "record-1"), docData));
+    await assertSucceeds(setDoc(doc(as("adm"), name, "record-1"), docData));
+    await assertSucceeds(getDoc(doc(as("pat"), name, "record-1")));
+  }
+  await assertFails(addDoc(collection(as("pat"), "route_error_logs"), { routeId: "chama-boma-lundazi", direction: "chama_to_lundazi", message: "No road route", resolved: false, createdAt: serverTimestamp() }));
+  await assertSucceeds(addDoc(collection(as("pat"), "route_error_logs"), { routeId: "chama-boma-lundazi", direction: "chama_to_lundazi", message: "No road route", resolved: false, createdAt: serverTimestamp() }));
+  await assertFails(getDocs(collection(as("pat"), "route_error_logs")));
+  await assertSucceeds(getDocs(collection(as("adm"), "route_error_logs")));
+});
+
+test("route-specific pricing, fixed fares, promotions and route suspension are enforced", async () => {
+  const route = { distanceKm: 147.988, durationMinutes: 209.18 };
+  const from = A, to = { lat: -12.2926748, lng: 33.1741743 };
+  const ruleId = "chama_lundazi";
+  const base = DEFAULT_PRICING.car;
+  const metered = Math.max(base.minimumFare, base.baseFare + base.perKm * route.distanceKm + base.perMinute * route.durationMinutes);
+  await seed(async (db) => {
+    await setDoc(doc(db, "pricing_rules", ruleId), {
+      ...DEFAULT_PRICING, configId: ruleId, name: "Chama Boma ↔ Lundazi",
+      promotions: { active: false, type: "percent", value: 0, label: "" },
+    });
+    await setDoc(doc(db, "route_status", "chama-boma-lundazi"), { routeId: "chama-boma-lundazi", active: true, status: "active" });
+  });
+  const bookConfigured = async (fare, commission, overrides = {}) => runTransaction(as("pat"), async (tx) => {
+    const ref = doc(collection(as("pat"), "bookings"));
+    const q = { ...route, km: route.distanceKm, mins: route.durationMinutes };
+    tx.set(ref, {
+      ref: "X", passengerId: "pat", passengerName: "", passengerPhone: "", category: "car", isDelivery: false,
+      pickup: from, destination: to, destinationName: "Lundazi", distanceKm: q.km, etaMinutes: q.mins,
+      fare, commission, fees: feeTerms(base), carriedFee: 0, status: "requested", pin: null,
+      driverId: null, driverName: "", driverPhone: "", driverPlate: "", driverPhoto: "",
+      paymentMethod: "cash", paymentStatus: "pending", createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      pricingRuleId: ruleId, routeId: "chama-boma-lundazi", routeDirection: "chama_to_lundazi",
+      ...overrides,
+    });
+    tx.set(doc(as("pat"), "booking_locks/pat"), { passengerId: "pat", bookingId: ref.id, status: "active", feeDue: 0, createdAt: serverTimestamp() });
+  });
+  await assertSucceeds(bookConfigured(+metered.toFixed(2), +(metered * base.commissionRate).toFixed(2)));
+  await assertFails(bookConfigured(10, 1.5));
+  await seed(async (db) => {
+    await setDoc(doc(db, "fixed_route_fares", "chama-boma-lundazi__car"), { routeId: "chama-boma-lundazi", category: "car", amount: 500, active: true });
+    await updateDoc(doc(db, "booking_locks/pat"), { status: "completed" });
+  });
+  await assertSucceeds(bookConfigured(500, +(500 * base.commissionRate).toFixed(2)));
+  await assertFails(bookConfigured(+metered.toFixed(2), +(metered * base.commissionRate).toFixed(2)));
+  await seed(async (db) => {
+    await setDoc(doc(db, "pricing_rules", ruleId), {
+      ...DEFAULT_PRICING, configId: ruleId, promotions: { active: true, type: "percent", value: 10, label: "Promo" },
+    });
+  });
+  await assertSucceeds(bookConfigured(450, +(450 * base.commissionRate).toFixed(2)));
+  await seed(async (db) => {
+    await updateDoc(doc(db, "booking_locks/pat"), { status: "completed" });
+    await updateDoc(doc(db, "route_status", "chama-boma-lundazi"), { active: false, status: "suspended", reason: "Road closed" });
+  });
+  await assertFails(bookConfigured(450, +(450 * base.commissionRate).toFixed(2)));
+});

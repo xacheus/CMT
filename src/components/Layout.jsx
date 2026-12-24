@@ -31,7 +31,7 @@ export function Logo({ light }) {
 const ADMIN_LINKS = [
   ["/admin", "Dashboard", LayoutDashboard], ["/admin/fleet", "Live fleet", MapIcon], ["/admin/users", "Users", Users],
   ["/admin/drivers", "Drivers", FileCheck], ["/admin/bookings", "Bookings", Car], ["/admin/deliveries", "Deliveries", Package],
-  ["/admin/payments", "Payments", CreditCard], ["/admin/pricing", "Pricing & areas", Tag],
+  ["/admin/payments", "Payments", CreditCard], ["/admin/locations", "Locations & routes", MapPin], ["/admin/pricing", "Pricing & areas", Tag],
   ["/admin/notifications", "Broadcasts", Megaphone], ["/admin/reports", "Reports", BarChart3],
   ["/admin/support", "Support", LifeBuoy], ["/admin/audit", "Audit log", ScrollText],
 ];

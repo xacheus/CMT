@@ -27,12 +27,13 @@ const LOADERS = {
   "/admin/payments": () => import("../pages/Admin").then((m) => m.AdminPayments),
   "/admin/drivers": () => import("../pages/Admin").then((m) => m.AdminDrivers),
   "/admin/fleet": () => import("../pages/Admin").then((m) => m.AdminFleet),
+  "/admin/locations": () => import("../pages/AdminLocations"),
 };
 
 const NEXT_BY_ROLE = {
   user: ["/history", "/wallet", "/account"],
   driver: ["/driver/requests", "/driver/trips", "/driver/earnings"],
-  admin: ["/admin/bookings", "/admin/payments", "/admin/fleet"],
+  admin: ["/admin/bookings", "/admin/payments", "/admin/locations"],
   anonymous: ["/account", "/history"],
 };
 

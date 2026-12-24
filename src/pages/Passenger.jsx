@@ -3,16 +3,18 @@ import { addDoc, collection, doc, getDocs, limit, query, serverTimestamp, setDoc
 import { useLocation, useNavigate } from "react-router-dom";
 import { db } from "../lib/firestore";
 import { useAuth } from "../context/AuthContext";
-import { CATEGORIES, getPricingRules, clearSettingsCache, getServiceAreas, fmtZMW, notify, getPaymentSettings, PAYMENT_METHODS } from "../lib/domain";
-import { canSubmitPayment, cancellationCharge, inServiceArea, missingPaymentDetail, PASSENGER_CANCELLABLE, priceFor, quoteTrip, rideTotal, waitingFee } from "../lib/money";
+import { CATEGORIES, clearSettingsCache, fmtZMW, notify, getPaymentSettings, PAYMENT_METHODS } from "../lib/domain";
+import { canSubmitPayment, cancellationCharge, missingPaymentDetail, PASSENGER_CANCELLABLE, rideTotal, waitingFee } from "../lib/money";
 import { cancelRide, createRide, genRef, submitRidePayment } from "../lib/trips";
 import MapView from "../components/MapView";
 import PlaceSearch from "../components/PlaceSearch";
-import { calculateRoute } from "../lib/maps";
+import { calculateRoute, ROUTE_UNAVAILABLE_MESSAGE } from "../lib/maps";
 import { CategoryIcon, Empty, ErrorBox, SuccessBox, Spinner, Badge, statusTone, fmtDate } from "../components/ui";
 import { uploadToCloudinary, FOLDERS } from "../lib/cloudinary";
-import { MapPin, Navigation, X, Star, CreditCard, History, Wallet, LifeBuoy, Bell, Save, Phone, LocateFixed } from "lucide-react";
-import { CHAMA_TOWN as CHAMA } from "../lib/geo";
+import { MapPin, Navigation, X, Star, CreditCard, History, Wallet, LifeBuoy, Bell, Save, Phone, LocateFixed, BadgeCheck, ArrowRightLeft, Route as RouteIcon, AlertTriangle } from "lucide-react";
+import { CHAMA_TOWN as CHAMA, haversineKm } from "../lib/geo";
+import { activeFixedFare, INTER_TOWN_CATEGORIES, quoteJourney } from "../lib/pricing";
+import { classifyJourney, getDirectory, logRouteError, PLACE_IDS } from "../lib/locations";
 import PushToggle from "../components/PushToggle";
 import { useAsyncData, useFirestoreCollection, useFirestoreDocument } from "../lib/firestoreData";
 import { isLowData, isOnline, useLowData } from "../lib/network";
@@ -29,60 +31,84 @@ export default function PassengerHome() {
   // Bottom-nav "Book" tab lands here: bring the booking form into view.
   useEffect(() => { if (location.hash === "#book") document.getElementById("book")?.scrollIntoView({ behavior: "smooth", block: "start" }); }, [location.hash]);
   const [cat, setCat] = useState("car");
-  const [pickup, setPickup] = useState(null), [dest, setDest] = useState(null), [destName, setDestName] = useState(""), [pickupName, setPickupName] = useState("");
+  const [pickup, setPickup] = useState(CHAMA), [dest, setDest] = useState(null), [destName, setDestName] = useState(""), [pickupName, setPickupName] = useState("Chama Boma Town Centre");
   const [gpsError, setGpsError] = useState(""), [mapTarget, setMapTarget] = useState("destination"), [pickupAccuracy, setPickupAccuracy] = useState(null);
-  const [routeInfo, setRouteInfo] = useState(null);
+  const [routeInfo, setRouteInfo] = useState(null), [routeLoading, setRouteLoading] = useState(false);
   const [err, setErr] = useState(""), [info, setInfo] = useState(""), [busy, setBusy] = useState(false);
   const [rating, setRating] = useState(5), [payMethod, setPayMethod] = useState("cash"), [payRef, setPayRef] = useState(""), [proof, setProof] = useState(null);
   // The method for paying an existing ride starts from what was chosen when booking it.
   const [tripPay, setTripPay] = useState({ rideId: "", method: "" });
   const [justSaved, setJustSaved] = useState([]);
-  const pricingRequest = useAsyncData(getPricingRules, []);
+  const directoryRequest = useAsyncData(getDirectory, []);
+  const directory = directoryRequest.data;
   const paymentRequest = useAsyncData(getPaymentSettings, []);
   // Newest 50 bookings only: everything this page needs (the active booking --
   // the lock guarantees it is the newest -- and the latest booking card) is
   // within that window, without streaming the passenger's whole history.
   const userBookings = useFirestoreCollection("bookings", [["passengerId", "==", user?.uid]], { enabled: !!user, orderBy: ["createdAt", "desc"], limitTo: 50 });
   const hasActiveBooking = userBookings.rows.some((b) => ACTIVE.includes(b.status));
-  // The nearby-driver stream is only needed before a booking exists (once one
-  // does, the assigned driver's single doc is tracked separately below) and is
-  // paused in data-saver mode -- otherwise every GPS write by every online
-  // driver is downloaded by every passenger with this page open.
+  // Real approved online drivers only — never simulated or fake driver pins.
   const driverLocations = useFirestoreCollection("driver_locations", [["isOnline", "==", true]], { enabled: !!user && !hasActiveBooking && !lowData, limitTo: 30 });
   const savedAddresses = useAsyncData(async () => {
     if (!user) return [];
     const snap = await getDocs(query(collection(db, "saved_addresses"), where("userId", "==", user.uid)));
     return snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byNewest);
   }, [user?.uid]);
-  const areasRequest = useAsyncData(getServiceAreas, []);
-  const pricing = pricingRequest.data, paySettings = paymentRequest.data;
+  const paySettings = paymentRequest.data;
   const bookings = [...userBookings.rows].sort(byNewest);
   const drivers = driverLocations.rows.filter((d) => d.isOnline && d.verificationStatus === "approved" && d.category === cat).slice(0, 20);
+  const localPlaces = (directory?.places || []).filter((p) => p.scope === "local" && p.active !== false);
+  const interTownPlaces = (directory?.places || []).filter((p) => p.scope === "inter_town" && p.active !== false);
+  const routes = (directory?.routes || []).filter((r) => r.active !== false);
   useEffect(() => {
     if (savedAddresses.data?.length) saveLocalPlaces(savedAddresses.data);
   }, [savedAddresses.data]);
   const saved = [...justSaved, ...(savedAddresses.data || []).filter((a) => !justSaved.some((j) => j.id === a.id))];
-  // GPS is best-effort and never blocks booking: on refusal/failure the
-  // pickup falls back to Chama town centre and the passenger can move the
-  // pickup marker, search for the pickup, or retry detection below.
+  // GPS is best-effort and never blocks booking: outside Chama Boma Town Centre
+  // the pickup falls back to the verified town centre with a clear notice.
   const detectPickup = useCallback(() => {
-    if (!navigator.geolocation) { setPickup(CHAMA); setGpsError("This browser has no GPS. Tap the map in Pickup mode, or search for your pickup place."); return; }
+    if (!navigator.geolocation) { setPickup(CHAMA); setPickupName("Chama Boma Town Centre"); setGpsError("This browser has no GPS. Pickup is set to Chama Boma Town Centre — search for a place or tap the map in Pickup mode."); return; }
     const lowData = isLowData();
     navigator.geolocation.getCurrentPosition(
-      (p) => { setPickup({ lat: p.coords.latitude, lng: p.coords.longitude }); setPickupAccuracy(p.coords.accuracy ? Math.round(p.coords.accuracy) : null); setGpsError(""); },
-      () => { setPickup((current) => current || CHAMA); setGpsError("Location was not shared. Your pickup is set to Chama town — you can move it on the map, search for a place, or allow location and try again."); },
+      (p) => {
+        const point = { lat: p.coords.latitude, lng: p.coords.longitude };
+        const inTown = haversineKm(point, CHAMA) <= 4;
+        setPickup(inTown ? point : CHAMA);
+        setPickupName(inTown ? "Current GPS location (Chama Boma)" : "Chama Boma Town Centre");
+        setPickupAccuracy(p.coords.accuracy ? Math.round(p.coords.accuracy) : null);
+        setGpsError(inTown ? "" : "Your GPS is outside Chama Boma Town Centre, CMT's local operating area. Pickup is set to Chama Boma; choose a verified pickup or start an inter-town route from Matumbo or Lundazi.");
+      },
+      () => { setPickup(CHAMA); setPickupName("Chama Boma Town Centre"); setGpsError("Location was not shared. Pickup is set to Chama Boma Town Centre — search for a place, tap the map or allow location and try again."); },
       { enableHighAccuracy: !lowData, maximumAge: lowData ? 60000 : 10000, timeout: 10000 });
   }, []);
   useEffect(() => { detectPickup(); }, [detectPickup]);
+  const journey = useMemo(() => directory ? classifyJourney(pickup, dest, directory) : null, [pickup, dest, directory]);
+  // Inter-town routes are long journeys by car or motorbike only.
+  useEffect(() => {
+    if (journey?.kind === "inter_town" && !INTER_TOWN_CATEGORIES.includes(cat)) setCat("car");
+  }, [journey?.kind, cat]);
   useEffect(() => {
     let cancelled = false;
-    if (pickup && dest) {
-      setRouteInfo(null);
-      calculateRoute(pickup, dest).then((info) => { if (!cancelled) setRouteInfo(info); }).catch(() => { if (!cancelled) setRouteInfo({ points: [pickup, dest], source: "No road route found — straight-line estimate only", routeUnavailable: true }); });
-    } else setRouteInfo(null);
+    if (!pickup || !dest || !journey || journey.kind === "unsupported" || journey.suspended) {
+      setRouteInfo(null); setRouteLoading(false); return undefined;
+    }
+    setRouteLoading(true); setRouteInfo(null);
+    calculateRoute(pickup, dest).then((info) => {
+      if (cancelled) return;
+      setRouteInfo(info);
+      if (info.routeUnavailable && journey.routeId) {
+        logRouteError(db, { routeId: journey.routeId, direction: journey.direction, message: info.error, category: cat }).catch(() => {});
+      }
+    }).catch(() => {
+      if (!cancelled) setRouteInfo({ routeUnavailable: true, points: [], distanceKm: null, durationMinutes: null, error: ROUTE_UNAVAILABLE_MESSAGE });
+    }).finally(() => { if (!cancelled) setRouteLoading(false); });
     return () => { cancelled = true; };
-  }, [pickup?.lat, pickup?.lng, dest?.lat, dest?.lng]);
-  const fare = useMemo(() => (pickup && dest && pricing ? quoteTrip(priceFor(pricing, cat), pickup, dest, routeInfo) : null), [pickup, dest, pricing, cat, routeInfo]);
+  }, [pickup?.lat, pickup?.lng, dest?.lat, dest?.lng, journey?.kind, journey?.routeId, journey?.suspended, cat]);
+  const pricingRule = journey ? directory?.pricingConfigs?.[journey.pricingConfigId] || null : null;
+  const fixedFare = journey?.routeId ? activeFixedFare(directory?.fixedFares, journey.routeId, cat) : null;
+  const fare = useMemo(() => (pickup && dest && pricingRule && routeInfo && !routeInfo.routeUnavailable
+    ? quoteJourney({ from: pickup, to: dest, route: routeInfo, category: cat, pricingRule, fixedFare })
+    : null), [pickup, dest, pricingRule, routeInfo, cat, fixedFare]);
   const activeBooking = bookings.find((b) => ACTIVE.includes(b.status));
   const booking = activeBooking || bookings[0];
   const pinRequest = useFirestoreDocument(PASSENGER_CANCELLABLE.includes(booking?.status) ? `booking_pins/${booking.id}` : null);
@@ -96,29 +122,41 @@ export default function PassengerHome() {
   const tripPayMethod = tripPay.rideId === booking?.id && tripPay.method ? tripPay.method : booking?.paymentMethod || "cash";
   const walletRequest = useFirestoreDocument(user ? `wallets/${user.uid}` : null, { enabled: !!user && (payMethod === "cmt_wallet" || (payable && tripPayMethod === "cmt_wallet")) });
   const walletBalance = walletRequest.data?.balance || 0;
-  const served = !pickup || inServiceArea(areasRequest.data, pickup);
   const tripPin = pinRequest.data?.pin || booking?.pin || "";
   const trackedDriver = trackedDriverRequest.data;
-  // Only what a booking needs may stop one. Nearby drivers, saved addresses and the PIN are extras.
-  const bookingError = pricingRequest.error || paymentRequest.error || userBookings.error || areasRequest.error || lockRequest.error || walletRequest.error;
-  const bookingLoading = pricingRequest.loading || paymentRequest.loading || userBookings.loading || areasRequest.loading || lockRequest.loading || walletRequest.loading;
+  const bookingError = directoryRequest.error || paymentRequest.error || userBookings.error || lockRequest.error || walletRequest.error;
+  const bookingLoading = directoryRequest.loading || paymentRequest.loading || userBookings.loading || lockRequest.loading || walletRequest.loading;
   const dataError = bookingError || driverLocations.error || savedAddresses.error || pinRequest.error;
   const dataLoading = bookingLoading || driverLocations.loading || savedAddresses.loading || pinRequest.loading;
-  const retryData = () => { pricingRequest.retry(); paymentRequest.retry(); driverLocations.retry(); userBookings.retry(); areasRequest.retry(); lockRequest.retry(); walletRequest.retry(); savedAddresses.retry(); pinRequest.retry(); trackedDriverRequest.retry(); };
+  const retryData = () => { directoryRequest.retry(); paymentRequest.retry(); driverLocations.retry(); userBookings.retry(); lockRequest.retry(); walletRequest.retry(); savedAddresses.retry(); pinRequest.retry(); trackedDriverRequest.retry(); };
+  const canBook = Boolean(fare && routeInfo && !routeInfo.routeUnavailable && journey && journey.kind !== "unsupported" && !journey.suspended);
+  const driverUnavailable = !lowData && !driverLocations.loading && drivers.length === 0;
 
   const book = async () => {
     if (!isOnline()) return setErr(SERVICE_UNAVAILABLE);
-    if (!pickup || !dest || !fare) return setErr("Set pickup and destination first.");
-    if (!served) return setErr("CMT does not pick up from this location yet.");
+    if (!pickup || !dest || !fare || !routeInfo || routeInfo.routeUnavailable) return setErr("A calculated road route is required before a booking can be confirmed.");
+    if (!journey || journey.kind === "unsupported") return setErr(journey?.reason || "This journey is outside CMT's current operating area.");
+    if (journey.suspended) return setErr("This route is temporarily suspended. Please try again later or contact CMT support.");
     if (payMethod === "cmt_wallet" && walletBalance < fare.amount + feeDue) return setErr(`Your wallet has ${fmtZMW(walletBalance)}. Top up first or choose another payment method.`);
     setBusy(true); setErr(""); setInfo("");
     try {
-      const ride = await createRide(db, { user, profile, category: cat, pickup, destination: dest, destinationName: destName, route: routeInfo, shownAmount: fare.amount, paymentMethod: payMethod });
-      setInfo(`Booking ${ride.ref} created. Your trip PIN is ${ride.pin} — share it with your driver on arrival.`);
+      const ride = await createRide(db, {
+        user, profile, category: cat, pickup, destination: dest, destinationName: destName,
+        route: routeInfo, shownAmount: fare.amount, paymentMethod: payMethod,
+        pricingRuleId: journey.pricingConfigId, routeId: journey.routeId || null,
+        routeDirection: journey.direction || "local", routeSource: routeInfo.source,
+        originPlaceId: journey.fromPlace?.id || null,
+        destinationPlaceId: journey.toPlace?.id || journey.townPlace?.id || null,
+        fareBreakdown: {
+          metered: fare.metered, fixedFare: fare.fixedFareAmount, discount: fare.discountAmount,
+          promotion: fare.promotionLabel, pricingRuleId: fare.pricingRuleId, routeSource: routeInfo.source,
+        },
+      });
+      setInfo(`Booking ${ride.ref} confirmed at ${fmtZMW(fare.amount)}. Your trip PIN is ${ride.pin} — share it with your driver on arrival. ${driverUnavailable ? "No approved driver is online right now; your request will wait until one accepts." : "Waiting for a CMT driver to accept."}`);
       setDest(null); setDestName("");
       await notify(user.uid, "Booking confirmed", `Ref ${ride.ref} — ${fmtZMW(ride.total)}. Waiting for a driver.`).catch((error) => setErr(`Booking was created, but the notification could not be sent: ${userMessage(error)}`));
     } catch (e) {
-      if (e.code === "price-changed") { clearSettingsCache(); pricingRequest.retry(); }
+      if (e.code === "price-changed") { clearSettingsCache(); directoryRequest.retry(); }
       setErr(userMessage(e));
     } finally { setBusy(false); }
   };
@@ -177,32 +215,102 @@ export default function PassengerHome() {
     } catch (e) { setErr(userMessage(e)); }
   };
   const chooseCategory = (id) => { if (id === "delivery") navigate("/deliveries"); else setCat(id); };
+  const selectVerified = (place, target) => {
+    const point = { lat: Number(place.lat), lng: Number(place.lng) };
+    if (target === "pickup") {
+      setPickup(point); setPickupName(place.name); setPickupAccuracy(null); setGpsError("");
+    } else {
+      setDest(point); setDestName(place.name); setMapTarget("destination");
+    }
+  };
   return <div className="page">
-    <h1>Book your ride</h1><p className="muted">Every Ride. One Platform. Choose a service, set your route, and track your driver.</p>
+    <h1>Book your ride</h1><p className="muted">Chama Boma Town Centre local rides · Inter-town routes to Matumbo and Lundazi. Every Ride. One Platform.</p>
     <ErrorBox msg={dataError} onRetry={retryData} /><SuccessBox msg={info} />
     {dataLoading && <p className="muted" role="status">Loading booking data…</p>}
     <div className="grid-2">
-      <div className="card" id="book"><h2>Where to?</h2>
-        <div className="cats">{CATEGORIES.map((c) => <button key={c.id} className={cat === c.id ? "cat active" : "cat"} onClick={() => chooseCategory(c.id)}><CategoryIcon icon={c.icon} /><b>{c.label}</b><small>{c.desc}</small></button>)}</div>
+      <div className="card" id="book">
+        <div className="row-between"><h2>Plan your journey</h2><Badge tone="success"><MapPin size={12} /> Chama Boma</Badge></div>
+        <div className="alert info service-note"><b>Operating area:</b> Chama Boma Town Centre, Chama District. Local rides stay within town; Matumbo and Lundazi are separate inter-town destinations in both directions. District wards are not town locations.</div>
         <div className="form">
-          <label>Pickup (current location)<input readOnly value={pickup ? `${pickup.lat.toFixed(5)}, ${pickup.lng.toFixed(5)}` : "Detecting…"} /></label>
-          {gpsError && <div className="alert warn" role="status">{gpsError}</div>}{pickupAccuracy != null && <p className="muted">GPS accuracy ±{pickupAccuracy} m</p>}
-          <div className="row"><button type="button" className="btn ghost sm" onClick={detectPickup}><LocateFixed size={14} /> Use my GPS location</button><button type="button" className="btn ghost sm" onClick={() => setMapTarget("pickup")} aria-pressed={mapTarget === "pickup"}><MapPin size={14} /> Set pickup on map</button></div>
-          <PlaceSearch label="Pickup place" query={pickupName} onQueryChange={setPickupName} placeholder="e.g. Chama Market, Hospital…" onSelect={(p) => { setPickup({ lat: p.lat, lng: p.lng }); setPickupName(p.name); setPickupAccuracy(null); setGpsError(""); }} />
-          <PlaceSearch label="Destination place" query={destName} onQueryChange={setDestName} placeholder="e.g. Chama Market, Hospital…" onSelect={(p) => { setDest({ lat: p.lat, lng: p.lng }); setDestName(p.name); }} />
-          <label>Destination (tap map to set)<input readOnly value={dest ? `${dest.lat.toFixed(5)}, ${dest.lng.toFixed(5)}` : "Tap the map"} /></label>
-          <div className="row"><button type="button" className="btn ghost sm" onClick={saveAddress}><Save size={14} /> Save destination</button>{dest && <button type="button" className="btn ghost sm" onClick={() => { setDest(null); setDestName(""); }}><X size={14} /> Clear</button>}</div>
-          <label>Payment method<select value={payMethod} onChange={(e) => setPayMethod(e.target.value)}>{PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m.replaceAll("_", " ")}</option>)}</select></label>
-          {payMethod === "cmt_wallet" ? <div className="alert info">Wallet balance: {walletRequest.loading ? "loading…" : fmtZMW(walletBalance)}. The fare is taken from it when an administrator approves your payment.</div> : payMethod !== "cash" && (paySettings?.instructions?.[payMethod] ? <div className="alert info">{paySettings.instructions[payMethod]}</div> : <div className="alert warn">Payment instructions have not been configured yet. Contact CMT support before paying.</div>)}
-          {fare && <div className="fare-box"><span>{fare.km} km · ~{fare.mins} min (estimate){feeDue > 0 && <small> · includes {fmtZMW(feeDue)} cancellation fee from an earlier ride</small>}</span><b>{fmtZMW(fare.amount + feeDue)}</b></div>}
-          {pricing && <p className="muted">Waiting is free for {priceFor(pricing, cat).freeWaitingMinutes} minutes after your driver arrives, then {fmtZMW(priceFor(pricing, cat).waitingPerMinute)} a minute. Cancelling after a driver accepts costs {fmtZMW(priceFor(pricing, cat).cancellationFee)}.</p>}
-          {!served && <div className="alert warn">CMT does not pick up from your current location yet. We currently serve: {(areasRequest.data || []).filter((a) => a.active !== false).map((a) => a.name).join(", ")}.</div>}
-          <ErrorBox msg={err} />
-          <button className="btn primary block lg" onClick={book} disabled={busy || !fare || !routeInfo || !served || !!activeBooking || bookingLoading || !!bookingError}>{busy ? <Spinner /> : activeBooking ? "Active booking in progress" : `Confirm ${CATEGORIES.find((c) => c.id === cat).label} booking`}</button>
+          <div className="step-block">
+            <h3><span className="step-no">1</span> Current pickup location</h3>
+            <div className="selected-place"><MapPin size={15} /><span><b>{pickupName || "Selected pin"}</b><small>{pickup.lat.toFixed(5)}, {pickup.lng.toFixed(5)}{pickupAccuracy != null ? ` · GPS ±${pickupAccuracy} m` : ""}</small></span></div>
+            {gpsError && <div className="alert warn" role="status">{gpsError}</div>}
+            <div className="row"><button type="button" className="btn ghost sm" onClick={detectPickup}><LocateFixed size={14} /> Use my GPS location</button><button type="button" className="btn ghost sm" onClick={() => setMapTarget("pickup")} aria-pressed={mapTarget === "pickup"}><MapPin size={14} /> Set pickup on map</button></div>
+            <PlaceSearch label="Search pickup place" query={pickupName} onQueryChange={setPickupName} directory={directory}
+              onSelect={(p) => { setPickup({ lat: p.lat, lng: p.lng }); setPickupName(p.name); setPickupAccuracy(null); setGpsError(""); }} />
+            <div className="quick-places" role="group" aria-label="Quick pickup places">
+              {(directory?.places || []).filter((p) => [PLACE_IDS.chamaBoma, PLACE_IDS.matumbo, PLACE_IDS.lundazi].includes(p.id)).map((p) =>
+                <button type="button" key={`pickup-${p.id}`} className="chip" onClick={() => selectVerified(p, "pickup")}><BadgeCheck size={13} /> {p.name}</button>)}
+            </div>
+          </div>
+          <div className="step-block">
+            <h3><span className="step-no">2</span> Choose destination</h3>
+            <PlaceSearch label="Search destination" query={destName} onQueryChange={setDestName} directory={directory}
+              onSelect={(p) => { setDest({ lat: p.lat, lng: p.lng }); setDestName(p.name); }} />
+            <div className="destination-groups">
+              <div>
+                <p className="group-label"><MapPin size={14} /> Chama Boma local destinations</p>
+                <div className="quick-places" role="group" aria-label="Chama Boma local destinations">
+                  {localPlaces.map((p) => <button type="button" key={`dest-${p.id}`} className="chip" aria-pressed={destName === p.name} onClick={() => selectVerified(p, "dest")}><BadgeCheck size={13} /> {p.name}</button>)}
+                </div>
+              </div>
+              <div>
+                <p className="group-label"><ArrowRightLeft size={14} /> Inter-town destinations (both directions)</p>
+                <div className="route-cards">
+                  {interTownPlaces.map((p) => {
+                    const route = routes.find((r) => r.destinationPlaceId === p.id);
+                    const suspended = (directory?.routeStatus || []).some((s) => s.routeId === route?.id && (s.active === false || s.status === "suspended")) || route?.active === false;
+                    return <button type="button" key={`intertown-${p.id}`} className={`route-card${destName === p.name ? " selected" : ""}`} onClick={() => selectVerified(p, "dest")}>
+                      <span className="route-card-title"><RouteIcon size={16} /> <b>{p.name}</b> <Badge tone={suspended ? "danger" : "success"}>{suspended ? "suspended" : "route open"}</Badge></span>
+                      <small>{route?.name || `Chama Boma ↔ ${p.name}`} · {p.district || "Zambia"}</small>
+                    </button>;
+                  })}
+                </div>
+              </div>
+            </div>
+            <div className="row"><button type="button" className="btn ghost sm" onClick={() => setMapTarget("destination")} aria-pressed={mapTarget === "destination"}><Navigation size={14} /> Tap map to drop a pin</button>{dest && <button type="button" className="btn ghost sm" onClick={saveAddress}><Save size={14} /> Save destination</button>}{dest && <button type="button" className="btn ghost sm" onClick={() => { setDest(null); setDestName(""); }}><X size={14} /> Clear</button>}</div>
+            <label>Destination pin<input readOnly value={dest ? `${destName || "Selected pin"} (${dest.lat.toFixed(5)}, ${dest.lng.toFixed(5)})` : "Search a place, pick a destination or tap the map"} /></label>
+          </div>
+          <div className="step-block">
+            <h3><span className="step-no">3</span> Vehicle selection</h3>
+            <div className="cats" role="radiogroup" aria-label="Vehicle selection">{CATEGORIES.map((c) => {
+              const disabled = c.id === "bicycle" && journey?.kind === "inter_town";
+              return <button key={c.id} type="button" role="radio" aria-checked={cat === c.id} disabled={disabled}
+                className={cat === c.id ? "cat active" : "cat"} onClick={() => chooseCategory(c.id)}>
+                <CategoryIcon icon={c.icon} /><b>{c.label}</b><small>{disabled ? "Local Chama Boma only" : c.desc}</small>
+              </button>;
+            })}</div>
+          </div>
+          <div className="step-block">
+            <h3><span className="step-no">4</span> Fare estimate</h3>
+            {routeLoading && <p className="muted" role="status">Calculating the real road route and travel time…</p>}
+            {journey?.suspended && <div className="alert error" role="alert"><AlertTriangle size={16} /> This route is temporarily suspended. {journey.suspensionReason || "Please try again later or contact CMT support."}</div>}
+            {journey?.kind === "unsupported" && <div className="alert warn" role="alert">{journey.reason}</div>}
+            {routeInfo?.routeUnavailable && <div className="alert warn" role="alert"><AlertTriangle size={16} /> {routeInfo.error || ROUTE_UNAVAILABLE_MESSAGE}</div>}
+            {fare && <div className="fare-box"><span><b>{journey.kind === "inter_town" ? journey.routeName : "Chama Boma local ride"}</b><br />{fare.km} km · ~{fare.mins} min road estimate{feeDue > 0 && <small> · includes {fmtZMW(feeDue)} cancellation fee from an earlier ride</small>}</span><b>{fmtZMW(fare.amount + feeDue)}</b></div>}
+            {fare && <div className="fare-detail">
+              <p className="muted">{fare.fixedFareAmount != null ? `Approved fixed route fare: ${fmtZMW(fare.fixedFareAmount)}` : `Approved metered rate: ${fmtZMW(fare.metered)}`}{fare.discountAmount > 0 && ` − ${fare.promotionLabel || "promotion"} (${fmtZMW(fare.discountAmount)})`}. Route: {routeInfo.source}.</p>
+              <p className="muted">Fare estimate shown before booking. Your final fare is confirmed from CMT's approved pricing rules when you confirm. Waiting is free for {fare.fees.freeWaitingMinutes} minutes after arrival, then {fmtZMW(fare.fees.waitingPerMinute)}/min. Cancelling after a driver accepts costs {fmtZMW(fare.fees.cancellation)}.</p>
+            </div>}
+            {driverUnavailable && <div className="alert warn" role="status"><AlertTriangle size={16} /> No approved {CATEGORIES.find((c) => c.id === cat).label} driver is online right now. Your request will stay pending until a driver accepts, or contact CMT support for assistance.</div>}
+            <label>Payment method<select value={payMethod} onChange={(e) => setPayMethod(e.target.value)}>{PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m.replaceAll("_", " ")}</option>)}</select></label>
+            {payMethod === "cmt_wallet" ? <div className="alert info">Wallet balance: {walletRequest.loading ? "loading…" : fmtZMW(walletBalance)}. The fare is taken from it when an administrator approves your payment.</div> : payMethod !== "cash" && (paySettings?.instructions?.[payMethod] ? <div className="alert info">{paySettings.instructions[payMethod]}</div> : <div className="alert warn">Payment instructions have not been configured yet. Contact CMT support before paying.</div>)}
+            <ErrorBox msg={err} />
+            <button className="btn primary block lg" onClick={book} disabled={busy || !canBook || !!activeBooking || bookingLoading || !!bookingError}>
+              {busy ? <Spinner /> : activeBooking ? "Active booking in progress" : routeLoading ? "Calculating route…" : journey?.suspended ? "Route temporarily suspended" : !fare ? "Confirm booking (route required)" : `Confirm ${CATEGORIES.find((c) => c.id === cat).label} booking · ${fmtZMW(fare.amount + feeDue)}`}
+            </button>
+          </div>
         </div>
         {saved.length > 0 && <div className="recent"><h3>Saved addresses</h3>{saved.map((a) => <button key={a.id} className="chip" onClick={() => { setDest({ lat: a.lat, lng: a.lng }); setDestName(a.name); }}><MapPin size={13} /> {a.name}</button>)}</div>}
       </div>
-      <div className="card map-card"><div className="row"><button type="button" className="btn ghost sm" onClick={() => setMapTarget("destination")} aria-pressed={mapTarget === "destination"}><Navigation size={14} /> Set destination on map</button><button type="button" className="btn ghost sm" onClick={() => setMapTarget("pickup")} aria-pressed={mapTarget === "pickup"}><MapPin size={14} /> Set pickup on map</button></div><MapView center={pickup || CHAMA} markers={[{ ...(pickup || CHAMA), label: "Pickup" }, ...(dest ? [{ ...dest, label: "Destination" }] : []), ...(trackedDriver?.lat != null ? [{ lat: trackedDriver.lat, lng: trackedDriver.lng, label: "Your driver" }] : []), ...drivers.map((d) => ({ lat: d.lat, lng: d.lng, label: "Available driver" }))]} route={pickup && dest && !routeInfo?.routeUnavailable ? (routeInfo?.points || [pickup, dest]) : null} onMapClick={(p) => { if (mapTarget === "pickup") { setPickup(p); setPickupAccuracy(null); setGpsError(""); } else setDest(p); }} /><p className="muted"><Navigation size={13} /> {activeBooking ? (trackedDriver?.lat != null ? "Tracking your driver live." : activeBooking.driverId ? "Your driver's live location is not available right now." : "Waiting for a driver to accept.") : `${drivers.length} nearby ${cat} driver(s) online and approved.`} Tap the map to set the {mapTarget}.{routeInfo && !routeInfo.routeUnavailable && ` Route: ${routeInfo.source}${routeInfo.alternatives?.length ? ` (${routeInfo.alternatives.length + 1} route options)` : ""}.`}</p>{routeInfo?.routeUnavailable && <div className="alert warn">No road route was found between these points in the mapping data. The fare below uses the straight-line distance only — check the pins are correct, or contact CMT support if this road is missing.</div>}</div>
+      <div className="card map-card"><div className="row"><button type="button" className="btn ghost sm" onClick={() => setMapTarget("destination")} aria-pressed={mapTarget === "destination"}><Navigation size={14} /> Set destination on map</button><button type="button" className="btn ghost sm" onClick={() => setMapTarget("pickup")} aria-pressed={mapTarget === "pickup"}><MapPin size={14} /> Set pickup on map</button></div>
+        <MapView center={pickup || CHAMA}
+          markers={[{ ...(pickup || CHAMA), label: `Pickup: ${pickupName || "Chama Boma"}` }, ...(dest ? [{ ...dest, label: `Destination: ${destName || "Selected pin"}` }] : []), ...(trackedDriver?.lat != null ? [{ lat: trackedDriver.lat, lng: trackedDriver.lng, label: "Your driver" }] : []), ...drivers.map((d) => ({ lat: d.lat, lng: d.lng, label: "Available driver" }))]}
+          route={routeInfo?.points?.length > 1 ? routeInfo.points : null}
+          onMapClick={(p) => { if (mapTarget === "pickup") { setPickup(p); setPickupName("Map pin (pickup)"); setPickupAccuracy(null); setGpsError(""); } else { setDest(p); setDestName("Map pin (destination)"); } }} />
+        <p className="muted"><Navigation size={13} /> {activeBooking ? (trackedDriver?.lat != null ? "Tracking your driver live." : activeBooking.driverId ? "Your driver's live location is not available right now." : "Waiting for a driver to accept.") : `${drivers.length} approved ${cat} driver(s) online nearby.`} Tap the map to set the {mapTarget}.{routeInfo && !routeInfo.routeUnavailable && ` Road route: ${routeInfo.source}${routeInfo.alternatives?.length ? ` (${routeInfo.alternatives.length + 1} options)` : ""}.`}</p>
+      </div>
     </div>
     {booking && <div className="card tracking">
       <div className="row-between"><h2>{ACTIVE.includes(booking.status) ? "Active" : "Latest"} booking · {booking.ref}</h2><Badge tone={statusTone(booking.status)}>{booking.status.replaceAll("_", " ")}</Badge></div>

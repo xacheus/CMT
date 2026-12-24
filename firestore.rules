@@ -41,11 +41,35 @@ service cloud.firestore {
         'delivery': {'baseFare': 12, 'perKm': 4, 'perMinute': 0.8, 'minimumFare': 18, 'waitingPerMinute': 1.5, 'freeWaitingMinutes': 5, 'cancellationFee': 5, 'commissionRate': 0.15}
       };
     }
-    function pricing(category) {
-      return exists(/databases/$(database)/documents/pricing_rules/default)
-        && category in get(/databases/$(database)/documents/pricing_rules/default).data
-        ? get(/databases/$(database)/documents/pricing_rules/default).data[category]
+    function pricingRule(ruleId) {
+      let id = ruleId == null ? 'default' : ruleId;
+      return /databases/$(database)/documents/pricing_rules/$(id);
+    }
+    function pricing(category, ruleId) {
+      let ref = pricingRule(ruleId);
+      return exists(ref) && category in get(ref).data
+        ? get(ref).data[category]
         : defaultPricing()[category];
+    }
+    function promotionAmount(base, ruleId) {
+      let ref = pricingRule(ruleId);
+      return exists(ref)
+        && get(ref).data.get('promotions', null) is map
+        && get(ref).data.promotions.active == true
+        ? (get(ref).data.promotions.value is number && get(ref).data.promotions.value > 0
+            ? (get(ref).data.promotions.type == 'fixed'
+                ? get(ref).data.promotions.value
+                : get(ref).data.promotions.type == 'percent'
+                  ? base * math.min(100, get(ref).data.promotions.value) / 100.0
+                  : 0)
+            : 0)
+        : 0;
+    }
+    function fixedFare(routeId, category) {
+      let ref = /databases/$(database)/documents/fixed_route_fares/$(routeId + '__' + category);
+      return exists(ref) && get(ref).data.active != false
+        && get(ref).data.amount is number && get(ref).data.amount > 0
+        ? get(ref).data.amount : null;
     }
     function directKm(a, b) {
       return latlng.value(float(a.lat), float(a.lng)).distance(latlng.value(float(b.lat), float(b.lng))) / 1000.0;
@@ -62,9 +86,27 @@ service cloud.firestore {
         && math.abs(total - expected) <= 0.05
         && math.abs(commission - total * price.commissionRate) <= 0.05;
     }
+    // Mirrors quoteJourney() in src/lib/pricing.js: configured category rates,
+    // optional fixed route fare and active promotional discount.
+    function validConfiguredQuote(total, commission, km, minutes, from, to, category, ruleId, routeId) {
+      let price = pricing(category, ruleId);
+      let metered = price.baseFare + price.perKm * km + price.perMinute * minutes;
+      let meteredFare = metered > price.minimumFare ? metered : price.minimumFare;
+      let fixed = routeId is string ? fixedFare(routeId, category) : null;
+      let before = fixed != null ? fixed : meteredFare;
+      let expected = math.max(0, before - promotionAmount(before, ruleId));
+      let direct = directKm(from, to);
+      return km is number && minutes is number && total is number && commission is number
+        && km >= direct * 0.98 - 0.05
+        && minutes >= 5 && minutes >= direct * 0.49
+        && math.abs(total - expected) <= 0.05
+        && math.abs(commission - expected * price.commissionRate) <= 0.05;
+    }
     function validRideQuote(ride) {
-      let price = pricing(ride.category);
-      return validQuote(ride.fare, ride.commission, ride.distanceKm, ride.etaMinutes, ride.pickup, ride.destination, price)
+      let ruleId = ride.get('pricingRuleId', 'default');
+      let price = pricing(ride.category, ruleId);
+      return validConfiguredQuote(ride.fare, ride.commission, ride.distanceKm, ride.etaMinutes, ride.pickup, ride.destination,
+          ride.category, ruleId, ride.get('routeId', null))
         && near(ride.fees.waitingPerMinute, price.waitingPerMinute)
         && near(ride.fees.freeWaitingMinutes, price.get('freeWaitingMinutes', 5))
         && near(ride.fees.cancellation, price.cancellationFee);
@@ -174,7 +216,8 @@ service cloud.firestore {
       allow create: if signedIn()
         && request.resource.data.keys().hasOnly(['ref', 'passengerId', 'passengerName', 'passengerPhone', 'category', 'isDelivery', 'pickup', 'destination', 'destinationName',
           'distanceKm', 'etaMinutes', 'fare', 'commission', 'fees', 'carriedFee', 'status', 'pin', 'driverId', 'driverName', 'driverPhone', 'driverPlate', 'driverPhoto',
-          'paymentMethod', 'paymentStatus', 'createdAt', 'updatedAt'])
+          'paymentMethod', 'paymentStatus', 'createdAt', 'updatedAt', 'pricingRuleId', 'routeId', 'routeDirection', 'fareBreakdown', 'routeSource',
+          'originPlaceId', 'destinationPlaceId'])
         && request.resource.data.passengerId == request.auth.uid
         && request.resource.data.status == 'requested'
         && request.resource.data.driverId == null
@@ -183,6 +226,10 @@ service cloud.firestore {
         && request.resource.data.paymentStatus == 'pending'
         && request.resource.data.paymentMethod in paymentMethods()
         && validRideQuote(request.resource.data)
+        && (!('routeId' in request.resource.data)
+          || (exists(/databases/$(database)/documents/route_status/$(request.resource.data.routeId))
+            && get(/databases/$(database)/documents/route_status/$(request.resource.data.routeId)).data.active != false
+            && get(/databases/$(database)/documents/route_status/$(request.resource.data.routeId)).data.status != 'suspended'))
         && near(request.resource.data.carriedFee, feeDue(request.auth.uid))
         // The lock must be free now and must point at this booking afterwards.
         && (!exists(/databases/$(database)/documents/booking_locks/$(request.auth.uid))
@@ -288,13 +335,16 @@ service cloud.firestore {
       allow create: if signedIn()
         && request.resource.data.keys().hasOnly(['ref', 'passengerId', 'passengerName', 'passengerPhone', 'collectionPoint', 'destination', 'collectionName', 'destinationName',
           'parcelDescription', 'recipientName', 'recipientPhone', 'recipientWeight', 'parcelCategory', 'parcelSize', 'parcelPhotoUrl', 'parcelPhotoPublicId', 'pin', 'distanceKm', 'etaMinutes', 'price', 'commission',
-          'status', 'driverId', 'driverName', 'paymentMethod', 'paymentReference', 'paymentProofUrl', 'paymentProofPublicId', 'paymentStatus', 'createdAt', 'updatedAt'])
+          'status', 'driverId', 'driverName', 'paymentMethod', 'paymentReference', 'paymentProofUrl', 'paymentProofPublicId', 'paymentStatus', 'createdAt', 'updatedAt', 'pricingRuleId', 'fareBreakdown', 'routeSource'])
         && request.resource.data.passengerId == request.auth.uid
         && request.resource.data.status == 'pending' && request.resource.data.driverId == null
         && request.resource.data.pin == null && request.resource.data.paymentStatus == 'pending'
         && request.resource.data.paymentMethod in paymentMethods()
-        && validQuote(request.resource.data.price, request.resource.data.commission, request.resource.data.distanceKm, request.resource.data.etaMinutes,
-          request.resource.data.collectionPoint, request.resource.data.destination, pricing('delivery'))
+        && (request.resource.data.get('pricingRuleId', 'default') == 'default'
+          ? validQuote(request.resource.data.price, request.resource.data.commission, request.resource.data.distanceKm, request.resource.data.etaMinutes,
+            request.resource.data.collectionPoint, request.resource.data.destination, pricing('delivery', 'default'))
+          : validConfiguredQuote(request.resource.data.price, request.resource.data.commission, request.resource.data.distanceKm, request.resource.data.etaMinutes,
+            request.resource.data.collectionPoint, request.resource.data.destination, 'delivery', request.resource.data.pricingRuleId, null))
         && (!exists(/databases/$(database)/documents/delivery_locks/$(request.auth.uid))
           || get(/databases/$(database)/documents/delivery_locks/$(request.auth.uid)).data.status != 'active')
         && getAfter(/databases/$(database)/documents/delivery_locks/$(request.auth.uid)).data.deliveryId == deliveryId
@@ -449,6 +499,42 @@ service cloud.firestore {
     match /service_areas/{areaId} {
       allow read: if signedIn();
       allow write: if isAdmin();
+    }
+    // Structured Chama Boma & inter-town location directory. Readable by
+    // signed-in passengers and drivers; writable only by administrators.
+    match /places/{placeId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+    match /landmarks/{landmarkId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+    match /place_aliases/{aliasId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+    match /routes/{routeId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+    match /fixed_route_fares/{fareId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+    match /route_status/{statusId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+    match /route_error_logs/{logId} {
+      allow read: if isAdmin();
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['routeId', 'direction', 'message', 'category', 'resolved', 'createdAt'])
+        && request.resource.data.routeId is string && request.resource.data.routeId.size() <= 80
+        && request.resource.data.message is string && request.resource.data.message.size() <= 350
+        && request.resource.data.resolved == false
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if isAdmin();
     }
     match /promotions/{promotionId} {
       // Promotional banners are public marketing content; all other collections remain private.

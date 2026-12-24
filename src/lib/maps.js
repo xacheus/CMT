@@ -1,13 +1,15 @@
 import { GOOGLE_MAPS_KEY } from "./env.js";
-import { haversineKm } from "./domain";
-import { CHAMA_TOWN, nominatimViewbox } from "./geo";
-import { createCachedRequest } from "./cache";
-import { readCachedRoute, saveCachedRoute, searchLocalPlaces } from "./offlinePlaces";
-import { isLowData, isOnline } from "./network";
+import { CHAMA_TOWN, nominatimViewbox } from "./geo.js";
+import { searchDirectory } from "./locations.js";
+import { createCachedRequest } from "./cache.js";
+import { readCachedRoute, saveCachedRoute, searchLocalPlaces } from "./offlinePlaces.js";
+import { isLowData, isOnline } from "./network.js";
 
 let googlePromise = null;
 const placeRequest = createCachedRequest(10 * 60 * 1000, 40);
 const routeRequest = createCachedRequest(10 * 60 * 1000, 40);
+
+export const ROUTE_UNAVAILABLE_MESSAGE = "The road route could not be calculated right now. Roads around Chama can be difficult, and we never estimate road distances or journey times. Check your pins, try again, or contact CMT support.";
 
 export function loadGoogleMaps() {
   if (window.google?.maps?.places) return Promise.resolve(window.google.maps);
@@ -28,11 +30,6 @@ export function loadGoogleMaps() {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/**
- * One request with a hard timeout plus one jittered retry. Place search and
- * routing are the two calls most likely to hit a flaky mobile connection, and
- * a silent second attempt is far better than making the customer retype.
- */
 async function fetchJson(url, { attempts = 2, timeoutMs = 8000 } = {}) {
   let lastError;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
@@ -56,8 +53,6 @@ async function fetchJson(url, { attempts = 2, timeoutMs = 8000 } = {}) {
 function googlePlaceSearch(q) {
   return loadGoogleMaps().then((maps) => new Promise((resolve, reject) => {
     const service = new maps.places.PlacesService(document.createElement("div"));
-    // Bias results toward the Chama service area; results outside it can
-    // still be returned when they genuinely match.
     service.textSearch({ query: q, location: new maps.LatLng(CHAMA_TOWN.lat, CHAMA_TOWN.lng), radius: 30000 }, (results, status) => {
       if (status !== maps.places.PlacesServiceStatus.OK || !results?.length) return reject(new Error("No places found for this search"));
       resolve(results.slice(0, 6).map((p) => ({
@@ -71,22 +66,19 @@ function googlePlaceSearch(q) {
 
 async function searchUncached(q) {
   if (GOOGLE_MAPS_KEY) {
-    try { return await googlePlaceSearch(q); } catch { /* use the lighter OSM provider as a fallback */ }
+    try { return await googlePlaceSearch(q); } catch { /* fall back to OSM place search */ }
   }
   if (!isOnline()) {
     const local = searchLocalPlaces(q);
     if (local.length) return local;
     throw new Error("Place search is unavailable right now. Please try again in a moment.");
   }
-  // Zambia-only results, soft-biased toward Chama town: a search for
-  // "Chama Market" must not return a same-named place in another country.
   const limit = isLowData() ? 3 : 6;
   const data = await fetchJson(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=${limit}&countrycodes=zm&viewbox=${encodeURIComponent(nominatimViewbox())}&bounded=0&q=${encodeURIComponent(q)}`);
   if (!data.length) throw new Error("No places found; tap the map to set the destination");
   return data.map((p) => ({ name: p.display_name, lat: Number(p.lat), lng: Number(p.lon) }));
 }
 
-/** Real place search with a short-lived, private in-memory cache. */
 export function searchPlaces(text) {
   const q = text.trim();
   if (!q) return Promise.reject(new Error("Enter a destination to search"));
@@ -94,17 +86,24 @@ export function searchPlaces(text) {
 }
 
 /**
- * Autocomplete suggestions for the search box.
- * With a Google key: Places Autocomplete predictions biased to the Chama
- * service area and restricted to Zambia (results carry a placeId; call
- * placeDetails to resolve coordinates on selection). Without a key: the
- * OpenStreetMap search above, which returns coordinates directly. Local
- * villages missing from both providers simply do not appear — the manual
- * map pin + saved places flow covers them; nothing is fabricated.
+ * Location autocomplete: verified CMT directory places and aliases first,
+ * followed by Google Maps Places Autocomplete (restricted to Zambia, biased to
+ * Chama town). Google place IDs are resolved with placeDetails on selection.
  */
-export async function placePredictions(text, sessionToken = null) {
+export async function placePredictions(text, sessionToken = null, directory = null) {
   const q = text.trim();
   if (!q) return [];
+  const verified = directory ? searchDirectory(q, directory) : { local: [], interTown: [] };
+  const known = [...verified.local, ...verified.interTown].map((p) => ({
+    name: p.name,
+    detail: p.scope === "inter_town" ? `Inter-town destination · ${p.district || "Zambia"}` : `Chama Boma · ${p.category.replaceAll("_", " ")}`,
+    placeId: null,
+    lat: Number(p.lat),
+    lng: Number(p.lng),
+    verified: true,
+    scope: p.scope,
+    placeRef: p.id,
+  }));
   if (GOOGLE_MAPS_KEY) {
     try {
       const maps = await loadGoogleMaps();
@@ -123,19 +122,29 @@ export async function placePredictions(text, sessionToken = null) {
           else reject(new Error("Place suggestions are unavailable"));
         });
       });
-      return predictions.slice(0, 6).map((p) => ({
+      const seen = new Set(known.map((p) => p.name.toLowerCase()));
+      const googleRows = predictions.slice(0, 8).map((p) => ({
         name: p.structured_formatting?.main_text || p.description || q,
-        detail: p.structured_formatting?.secondary_text || "",
+        detail: p.structured_formatting?.secondary_text || "CMT place search",
         placeId: p.place_id,
         lat: null, lng: null,
-      }));
-    } catch { /* fall through to the OSM provider */ }
+        verified: false,
+      })).filter((p) => !seen.has(p.name.toLowerCase()));
+      return [...known, ...googleRows].slice(0, 8);
+    } catch { /* use verified directory + OSM results below */ }
   }
-  const results = await searchPlaces(q);
-  return results.map((p) => ({ name: p.name.split(",")[0], detail: p.name, placeId: null, lat: p.lat, lng: p.lng }));
+  try {
+    const results = await searchPlaces(q);
+    const seen = new Set(known.map((p) => p.name.toLowerCase()));
+    return [...known, ...results.map((p) => ({
+      name: p.name.split(",")[0], detail: p.name, placeId: null,
+      lat: p.lat, lng: p.lng, verified: false,
+    })).filter((p) => !seen.has(p.name.toLowerCase()))].slice(0, 8);
+  } catch {
+    return known;
+  }
 }
 
-/** Resolve a Google placeId to coordinates (used after a prediction pick). */
 export async function placeDetails(placeId) {
   const maps = await loadGoogleMaps();
   const service = new maps.places.PlacesService(document.createElement("div"));
@@ -152,9 +161,82 @@ export async function placeDetails(placeId) {
   };
 }
 
+/** Google's encoded polyline (routes.polyline.encodedPolyline) → {lat,lng}[]. */
+export function decodePolyline(encoded) {
+  if (!encoded || typeof encoded !== "string") return [];
+  const points = [];
+  let index = 0, lat = 0, lng = 0;
+  while (index < encoded.length) {
+    let shift = 0, result = 0, byte;
+    do {
+      if (index >= encoded.length) return points;
+      byte = encoded.charCodeAt(index++) - 63;
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20);
+    const dLat = (result & 1) ? ~(result >> 1) : (result >> 1);
+    shift = 0; result = 0;
+    do {
+      if (index >= encoded.length) return points;
+      byte = encoded.charCodeAt(index++) - 63;
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20);
+    const dLng = (result & 1) ? ~(result >> 1) : (result >> 1);
+    lat += dLat; lng += dLng;
+    points.push({ lat: lat / 1e5, lng: lng / 1e5 });
+  }
+  return points;
+}
+
 function simplifyPoints(points, maxPoints) {
   if (points.length <= maxPoints) return points;
   return Array.from({ length: maxPoints }, (_, index) => points[Math.round((index * (points.length - 1)) / (maxPoints - 1))]);
+}
+
+/** Primary road-route provider: Google Maps Routes API (REST v2). */
+export async function googleRoutesApi(origin, destination, apiKey = GOOGLE_MAPS_KEY) {
+  if (!apiKey || !isOnline()) throw new Error("CMT road routing is not available");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 9000);
+  try {
+    const response = await fetch("https://routes.googleapis.com/directions/v2:computeRoutes", {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Goog-Api-Key": apiKey,
+        "X-Goog-FieldMask": "routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline,routes.legs.distanceMeters,routes.legs.duration",
+      },
+      body: JSON.stringify({
+        origin: { location: { latLng: { latitude: Number(origin.lat), longitude: Number(origin.lng) } } },
+        destination: { location: { latLng: { latitude: Number(destination.lat), longitude: Number(destination.lng) } } },
+        travelMode: "DRIVE",
+        computeAlternativeRoutes: true,
+        polylineQuality: "OVERVIEW",
+        polylineEncoding: "ENCODED_POLYLINE",
+        languageCode: "en",
+        regionCode: "ZM",
+      }),
+    });
+    if (!response.ok) throw new Error(`Road routing returned ${response.status}`);
+    const data = await response.json();
+    const routes = data.routes || [];
+    if (!routes.length || !Number.isFinite(Number(routes[0].distanceMeters))) throw new Error("No road route found");
+    const summarise = (r) => ({
+      points: simplifyPoints(decodePolyline(r.polyline?.encodedPolyline), 100),
+      distanceKm: Number(r.distanceMeters) / 1000,
+      durationMinutes: parseFloat(r.duration || "0s") / 60,
+    });
+    return {
+      ...summarise(routes[0]),
+      source: "CMT road route",
+      provider: "google_routes",
+      alternatives: routes.slice(1, 3).map(summarise),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function summariseGoogleRoute(maps, route, origin, destination) {
@@ -163,63 +245,91 @@ function summariseGoogleRoute(maps, route, origin, destination) {
   return { points: simplifyPoints(path.length > 1 ? path : [origin, destination], 100), distanceKm: leg.distance / 1000, durationMinutes: leg.duration / 60 };
 }
 
-function googleRoute(origin, destination) {
+function googleDirectionsRoute(origin, destination) {
   return loadGoogleMaps().then((maps) => new Promise((resolve, reject) => {
-    // Traffic-aware duration (best-guess model for leaving now) and up to
-    // three route alternatives where Google has them. The primary route
-    // stays routes[0] (Google's recommendation); the rest are surfaced as
-    // `alternatives` so the UI can report that options exist.
     const request = { origin, destination, travelMode: maps.TravelMode.DRIVING, provideRouteAlternatives: true };
     if (maps.TrafficModel) request.drivingOptions = { departureTime: new Date(), trafficModel: maps.TrafficModel.BEST_GUESS };
     new maps.DirectionsService().route(request, (result, status) => {
       if (status !== "OK" || !result.routes?.length) return reject(new Error("No driving route found"));
       const [primary, ...rest] = result.routes;
-      resolve({ ...summariseGoogleRoute(maps, primary, origin, destination), source: "CMT road route", alternatives: rest.slice(0, 2).map((r) => summariseGoogleRoute(maps, r, origin, destination)) });
+      resolve({
+        ...summariseGoogleRoute(maps, primary, origin, destination),
+        source: "CMT road route (traffic-aware)",
+        provider: "google_directions",
+        alternatives: rest.slice(0, 2).map((r) => summariseGoogleRoute(maps, r, origin, destination)),
+      });
     });
   }));
 }
 
-async function routeUncached(origin, destination, lowData) {
-  if (GOOGLE_MAPS_KEY && !lowData) {
-    try { return await googleRoute(origin, destination); } catch { /* try OSRM below */ }
-  }
-  if (!isOnline()) throw new Error("The route could not be calculated just now. Please try again in a moment.");
+/** Real road routing from OpenStreetMap, used only when Google Maps cannot
+ *  calculate a route (e.g. key not yet configured on the deployment). */
+async function osrmRoute(origin, destination, lowData) {
+  if (!isOnline()) throw new Error("Offline");
   const coordinates = `${origin.lng},${origin.lat};${destination.lng},${destination.lat}`;
   const overview = lowData ? "false" : "simplified";
   const alternatives = lowData ? "false" : "true";
   const data = await fetchJson(`https://router.project-osrm.org/route/v1/driving/${coordinates}?overview=${overview}&geometries=geojson&steps=false&alternatives=${alternatives}&continue-straight=true`);
   const route = data.routes?.[0];
-  if (!route) throw new Error("No route");
-  const summarise = (r) => {
-    const coords = r.geometry?.coordinates || [];
-    return {
-      points: coords.length > 1 ? simplifyPoints(coords.map(([lng, lat]) => ({ lat, lng })), lowData ? 20 : 100) : [origin, destination],
-      distanceKm: r.distance / 1000, durationMinutes: r.duration / 60,
-    };
+  if (!route) throw new Error("No road route");
+  const summarise = (r) => ({
+    points: r.geometry?.coordinates?.length > 1
+      ? simplifyPoints(r.geometry.coordinates.map(([lng, lat]) => ({ lat, lng })), lowData ? 20 : 100)
+      : [],
+    distanceKm: r.distance / 1000,
+    durationMinutes: r.duration / 60,
+  });
+  return {
+    ...summarise(route),
+    source: "CMT road route (fallback map data)",
+    provider: "osrm",
+    alternatives: (data.routes || []).slice(1, 3).map(summarise),
   };
-  return { ...summarise(route), source: lowData ? "CMT route (low data)" : "CMT road route", alternatives: (data.routes || []).slice(1, 3).map(summarise) };
+}
+
+async function routeUncached(origin, destination, lowData) {
+  if (GOOGLE_MAPS_KEY && !lowData) {
+    try { return await googleRoutesApi(origin, destination); } catch { /* try Google JS Directions next */ }
+    try { return await googleDirectionsRoute(origin, destination); } catch { /* try real OSM road routing next */ }
+  } else if (GOOGLE_MAPS_KEY && lowData) {
+    try { return await googleRoutesApi(origin, destination); } catch { /* low-data fallback */ }
+  }
+  return osrmRoute(origin, destination, lowData);
 }
 
 const pointKey = (p) => `${Number(p.lat).toFixed(5)},${Number(p.lng).toFixed(5)}`;
 
-/** Road route geometry, distance and duration.
- *  When no provider has a road between the points we deliberately do NOT
- *  invent one: `routeUnavailable` is set, no polyline should be drawn as a
- *  road, and the distance is the clearly-labelled straight-line estimate
- *  used only for an indicative fare (the UI must say so). */
+/**
+ * Road route geometry, distance and duration. Never fabricates a road,
+ * distance or travel time: when no provider returns a real road route,
+ * `routeUnavailable` is true with NO distanceKm/durationMinutes, so no fare
+ * can be quoted or booked. Previously calculated real routes are served from
+ * the device cache while offline.
+ */
 export async function calculateRoute(origin, destination) {
   const lowData = isLowData();
   const key = `${lowData ? "low" : "full"}:${pointKey(origin)}:${pointKey(destination)}`;
   if (!isOnline()) {
     const saved = readCachedRoute(origin, destination);
-    if (saved) return saved;
+    if (saved) return { ...saved, points: saved.points || [], provider: "saved_route" };
   }
   try {
     const route = await routeRequest(key, () => routeUncached(origin, destination, lowData));
+    if (!Number.isFinite(route.distanceKm) || !Number.isFinite(route.durationMinutes) || route.distanceKm <= 0) {
+      throw new Error("Incomplete road route");
+    }
     if (!route.routeUnavailable) saveCachedRoute(origin, destination, route);
     return route;
   } catch {
-    const km = haversineKm(origin, destination);
-    return { points: [origin, destination], distanceKm: km, durationMinutes: Math.max(5, (km / 30) * 60), source: "No road route found — straight-line estimate only", routeUnavailable: true, alternatives: [] };
+    return {
+      routeUnavailable: true,
+      points: [],
+      distanceKm: null,
+      durationMinutes: null,
+      source: "unavailable",
+      provider: null,
+      alternatives: [],
+      error: ROUTE_UNAVAILABLE_MESSAGE,
+    };
   }
 }

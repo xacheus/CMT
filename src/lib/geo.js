@@ -15,15 +15,28 @@
 // against it coming back.
 import { haversineKm } from "./money.js";
 
-export const CHAMA_TOWN = { lat: -11.2163888, lng: 33.1586173, name: "Chama Town", country: "ZM" };
+export const CHAMA_TOWN = { lat: -11.2163888, lng: 33.1586173, name: "Chama Boma Town Centre", country: "ZM" };
 
-/** Default launch service area. Admins can add more areas (other districts
- *  and provinces) in Admin -> Pricing & service areas without code changes. */
+/**
+ * Initial local operating area: Chama Boma Town Centre ONLY — not the whole
+ * of Chama District (which has 24 wards and is ~17,164 km²). Inter-town
+ * journeys to Matumbo and Lundazi are handled by `routes`, never by growing
+ * this local radius to cover district wards.
+ *
+ * A 4 km radius around the OSM town node covers the boma and its verified
+ * town landmarks (hospital ~2.3 km, council ~0.4 km, health centre ~0.5 km).
+ */
+export const DEFAULT_LOCAL_RADIUS_KM = 4;
 export const DEFAULT_SERVICE_AREA = {
-  name: "Chama District",
+  id: "chama-boma",
+  name: "Chama Boma Town Centre",
+  district: "Chama District",
+  province: "Muchinga Province",
+  country: "ZM",
+  scope: "town_centre",
   lat: CHAMA_TOWN.lat,
   lng: CHAMA_TOWN.lng,
-  radiusKm: 20,
+  radiusKm: DEFAULT_LOCAL_RADIUS_KM,
   active: true,
 };
 
@@ -41,8 +54,9 @@ export const isInZambia = (p) =>
 
 export const distanceToChamaKm = (p) => (isValidCoordinate(p) ? haversineKm(CHAMA_TOWN, p) : Infinity);
 
-/** Is a point inside the default launch area (Chama town + 20 km)? */
-export const isNearChama = (p, radiusKm = DEFAULT_SERVICE_AREA.radiusKm) => distanceToChamaKm(p) <= radiusKm;
+/** Geographic proximity to Chama town (20 km), used for search bias only —
+ *  NOT the local booking service area (see DEFAULT_LOCAL_RADIUS_KM). */
+export const isNearChama = (p, radiusKm = 20) => distanceToChamaKm(p) <= radiusKm;
 
 /** OpenStreetMap search bias: soft-bias results toward the Chama service area
  *  while still allowing results elsewhere in Zambia. */

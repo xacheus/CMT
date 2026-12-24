@@ -3,6 +3,8 @@ import { doc, getDoc, collection, query, where, getDocs, addDoc, serverTimestamp
 import { db } from "./firestore";
 import { createCachedRequest } from "./cache";
 import { DEFAULT_PRICING } from "./money";
+import { VERIFIED_AREA } from "./locationData.js";
+import { clearDirectoryCache } from "./locations.js";
 
 export * from "./money";
 export * from "./constants.js";
@@ -22,8 +24,8 @@ export function getPricingRules() {
     return s.exists() ? s.data() : DEFAULT_PRICING;
   });
 }
-/** Forget cached prices, payment settings and service areas after an admin edit or a price-change error. */
-export const clearSettingsCache = () => { pricingRequest.clear(); paymentSettingsRequest.clear(); serviceAreasRequest.clear(); };
+/** Forget cached prices, payment settings, service areas and location directory after an admin edit or a price-change error. */
+export const clearSettingsCache = () => { pricingRequest.clear(); paymentSettingsRequest.clear(); serviceAreasRequest.clear(); clearDirectoryCache(); };
 export function getPaymentSettings() {
   return paymentSettingsRequest("payment_settings/default", async () => {
     const s = await getDoc(doc(db, "payment_settings", "default"));
@@ -33,7 +35,9 @@ export function getPaymentSettings() {
 export function getServiceAreas() {
   return serviceAreasRequest("service_areas/all", async () => {
     const snap = await getDocs(query(collection(db, "service_areas"), limit(50)));
-    return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    // Before the directory is seeded, the verified Chama Boma town-centre area applies.
+    return rows.length ? rows : [VERIFIED_AREA];
   });
 }
 export async function notify(userId, title, body, data = {}) {
