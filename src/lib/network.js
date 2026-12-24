@@ -49,6 +49,22 @@ export function isOnline() {
   return navigator.onLine;
 }
 
+/** Reactive connection state for cached/offline-first views. */
+export function useOnline() {
+  const [online, setOnline] = useState(isOnline);
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const update = () => setOnline(isOnline());
+    window.addEventListener("online", update);
+    window.addEventListener("offline", update);
+    return () => {
+      window.removeEventListener("online", update);
+      window.removeEventListener("offline", update);
+    };
+  }, []);
+  return online;
+}
+
 export function watchConnection(callback) {
   const connection = connectionInfo();
   if (!connection?.addEventListener) return () => {};

@@ -14,8 +14,9 @@ import { Package, MapPin, Navigation, ShieldCheck, LocateFixed, Star } from "luc
 import { setDoc, serverTimestamp } from "firebase/firestore";
 import { CHAMA_TOWN as CHAMA } from "../lib/geo";
 import { useAsyncData, useFirestoreCollection, useFirestoreDocument } from "../lib/firestoreData";
-import { isLowData } from "../lib/network";
+import { isLowData, isOnline } from "../lib/network";
 import { userMessage } from "../lib/errors.js";
+import { SERVICE_UNAVAILABLE, tryOfflineWrite } from "../lib/offlineQueue";
 
 /** Shown on a delivery whose payment an administrator rejected. */
 function PayAgain({ delivery, user, settings, onPaid }) {
@@ -23,6 +24,7 @@ function PayAgain({ delivery, user, settings, onPaid }) {
   const walletRequest = useFirestoreDocument(method === "cmt_wallet" ? `wallets/${user.uid}` : null), balance = walletRequest.data?.balance || 0;
   const needsReference = !["cash", "cmt_wallet"].includes(method), missing = missingPaymentDetail({ method, reference, proof, settings });
   const submit = async () => {
+    if (!isOnline()) return setErr(SERVICE_UNAVAILABLE);
     setBusy(true); setErr("");
     try {
       if (missing) throw new Error(missing);
@@ -46,7 +48,17 @@ function DeliveryRating({ delivery, user }) {
   const request = useFirestoreCollection("ratings", [["passengerId", "==", user?.uid], ["deliveryId", "==", delivery.id]], { enabled: !!user });
   const [stars, setStars] = useState(5), [msg, setMsg] = useState(""), [err, setErr] = useState("");
   const mine = request.rows[0];
-  const rate = async () => { setErr(""); try { await setDoc(doc(db, "ratings", delivery.id), { deliveryId: delivery.id, passengerId: user.uid, driverId: delivery.driverId, stars, createdAt: serverTimestamp() }); setMsg("Thanks for rating your courier."); } catch (e) { setErr(userMessage(e)); } };
+  const rate = async () => {
+    setErr("");
+    try {
+      const payload = { id: delivery.id, kind: "delivery", driverId: delivery.driverId, stars };
+      const result = await tryOfflineWrite({
+        uid: user.uid, kind: "rating.submit", payload, key: `delivery:${delivery.id}`, label: "Courier rating",
+        run: () => setDoc(doc(db, "ratings", delivery.id), { deliveryId: delivery.id, passengerId: user.uid, driverId: delivery.driverId, stars, createdAt: serverTimestamp() }),
+      });
+      setMsg(result?.queued ? result.message : "Thanks for rating your courier.");
+    } catch (e) { setErr(userMessage(e)); }
+  };
   if (request.loading) return null;
   if (mine) return <p className="muted">You rated this delivery {mine.stars} {mine.stars === 1 ? "star" : "stars"}.</p>;
   return <div className="row"><ErrorBox msg={err} /><SuccessBox msg={msg} /><label>Rate courier <select value={stars} onChange={(e) => setStars(+e.target.value)}>{[1, 2, 3, 4, 5].map((s) => <option key={s} value={s}>{s} stars</option>)}</select></label><button className="btn primary sm" onClick={rate}><Star size={15} /> Submit rating</button></div>;
@@ -119,6 +131,7 @@ export default function DeliveryPage() {
   }, [collectionPoint?.lat, collectionPoint?.lng, destination?.lat, destination?.lng]);
   const price = useMemo(() => (collectionPoint && destination && pricing ? quoteTrip(priceFor(pricing, "delivery"), collectionPoint, destination, routeInfo, 25) : null), [collectionPoint, destination, pricing, routeInfo]);
   const book = async () => {
+    if (!isOnline()) return setErr(SERVICE_UNAVAILABLE);
     setErr(""); setMsg(""); setBusy(true);
     try {
       if (!collectionPoint || !destination || !price) throw new Error("Set both collection and destination on the map.");
@@ -139,6 +152,7 @@ export default function DeliveryPage() {
     } finally { setBusy(false); }
   };
   const cancel = async (d) => {
+    if (!isOnline()) return setErr(SERVICE_UNAVAILABLE);
     if (d.status !== "pending") return setErr("Only pending deliveries can be cancelled by the customer.");
     try { await cancelDelivery(db, { user, deliveryId: d.id }); setMsg("Delivery cancelled."); } catch (e) { setErr(userMessage(e)); }
   };

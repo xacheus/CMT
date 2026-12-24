@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { subscriptions } from "./subscriptions";
 import { backoffDelay, isTransient, userMessage } from "./errors.js";
+import { isOnline } from "./network.js";
 
 export const FIRESTORE_REQUEST_TIMEOUT_MS = 10000;
+/** How long to wait for a local-cache snapshot before showing a saved empty view. */
+export const OFFLINE_CACHE_WAIT_MS = 1200;
 /** Automatic retries for a dropped connection (never for permission errors). */
 export const MAX_AUTO_RETRIES = 2;
 const messageFor = (error) => userMessage(error);
@@ -28,14 +31,49 @@ function useVisible(pauseWhenHidden) {
   return visible;
 }
 
-/** Subscribe to a collection query; Firestore and the query builders load on demand. */
-function subscribeCollection(emit, name, filters, orderBy, limitTo) {
-  let active = true, unsubscribe = null;
-  const timer = setTimeout(() => {
-    if (active) emit((prev) => ({ ...prev, error: timeoutMessage, loading: false }));
+/**
+ * Shared live-channel lifecycle: a short wait for the on-device cache when
+ * service is down, a longer timeout when it is up, and explicit cleanup.
+ */
+function attachListener(emit, attach) {
+  let active = true, unsubscribe = null, gotSnapshot = false;
+  let slowTimer = null, offlineTimer = null;
+  const clearTimers = () => {
+    clearTimeout(slowTimer);
+    clearTimeout(offlineTimer);
+  };
+  const onNext = (update) => {
+    if (!active) return;
+    gotSnapshot = true;
+    clearTimers();
+    emit(update);
+  };
+  const onError = (error) => {
+    if (!active) return;
+    gotSnapshot = true;
+    clearTimers();
+    emit((prev) => ({ ...prev, error: messageFor(error), loading: false }));
+  };
+  offlineTimer = setTimeout(() => {
+    if (active && !gotSnapshot && !isOnline()) {
+      emit((prev) => ({ ...prev, error: "", loading: false, fromCache: true }));
+    }
+  }, OFFLINE_CACHE_WAIT_MS);
+  slowTimer = setTimeout(() => {
+    if (active && !gotSnapshot) emit((prev) => ({ ...prev, error: timeoutMessage, loading: false }));
   }, FIRESTORE_REQUEST_TIMEOUT_MS);
+
   import("./firestore.js").then((fs) => {
     if (!active) return;
+    unsubscribe = attach(fs, onNext, onError);
+  }).catch(onError);
+
+  return () => { active = false; clearTimers(); unsubscribe?.(); };
+}
+
+/** Subscribe to a collection query; the records SDK loads on demand. */
+function subscribeCollection(emit, name, filters, orderBy, limitTo) {
+  return attachListener(emit, (fs, onNext, onError) => {
     let q;
     try {
       q = fs.collection(fs.db, name);
@@ -43,56 +81,34 @@ function subscribeCollection(emit, name, filters, orderBy, limitTo) {
       if (orderBy) q = fs.query(q, fs.orderBy(orderBy[0], orderBy[1] || "asc"));
       if (limitTo) q = fs.query(q, fs.limit(limitTo));
     } catch (error) {
-      clearTimeout(timer);
-      emit((prev) => ({ ...prev, error: messageFor(error), loading: false }));
-      return;
+      onError(error);
+      return null;
     }
-    unsubscribe = fs.onSnapshot(q, (snap) => {
-      if (!active) return;
-      clearTimeout(timer);
-      emit((prev) => ({ ...prev, rows: snap.docs.map((d) => ({ id: d.id, ...d.data() })), error: "", loading: false }));
-    }, (error) => {
-      if (!active) return;
-      clearTimeout(timer);
-      emit((prev) => ({ ...prev, error: messageFor(error), loading: false }));
-    });
-  }).catch((error) => {
-    if (!active) return;
-    clearTimeout(timer);
-    emit((prev) => ({ ...prev, error: messageFor(error), loading: false }));
+    return fs.onSnapshot(q, { includeMetadataChanges: true }, (snap) => {
+      const fromCache = Boolean(snap.metadata?.fromCache);
+      // Offline cached snapshots are the saved view, not an error.
+      if (fromCache && !isOnline()) {
+        onNext((prev) => ({ ...prev, rows: snap.docs.map((d) => ({ id: d.id, ...d.data() })), error: "", loading: false, fromCache: true }));
+      } else {
+        onNext((prev) => ({ ...prev, rows: snap.docs.map((d) => ({ id: d.id, ...d.data() })), error: "", loading: false, fromCache }));
+      }
+    }, onError);
   });
-  return () => { active = false; clearTimeout(timer); unsubscribe?.(); };
 }
 
-/** Subscribe to one Firestore document; Firestore loads on demand. */
+/** Subscribe to one document; the records SDK loads on demand. */
 function subscribeDocument(emit, path) {
-  let active = true, unsubscribe = null;
-  const timer = setTimeout(() => {
-    if (active) emit((prev) => ({ ...prev, error: timeoutMessage, loading: false }));
-  }, FIRESTORE_REQUEST_TIMEOUT_MS);
-  import("./firestore.js").then((fs) => {
-    if (!active) return;
-    unsubscribe = fs.onSnapshot(fs.doc(fs.db, path), (snap) => {
-      if (!active) return;
-      clearTimeout(timer);
-      emit((prev) => ({
-        ...prev,
-        data: snap.exists() ? { id: snap.id, ...snap.data() } : null,
-        exists: snap.exists(),
-        error: "",
-        loading: false,
-      }));
-    }, (error) => {
-      if (!active) return;
-      clearTimeout(timer);
-      emit((prev) => ({ ...prev, error: messageFor(error), loading: false }));
-    });
-  }).catch((error) => {
-    if (!active) return;
-    clearTimeout(timer);
-    emit((prev) => ({ ...prev, error: messageFor(error), loading: false }));
-  });
-  return () => { active = false; clearTimeout(timer); unsubscribe?.(); };
+  return attachListener(emit, (fs, onNext, onError) => fs.onSnapshot(fs.doc(fs.db, path), { includeMetadataChanges: true }, (snap) => {
+    const fromCache = Boolean(snap.metadata?.fromCache);
+    onNext((prev) => ({
+      ...prev,
+      data: snap.exists() ? { id: snap.id, ...snap.data() } : null,
+      exists: snap.exists(),
+      error: "",
+      loading: false,
+      fromCache,
+    }));
+  }, onError));
 }
 
 /**
@@ -124,6 +140,8 @@ function useAutoRetry(error, retry, resetKey) {
  *    of every later change; prefer it on display lists and broadcast queries
  *    (e.g. status == "requested"), never on queries that feed money totals.
  *  - pauseWhenHidden (default true): unsubscribe while the tab is hidden.
+ *
+ * `fromCache` is true when the rows came from the device's saved data.
  */
 export function useFirestoreCollection(name, filters = [], options = {}) {
   const pauseWhenHidden = options.pauseWhenHidden !== false;
@@ -134,12 +152,12 @@ export function useFirestoreCollection(name, filters = [], options = {}) {
   const orderByKey = options.orderBy ? JSON.stringify(options.orderBy) : "";
   const limitTo = options.limitTo || 0;
   const queryKey = `col|${name}|${filterKey}|${orderByKey}|${limitTo}`;
-  const [state, setState] = useState({ rows: [], error: "", loading: enabled });
+  const [state, setState] = useState({ rows: [], error: "", loading: enabled, fromCache: false });
 
   useEffect(() => {
     if (!enabled) {
       if (!callerEnabled) {
-        setState({ rows: [], error: "", loading: false });
+        setState({ rows: [], error: "", loading: false, fromCache: false });
       } else {
         // Paused because the tab is hidden: keep the last rows on screen.
         setState((current) => (current.loading ? { ...current, loading: false } : current));
@@ -148,7 +166,7 @@ export function useFirestoreCollection(name, filters = [], options = {}) {
     }
     const channel = subscriptions.acquire(queryKey, (emit) => subscribeCollection(emit, name, JSON.parse(filterKey), options.orderBy, limitTo));
     let active = true;
-    const listener = (next) => { if (active) setState({ rows: next.rows, error: next.error, loading: next.loading }); };
+    const listener = (next) => { if (active) setState({ rows: next.rows, error: next.error, loading: next.loading, fromCache: Boolean(next.fromCache) }); };
     channel.listeners.add(listener);
     listener(channel.state);
     return () => { active = false; subscriptions.release(queryKey, channel, listener); };
@@ -169,12 +187,12 @@ export function useFirestoreDocument(path, options = {}) {
   const callerEnabled = options.enabled !== false && Boolean(path);
   const enabled = callerEnabled && visible;
   const key = path ? `doc|${path}` : "";
-  const [state, setState] = useState({ data: null, exists: false, error: "", loading: enabled });
+  const [state, setState] = useState({ data: null, exists: false, error: "", loading: enabled, fromCache: false });
 
   useEffect(() => {
     if (!enabled) {
       if (!callerEnabled) {
-        setState({ data: null, exists: false, error: "", loading: false });
+        setState({ data: null, exists: false, error: "", loading: false, fromCache: false });
       } else {
         setState((current) => (current.loading ? { ...current, loading: false } : current));
       }
@@ -182,7 +200,7 @@ export function useFirestoreDocument(path, options = {}) {
     }
     const channel = subscriptions.acquire(key, (emit) => subscribeDocument(emit, path));
     let active = true;
-    const listener = (next) => { if (active) setState({ data: next.data, exists: next.exists, error: next.error, loading: next.loading }); };
+    const listener = (next) => { if (active) setState({ data: next.data, exists: next.exists, error: next.error, loading: next.loading, fromCache: Boolean(next.fromCache) }); };
     channel.listeners.add(listener);
     listener(channel.state);
     return () => { active = false; subscriptions.release(key, channel, listener); };

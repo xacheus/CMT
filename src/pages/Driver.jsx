@@ -5,7 +5,8 @@ import { useAuth } from "../context/AuthContext";
 import { fmtZMW, notify } from "../lib/domain";
 import { driverBalance, driverEarning, haversineKm, rideTotal, waitingFee } from "../lib/money";
 import { requestWithdrawal, transitionTrip } from "../lib/trips";
-import { useLowData } from "../lib/network";
+import { isOnline, useLowData } from "../lib/network";
+import { SERVICE_UNAVAILABLE } from "../lib/offlineQueue";
 import { fmtDate, Badge, Empty, ErrorBox, SuccessBox, Spinner, statusTone } from "../components/ui";
 import MapView from "../components/MapView";
 import { Car, Package, MapPin, Navigation, Power, Wallet, Star, CheckCircle2, XCircle, ArrowRight, ShieldCheck, Bell } from "lucide-react";
@@ -45,7 +46,7 @@ function useLocationTracking(driver) {
     const interval = lowData ? 60000 : 30000;
     const movementThresholdKm = lowData ? 0.05 : 0.025;
     const save = (p) => {
-      if (disposed) return;
+      if (disposed || !isOnline()) return;
       const next = { lat: p.coords.latitude, lng: p.coords.longitude };
       const now = Date.now();
       const moved = lastSavedLocation ? haversineKm(lastSavedLocation, next) : Infinity;
@@ -150,6 +151,7 @@ export default function DriverDashboard() {
   const startOfDay = new Date(); startOfDay.setHours(0, 0, 0, 0);
   const today = completed.filter((job) => finishedAt(job) >= startOfDay).reduce((sum, job) => sum + driverEarning(job).gross, 0);
   const toggleOnline = async () => {
+    if (!isOnline()) return setErr(SERVICE_UNAVAILABLE);
     if (!driver) return;
     if (driver.verificationStatus !== "approved") return setErr("Your driver application must be approved before you can go online.");
     if (driver.isOnline && assigned.length > 0) return setErr("Complete your current trip before going offline.");

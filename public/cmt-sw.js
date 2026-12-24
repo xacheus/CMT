@@ -12,7 +12,7 @@
  * Cross-origin requests (map tiles, media, account/records services) are
  * never intercepted.
  */
-const VERSION = "cmt-app-v1";
+const VERSION = "cmt-app-v2";
 const SHELL = [
   "/",
   "/index.html",
@@ -27,13 +27,31 @@ const SHELL = [
 ];
 const NAV_TIMEOUT_MS = 4000;
 
+/** Parse the built HTML for its hashed entry script and stylesheet. */
+function entryAssets(html) {
+  const urls = new Set();
+  for (const match of String(html || "").matchAll(/<(?:script|link)\b[^>]+(?:src|href)="(\/assets\/[^"]+)"/g)) {
+    urls.add(match[1]);
+  }
+  return [...urls];
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(VERSION)
+    caches.open(VERSION).then(async (cache) => {
       // addAll rejects the whole install if one file is missing; cache each
       // entry independently so a single 404 cannot disable the app shell.
-      .then((cache) => Promise.all(SHELL.map((url) => cache.add(url).catch(() => {}))))
-      .then(() => self.skipWaiting()),
+      await Promise.all(SHELL.map((url) => cache.add(url).catch(() => {})));
+      // Arm the hashed entry JS/CSS too, so a single online visit is enough
+      // for the next navigation to open offline without waiting for the network.
+      try {
+        const html = await cache.match("/index.html");
+        if (html) {
+          const text = await html.text();
+          await Promise.all(entryAssets(text).map((url) => cache.add(url).catch(() => {})));
+        }
+      } catch { /* the shell still works without precached assets */ }
+    }).then(() => self.skipWaiting()),
   );
 });
 

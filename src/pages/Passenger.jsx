@@ -15,8 +15,10 @@ import { MapPin, Navigation, X, Star, CreditCard, History, Wallet, LifeBuoy, Bel
 import { CHAMA_TOWN as CHAMA } from "../lib/geo";
 import PushToggle from "../components/PushToggle";
 import { useAsyncData, useFirestoreCollection, useFirestoreDocument } from "../lib/firestoreData";
-import { isLowData, useLowData } from "../lib/network";
+import { isLowData, isOnline, useLowData } from "../lib/network";
 import { userMessage } from "../lib/errors.js";
+import { SERVICE_UNAVAILABLE, tryOfflineWrite } from "../lib/offlineQueue";
+import { saveLocalPlaces } from "../lib/offlinePlaces";
 
 const ACTIVE = ["requested", "accepted", "arriving_at_pickup", "arrived_at_pickup", "in_progress"];
 const byNewest = (a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0);
@@ -56,6 +58,9 @@ export default function PassengerHome() {
   const pricing = pricingRequest.data, paySettings = paymentRequest.data;
   const bookings = [...userBookings.rows].sort(byNewest);
   const drivers = driverLocations.rows.filter((d) => d.isOnline && d.verificationStatus === "approved" && d.category === cat).slice(0, 20);
+  useEffect(() => {
+    if (savedAddresses.data?.length) saveLocalPlaces(savedAddresses.data);
+  }, [savedAddresses.data]);
   const saved = [...justSaved, ...(savedAddresses.data || []).filter((a) => !justSaved.some((j) => j.id === a.id))];
   // GPS is best-effort and never blocks booking: on refusal/failure the
   // pickup falls back to Chama town centre and the passenger can move the
@@ -102,6 +107,7 @@ export default function PassengerHome() {
   const retryData = () => { pricingRequest.retry(); paymentRequest.retry(); driverLocations.retry(); userBookings.retry(); areasRequest.retry(); lockRequest.retry(); walletRequest.retry(); savedAddresses.retry(); pinRequest.retry(); trackedDriverRequest.retry(); };
 
   const book = async () => {
+    if (!isOnline()) return setErr(SERVICE_UNAVAILABLE);
     if (!pickup || !dest || !fare) return setErr("Set pickup and destination first.");
     if (!served) return setErr("CMT does not pick up from this location yet.");
     if (payMethod === "cmt_wallet" && walletBalance < fare.amount + feeDue) return setErr(`Your wallet has ${fmtZMW(walletBalance)}. Top up first or choose another payment method.`);
@@ -117,6 +123,7 @@ export default function PassengerHome() {
     } finally { setBusy(false); }
   };
   const cancel = async () => {
+    if (!isOnline()) return setErr(SERVICE_UNAVAILABLE);
     if (!activeBooking) return;
     const fee = cancellationCharge(activeBooking);
     if (!confirm(fee > 0 ? `Your driver has already accepted. Cancelling now adds ${fmtZMW(fee)} to your next ride. Cancel anyway?` : "Cancel this booking? There is no charge.")) return;
@@ -130,15 +137,25 @@ export default function PassengerHome() {
     if (!dest || !destName.trim()) return setErr("Enter a destination name and map location first.");
     try {
       const address = { name: destName.trim(), ...dest };
-      const ref = await addDoc(collection(db, "saved_addresses"), { userId: user.uid, ...address, createdAt: serverTimestamp() });
-      setJustSaved((current) => [{ id: ref.id, ...address }, ...current]);
-      setInfo("Destination saved to your addresses.");
+      const result = await tryOfflineWrite({
+        uid: user.uid, kind: "savedAddress.add", payload: address, label: "Saved destination",
+        run: () => addDoc(collection(db, "saved_addresses"), { userId: user.uid, ...address, createdAt: serverTimestamp() }),
+      });
+      if (result?.queued) {
+        setJustSaved((current) => [{ id: result.id, ...address }, ...current]);
+        setInfo(result.message);
+      } else {
+        setJustSaved((current) => [{ id: result.id, ...address }, ...current]);
+        setInfo("Destination saved to your addresses.");
+      }
     } catch (e) { setErr(userMessage(e)); }
   };
   const needsReference = !["cash", "cmt_wallet"].includes(tripPayMethod);
   const paymentMissing = missingPaymentDetail({ method: tripPayMethod, reference: payRef, proof, settings: paySettings });
   const submitPayment = async () => {
-    if (!booking) return; setBusy(true); setErr("");
+    if (!booking) return;
+    if (!isOnline()) return setErr(SERVICE_UNAVAILABLE);
+    setBusy(true); setErr("");
     try {
       if (paymentMissing) throw new Error(paymentMissing);
       if (tripPayMethod === "cmt_wallet" && walletBalance < rideTotal(booking)) throw new Error(`Your wallet has ${fmtZMW(walletBalance)}, which does not cover ${fmtZMW(rideTotal(booking))}. Top up or choose another method.`);
@@ -150,9 +167,13 @@ export default function PassengerHome() {
   const rate = async () => {
     if (!booking?.driverId) return;
     try {
-      await setDoc(doc(db, "ratings", booking.id), { bookingId: booking.id, passengerId: user.uid, driverId: booking.driverId, stars: rating, createdAt: serverTimestamp() });
-      // A trusted Firestore trigger validates the completed booking and updates the driver aggregate.
-      setInfo("Thanks for rating your driver.");
+      const payload = { id: booking.id, kind: "booking", driverId: booking.driverId, stars: rating };
+      const result = await tryOfflineWrite({
+        uid: user.uid, kind: "rating.submit", payload, key: booking.id, label: "Driver rating",
+        run: () => setDoc(doc(db, "ratings", booking.id), { bookingId: booking.id, passengerId: user.uid, driverId: booking.driverId, stars: rating, createdAt: serverTimestamp() }),
+      });
+      // A trusted trigger validates the completed booking and updates the driver aggregate.
+      setInfo(result?.queued ? result.message : "Thanks for rating your driver.");
     } catch (e) { setErr(userMessage(e)); }
   };
   const chooseCategory = (id) => { if (id === "delivery") navigate("/deliveries"); else setCat(id); };
@@ -219,6 +240,7 @@ export function WalletPage() {
   const paySettings = useAsyncData(getPaymentSettings, []).data;
   const [topup, setTopup] = useState({ amount: "", method: "mtn_momo", reference: "" }), [proof, setProof] = useState(null), [busy, setBusy] = useState(false), [msg, setMsg] = useState(""), [err, setErr] = useState("");
   const submitTopup = async () => {
+    if (!isOnline()) return setErr(SERVICE_UNAVAILABLE);
     setBusy(true); setErr(""); setMsg("");
     try {
       const amount = Number(topup.amount);
@@ -241,7 +263,19 @@ export function WalletPage() {
 
 export function SupportPage() {
   const { user } = useAuth(); const [f, setF] = useState({ subject: "", message: "", type: "support" }), [msg, setMsg] = useState(""), [err, setErr] = useState("");
-  const send = async () => { setErr(""); try { if (!f.subject.trim() || !f.message.trim()) throw new Error("Subject and message are required."); await addDoc(collection(db, f.type === "complaint" ? "complaints" : "support_tickets"), { userId: user.uid, ...f, status: "open", createdAt: serverTimestamp() }); setMsg("Ticket submitted. Our team will respond shortly."); setF({ subject: "", message: "", type: "support" }); } catch (e) { setErr(userMessage(e)); } };
+  const send = async () => {
+    setErr("");
+    try {
+      if (!f.subject.trim() || !f.message.trim()) throw new Error("Subject and message are required.");
+      const form = { type: f.type, subject: f.subject.trim(), message: f.message.trim() };
+      const result = await tryOfflineWrite({
+        uid: user.uid, kind: "support.submit", payload: form, label: "Support request",
+        run: () => addDoc(collection(db, form.type === "complaint" ? "complaints" : "support_tickets"), { userId: user.uid, ...form, status: "open", createdAt: serverTimestamp() }),
+      });
+      setMsg(result?.queued ? result.message : "Ticket submitted. Our team will respond shortly.");
+      if (!result?.queued) setF({ subject: "", message: "", type: "support" });
+    } catch (e) { setErr(userMessage(e)); }
+  };
   return <div className="page"><h1><LifeBuoy size={24} /> Support</h1><SuccessBox msg={msg} /><ErrorBox msg={err} /><div className="card" style={{ maxWidth: 560 }}><div className="form"><label>Request type<select value={f.type} onChange={(e) => setF({ ...f, type: e.target.value })}><option value="support">Support request</option><option value="complaint">Complaint</option></select></label><label>Subject<input value={f.subject} onChange={(e) => setF({ ...f, subject: e.target.value })} /></label><label>Message<textarea rows={4} value={f.message} onChange={(e) => setF({ ...f, message: e.target.value })} /></label><button className="btn primary" onClick={send}>Submit ticket</button></div></div><div className="card" style={{ maxWidth: 560 }}><h3><Phone size={16} /> Need urgent help?</h3><p className="muted">For an emergency, contact the local emergency services first. CMT support can then investigate the trip or delivery.</p></div></div>;
 }
 
@@ -252,11 +286,12 @@ export function NotificationsPage() {
   // Same bounded query as the header badge, so both share one Firestore
   // listener. Older notifications are fetched only when explicitly requested.
   const request = useFirestoreCollection("notifications", [["userId", "==", user?.uid]], { enabled: !!user, orderBy: ["createdAt", "desc"], limitTo: NOTIFICATION_PAGE });
-  const [older, setOlder] = useState([]), [loadingOlder, setLoadingOlder] = useState(false), [hasMore, setHasMore] = useState(false), [err, setErr] = useState("");
+  const [older, setOlder] = useState([]), [loadingOlder, setLoadingOlder] = useState(false), [hasMore, setHasMore] = useState(false), [err, setErr] = useState(""), [msg, setMsg] = useState("");
   useEffect(() => { if (request.rows.length === NOTIFICATION_PAGE) setHasMore(true); }, [request.rows.length]);
   const rows = [...request.rows, ...older.filter((o) => !request.rows.some((r) => r.id === o.id))].sort(byNewest);
   const lastRow = rows[rows.length - 1];
   const loadOlder = async () => {
+    if (!isOnline()) return setErr(SERVICE_UNAVAILABLE);
     if (!user || !lastRow?.createdAt) return;
     setLoadingOlder(true); setErr("");
     try {
@@ -266,6 +301,15 @@ export function NotificationsPage() {
       setHasMore(fetched.length === NOTIFICATION_PAGE);
     } catch (error) { setErr(userMessage(error)); } finally { setLoadingOlder(false); }
   };
-  const markRead = async (id) => { setErr(""); try { await updateDoc(doc(db, "notifications", id), { read: true }); } catch (error) { setErr(userMessage(error)); } };
-  return <div className="page"><h1><Bell size={24} /> Notifications</h1><PushToggle /><ErrorBox msg={err} /><ErrorBox msg={request.error} onRetry={request.retry} />{request.loading ? <p className="muted" role="status">Loading notifications…</p> : request.error ? null : rows.length === 0 ? <Empty title="No notifications" /> : <>{rows.map((n) => <div key={n.id} className="card notif"><b>{n.title}</b><p>{n.body}</p><small className="muted">{fmtDate(n.createdAt)}</small>{!n.read && <button className="link" onClick={() => markRead(n.id)}>Mark read</button>}</div>)}{hasMore && <button className="btn ghost block" onClick={loadOlder} disabled={loadingOlder}>{loadingOlder ? <Spinner /> : "Load older notifications"}</button>}</>}</div>;
+  const markRead = async (id) => {
+    setErr("");
+    try {
+      const result = await tryOfflineWrite({
+        uid: user.uid, kind: "notification.markRead", payload: { notificationId: id }, key: id, label: "Notification",
+        run: () => updateDoc(doc(db, "notifications", id), { read: true }),
+      });
+      if (result?.queued) setMsg(result.message);
+    } catch (error) { setErr(userMessage(error)); }
+  };
+  return <div className="page"><h1><Bell size={24} /> Notifications</h1><PushToggle /><ErrorBox msg={err} /><SuccessBox msg={msg} /><ErrorBox msg={request.error} onRetry={request.retry} />{request.loading ? <p className="muted" role="status">Loading notifications…</p> : request.error ? null : rows.length === 0 ? <Empty title="No notifications" /> : <>{rows.map((n) => <div key={n.id} className="card notif"><b>{n.title}</b><p>{n.body}</p><small className="muted">{fmtDate(n.createdAt)}</small>{!n.read && <button className="link" onClick={() => markRead(n.id)}>Mark read</button>}</div>)}{hasMore && <button className="btn ghost block" onClick={loadOlder} disabled={loadingOlder}>{loadingOlder ? <Spinner /> : "Load older notifications"}</button>}</>}</div>;
 }

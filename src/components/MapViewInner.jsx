@@ -3,14 +3,17 @@ import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { GOOGLE_MAPS_KEY } from "../lib/env.js";
 import { loadGoogleMaps } from "../lib/maps";
-import { isLowData, watchDataSaver } from "../lib/network";
+import { isLowData, useOnline, watchDataSaver } from "../lib/network";
 
 // Google Maps when configured; OpenStreetMap/Leaflet otherwise. Data-saver mode
-// keeps location selection but pauses tile downloads and avoids Google tiles.
+// and saved (offline) views keep location selection, markers and route lines
+// while pausing tile downloads.
 export default function MapView({ center, markers = [], route = null, onMapClick, height = 340 }) {
   const element = useRef(null), mapRef = useRef(null), layerRef = useRef(null), googleOverlays = useRef([]);
   const clickRef = useRef(onMapClick), centerRef = useRef(center), markersRef = useRef(markers), routeRef = useRef(route);
   const [error, setError] = useState(""), [mapReady, setMapReady] = useState(false), [lowData, setLowData] = useState(isLowData);
+  const online = useOnline();
+  const tilesPaused = lowData || !online;
 
   useEffect(() => {
     centerRef.current = center;
@@ -45,7 +48,7 @@ export default function MapView({ center, markers = [], route = null, onMapClick
     setError("");
     setMapReady(false);
     const initialCenter = centerRef.current;
-    if (GOOGLE_MAPS_KEY && !lowData) {
+    if (GOOGLE_MAPS_KEY && !tilesPaused) {
       loadGoogleMaps().then((maps) => {
         if (cancelled || !element.current) return;
         const map = new maps.Map(element.current, { center: initialCenter, zoom: 14, mapTypeControl: false, streetViewControl: false, fullscreenControl: false });
@@ -56,7 +59,7 @@ export default function MapView({ center, markers = [], route = null, onMapClick
       }).catch(() => { if (!cancelled) setError("The map could not load. You can still search for a place or tap the map to set the location."); });
     } else {
       leafletMap = L.map(element.current, { preferCanvas: true }).setView([initialCenter.lat, initialCenter.lng], 14);
-      if (!lowData) {
+      if (!tilesPaused) {
         L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
           attribution: "© OpenStreetMap contributors",
           updateWhenIdle: true,
@@ -79,7 +82,7 @@ export default function MapView({ center, markers = [], route = null, onMapClick
     };
     // Center and overlay changes are handled by the effects below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lowData]);
+  }, [lowData, online]);
 
   useEffect(() => {
     if (!mapReady || !center || !mapRef.current) return;
@@ -90,5 +93,5 @@ export default function MapView({ center, markers = [], route = null, onMapClick
 
   useEffect(() => { draw(); }, [markerKey, routeKey, mapReady]);
 
-  return <div className="map-shell"><div key={lowData ? "low-data" : "standard"} ref={element} style={{ height, width: "100%", borderRadius: 12, overflow: "hidden", zIndex: 0 }} data-testid="map" />{lowData && <p className="map-note muted">Low-data mode: map tiles are paused. Tap the map to set a location.</p>}{error && <p className="alert error">{error}</p>}</div>;
+  return <div className="map-shell"><div key={tilesPaused ? "paused" : "standard"} ref={element} style={{ height, width: "100%", borderRadius: 12, overflow: "hidden", zIndex: 0 }} data-testid="map" />{tilesPaused && <p className="map-note muted">{online ? "Low-data mode: map tiles are paused. Tap the map to set a location." : "Saved places and route lines are shown. Map imagery is unavailable right now."}</p>}{error && <p className="alert error">{error}</p>}</div>;
 }

@@ -19,7 +19,7 @@ export function createSubscriptionRegistry({
 
   function remember(key, state) {
     snapshots.set(key, {
-      value: { rows: state.rows, data: state.data, exists: state.exists },
+      value: { rows: state.rows, data: state.data, exists: state.exists, fromCache: Boolean(state.fromCache) },
       expires: now() + ttlMs,
     });
     if (snapshots.size > maxEntries) snapshots.delete(snapshots.keys().next().value);
