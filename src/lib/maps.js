@@ -73,10 +73,20 @@ async function searchUncached(q) {
     if (local.length) return local;
     throw new Error("Place search is unavailable right now. Please try again in a moment.");
   }
-  const limit = isLowData() ? 3 : 6;
-  const data = await fetchJson(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=${limit}&countrycodes=zm&viewbox=${encodeURIComponent(nominatimViewbox())}&bounded=0&q=${encodeURIComponent(q)}`);
-  if (!data.length) throw new Error("No places found; tap the map to set the destination");
-  return data.map((p) => ({ name: p.display_name, lat: Number(p.lat), lng: Number(p.lon) }));
+  try {
+    const limit = isLowData() ? 3 : 6;
+    const data = await fetchJson(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=${limit}&countrycodes=zm&viewbox=${encodeURIComponent(nominatimViewbox())}&bounded=0&q=${encodeURIComponent(q)}`);
+    if (!data.length) throw new Error("No places found; tap the map to set the destination");
+    return data.map((p) => ({ name: p.display_name, lat: Number(p.lat), lng: Number(p.lon) }));
+  } catch (error) {
+    // The browser can still report a connection while the search service is
+    // unreachable. Places this device already knows (saved addresses and
+    // recents) answer the query before giving up, exactly as they do when
+    // the device is known to be offline.
+    const local = searchLocalPlaces(q);
+    if (local.length) return local;
+    throw error;
+  }
 }
 
 export function searchPlaces(text) {
@@ -321,6 +331,13 @@ export async function calculateRoute(origin, destination) {
     if (!route.routeUnavailable) saveCachedRoute(origin, destination, route);
     return route;
   } catch {
+    // Routing can be unreachable even while the browser still reports a
+    // connection. The last real road route this device calculated for the
+    // same pins is a truthful answer, so it is served instead of refusing
+    // a quote the device can already support; without one the honest
+    // answer remains "unavailable" — never a fabricated distance.
+    const saved = readCachedRoute(origin, destination);
+    if (saved) return { ...saved, points: saved.points || [], provider: "saved_route" };
     return {
       routeUnavailable: true,
       points: [],
