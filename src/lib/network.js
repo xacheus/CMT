@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+
 export function connectionInfo() {
   if (typeof navigator === "undefined") return null;
   return navigator.connection || navigator.mozConnection || navigator.webkitConnection || null;
@@ -66,4 +68,12 @@ export function watchDataSaver(callback) {
     );
   }
   return () => cleanups.forEach((cleanup) => cleanup && cleanup());
+}
+
+/** Reactive low-data state: updating the footer toggle or network type takes
+ *  effect immediately in open screens, without waiting for a page remount. */
+export function useLowData() {
+  const [lowData, setLowData] = useState(isLowData);
+  useEffect(() => watchDataSaver(() => setLowData(isLowData())), []);
+  return lowData;
 }

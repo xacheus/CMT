@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { arrayUnion, doc, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
-import { db } from "../lib/firebase";
+import { db } from "../lib/firestore";
 import { useAuth } from "../context/AuthContext";
 import { fmtZMW, notify } from "../lib/domain";
 import { driverBalance, driverEarning, haversineKm, rideTotal, waitingFee } from "../lib/money";
 import { requestWithdrawal, transitionTrip } from "../lib/trips";
-import { isLowData } from "../lib/network";
+import { useLowData } from "../lib/network";
 import { fmtDate, Badge, Empty, ErrorBox, SuccessBox, Spinner, statusTone } from "../components/ui";
 import MapView from "../components/MapView";
 import { Car, Package, MapPin, Navigation, Power, Wallet, Star, CheckCircle2, XCircle, ArrowRight, ShieldCheck, Bell } from "lucide-react";
@@ -29,6 +29,7 @@ function useDriver() {
 
 function useLocationTracking(driver) {
   const { user } = useAuth();
+  const lowData = useLowData();
   const [location, setLocation] = useState(null), [error, setError] = useState("");
   const watch = useRef(null);
   useEffect(() => {
@@ -40,7 +41,6 @@ function useLocationTracking(driver) {
     let disposed = false;
     let lastSavedAt = 0;
     let lastSavedLocation = null;
-    const lowData = isLowData();
     const interval = lowData ? 60000 : 30000;
     const movementThresholdKm = lowData ? 0.05 : 0.025;
     const save = (p) => {
@@ -64,7 +64,7 @@ function useLocationTracking(driver) {
       if (watch.current != null) navigator.geolocation.clearWatch(watch.current);
       watch.current = null;
     };
-  }, [user, driver?.isOnline, driver?.verificationStatus, driver?.category]);
+  }, [user, driver?.isOnline, driver?.verificationStatus, driver?.category, lowData]);
   return { location, error };
 }
 

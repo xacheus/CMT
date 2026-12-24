@@ -1,5 +1,6 @@
 import { arrayUnion, doc, updateDoc } from "firebase/firestore";
-import { auth, db, getFcmMessaging } from "./firebase";
+import { auth, getFcmMessaging } from "./firebase";
+import { db } from "./firestore";
 
 export async function enablePushNotifications() {
   if (!("Notification" in window) || !("serviceWorker" in navigator)) throw new Error("This browser does not support push notifications");

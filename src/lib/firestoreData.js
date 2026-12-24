@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { collection, doc, limit, onSnapshot, orderBy, query, where } from "firebase/firestore";
-import { db } from "./firebase";
+import { subscriptions } from "./subscriptions";
 
 export const FIRESTORE_REQUEST_TIMEOUT_MS = 10000;
 const messageFor = (error) => error?.message || "The Firestore request could not be completed. Please try again.";
@@ -26,6 +25,73 @@ function useVisible(pauseWhenHidden) {
   return visible;
 }
 
+/** Subscribe to a collection query; Firestore and the query builders load on demand. */
+function subscribeCollection(emit, name, filters, orderBy, limitTo) {
+  let active = true, unsubscribe = null;
+  const timer = setTimeout(() => {
+    if (active) emit((prev) => ({ ...prev, error: timeoutMessage, loading: false }));
+  }, FIRESTORE_REQUEST_TIMEOUT_MS);
+  import("./firestore.js").then((fs) => {
+    if (!active) return;
+    let q;
+    try {
+      q = fs.collection(fs.db, name);
+      filters.forEach(([field, op, value]) => { q = fs.query(q, fs.where(field, op, value)); });
+      if (orderBy) q = fs.query(q, fs.orderBy(orderBy[0], orderBy[1] || "asc"));
+      if (limitTo) q = fs.query(q, fs.limit(limitTo));
+    } catch (error) {
+      clearTimeout(timer);
+      emit((prev) => ({ ...prev, error: messageFor(error), loading: false }));
+      return;
+    }
+    unsubscribe = fs.onSnapshot(q, (snap) => {
+      if (!active) return;
+      clearTimeout(timer);
+      emit((prev) => ({ ...prev, rows: snap.docs.map((d) => ({ id: d.id, ...d.data() })), error: "", loading: false }));
+    }, (error) => {
+      if (!active) return;
+      clearTimeout(timer);
+      emit((prev) => ({ ...prev, error: messageFor(error), loading: false }));
+    });
+  }).catch((error) => {
+    if (!active) return;
+    clearTimeout(timer);
+    emit((prev) => ({ ...prev, error: messageFor(error), loading: false }));
+  });
+  return () => { active = false; clearTimeout(timer); unsubscribe?.(); };
+}
+
+/** Subscribe to one Firestore document; Firestore loads on demand. */
+function subscribeDocument(emit, path) {
+  let active = true, unsubscribe = null;
+  const timer = setTimeout(() => {
+    if (active) emit((prev) => ({ ...prev, error: timeoutMessage, loading: false }));
+  }, FIRESTORE_REQUEST_TIMEOUT_MS);
+  import("./firestore.js").then((fs) => {
+    if (!active) return;
+    unsubscribe = fs.onSnapshot(fs.doc(fs.db, path), (snap) => {
+      if (!active) return;
+      clearTimeout(timer);
+      emit((prev) => ({
+        ...prev,
+        data: snap.exists() ? { id: snap.id, ...snap.data() } : null,
+        exists: snap.exists(),
+        error: "",
+        loading: false,
+      }));
+    }, (error) => {
+      if (!active) return;
+      clearTimeout(timer);
+      emit((prev) => ({ ...prev, error: messageFor(error), loading: false }));
+    });
+  }).catch((error) => {
+    if (!active) return;
+    clearTimeout(timer);
+    emit((prev) => ({ ...prev, error: messageFor(error), loading: false }));
+  });
+  return () => { active = false; clearTimeout(timer); unsubscribe?.(); };
+}
+
 /**
  * Subscribe to a collection query and expose explicit loading/error states.
  * Filters are primitive field/operator/value tuples, as used by the existing pages.
@@ -46,63 +112,31 @@ export function useFirestoreCollection(name, filters = [], options = {}) {
   const filterKey = JSON.stringify(filters);
   const orderByKey = options.orderBy ? JSON.stringify(options.orderBy) : "";
   const limitTo = options.limitTo || 0;
-  const queryKey = `${name}|${filterKey}|${orderByKey}|${limitTo}`;
+  const queryKey = `col|${name}|${filterKey}|${orderByKey}|${limitTo}`;
   const [state, setState] = useState({ rows: [], error: "", loading: enabled });
-  const [attempt, setAttempt] = useState(0);
-  const retry = useCallback(() => setAttempt((value) => value + 1), []);
-  const rowsRef = useRef([]);
-  const keyRef = useRef(queryKey);
 
   useEffect(() => {
     if (!enabled) {
       if (!callerEnabled) {
-        // Caller-disabled (e.g. signed out): drop the previous rows entirely.
-        rowsRef.current = [];
         setState({ rows: [], error: "", loading: false });
       } else {
-        // Paused because the tab is hidden: keep the last rows on screen and
-        // stop the spinner; resuming replays from the local cache first.
+        // Paused because the tab is hidden: keep the last rows on screen.
         setState((current) => (current.loading ? { ...current, loading: false } : current));
       }
       return undefined;
     }
-    const sameQuery = keyRef.current === queryKey;
-    keyRef.current = queryKey;
-    if (!sameQuery) rowsRef.current = [];
-    // On resume/retry of the same query, keep showing the previous rows
-    // instead of flashing a blank loading state.
-    setState({ rows: rowsRef.current, error: "", loading: rowsRef.current.length === 0 });
-    let q;
-    try {
-      q = collection(db, name);
-      JSON.parse(filterKey).forEach(([field, op, value]) => { q = query(q, where(field, op, value)); });
-      if (orderByKey) {
-        const [field, direction] = JSON.parse(orderByKey);
-        q = query(q, orderBy(field, direction || "asc"));
-      }
-      if (limitTo) q = query(q, limit(limitTo));
-    } catch (error) {
-      setState({ rows: [], error: messageFor(error), loading: false });
-      return undefined;
-    }
+    const channel = subscriptions.acquire(queryKey, (emit) => subscribeCollection(emit, name, JSON.parse(filterKey), options.orderBy, limitTo));
     let active = true;
-    const timer = setTimeout(() => {
-      if (active && rowsRef.current.length === 0) setState({ rows: [], error: timeoutMessage, loading: false });
-    }, FIRESTORE_REQUEST_TIMEOUT_MS);
-    const unsubscribe = onSnapshot(q, (snap) => {
-      if (!active) return;
-      clearTimeout(timer);
-      const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      rowsRef.current = rows;
-      setState({ rows, error: "", loading: false });
-    }, (error) => {
-      if (!active) return;
-      clearTimeout(timer);
-      setState({ rows: [], error: messageFor(error), loading: false });
-    });
-    return () => { active = false; clearTimeout(timer); unsubscribe(); };
-  }, [name, filterKey, orderByKey, limitTo, enabled, attempt]);
+    const listener = (next) => { if (active) setState({ rows: next.rows, error: next.error, loading: next.loading }); };
+    channel.listeners.add(listener);
+    listener(channel.state);
+    return () => { active = false; subscriptions.release(queryKey, channel, listener); };
+    // queryKey captures name, filters, orderBy and limitTo; options.orderBy is
+    // reflected in orderByKey and may be a fresh array literal each render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queryKey, enabled]);
 
+  const retry = useCallback(() => subscriptions.retry(queryKey), [queryKey]);
   return { ...state, retry };
 }
 
@@ -112,81 +146,63 @@ export function useFirestoreDocument(path, options = {}) {
   const visible = useVisible(pauseWhenHidden);
   const callerEnabled = options.enabled !== false && Boolean(path);
   const enabled = callerEnabled && visible;
+  const key = path ? `doc|${path}` : "";
   const [state, setState] = useState({ data: null, exists: false, error: "", loading: enabled });
-  const [attempt, setAttempt] = useState(0);
-  const retry = useCallback(() => setAttempt((value) => value + 1), []);
-  const dataRef = useRef(null);
-  const pathRef = useRef(path);
 
   useEffect(() => {
     if (!enabled) {
       if (!callerEnabled) {
-        // Caller-disabled (no path yet, e.g. booking has no driver): never
-        // show the previous document's data.
-        dataRef.current = null;
         setState({ data: null, exists: false, error: "", loading: false });
       } else {
         setState((current) => (current.loading ? { ...current, loading: false } : current));
       }
       return undefined;
     }
-    const samePath = pathRef.current === path;
-    pathRef.current = path;
-    if (!samePath) dataRef.current = null;
-    setState((current) => ({
-      data: samePath ? current.data : null,
-      exists: samePath ? current.exists : false,
-      error: "",
-      loading: !dataRef.current,
-    }));
+    const channel = subscriptions.acquire(key, (emit) => subscribeDocument(emit, path));
     let active = true;
-    const timer = setTimeout(() => {
-      if (active && !dataRef.current) {
-        setState({ data: null, exists: false, error: timeoutMessage, loading: false });
-      }
-    }, FIRESTORE_REQUEST_TIMEOUT_MS);
-    const unsubscribe = onSnapshot(doc(db, path), (snap) => {
-      if (!active) return;
-      clearTimeout(timer);
-      const data = snap.exists() ? { id: snap.id, ...snap.data() } : null;
-      dataRef.current = data;
-      setState({ data, exists: snap.exists(), error: "", loading: false });
-    }, (error) => {
-      if (!active) return;
-      clearTimeout(timer);
-      setState({ data: null, exists: false, error: messageFor(error), loading: false });
-    });
-    return () => { active = false; clearTimeout(timer); unsubscribe(); };
-  }, [path, enabled, attempt]);
+    const listener = (next) => { if (active) setState({ data: next.data, exists: next.exists, error: next.error, loading: next.loading }); };
+    channel.listeners.add(listener);
+    listener(channel.state);
+    return () => { active = false; subscriptions.release(key, channel, listener); };
+  }, [key, path, enabled]);
 
+  const retry = useCallback(() => (key ? subscriptions.retry(key) : undefined), [key]);
   return { ...state, retry };
 }
 
 /** Run a one-off async read with the same retryable state contract. */
 export function useAsyncData(loader, deps = []) {
+  const depsKey = JSON.stringify(deps);
   const [state, setState] = useState({ data: null, error: "", loading: true });
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
+  const dataRef = useRef(null);
+  const keyRef = useRef(depsKey);
 
   useEffect(() => {
     let active = true;
-    setState({ data: null, error: "", loading: true });
+    const sameKey = keyRef.current === depsKey;
+    keyRef.current = depsKey;
+    if (!sameKey) dataRef.current = null;
+    // Show the last known value while revalidating the same request.
+    setState({ data: dataRef.current, error: "", loading: true });
     const timer = setTimeout(() => {
-      if (active) setState({ data: null, error: timeoutMessage, loading: false });
+      if (active) setState({ data: dataRef.current, error: timeoutMessage, loading: false });
     }, FIRESTORE_REQUEST_TIMEOUT_MS);
     Promise.resolve().then(loader).then((data) => {
       if (!active) return;
       clearTimeout(timer);
+      dataRef.current = data;
       setState({ data, error: "", loading: false });
     }).catch((error) => {
       if (!active) return;
       clearTimeout(timer);
-      setState({ data: null, error: messageFor(error), loading: false });
+      setState({ data: sameKey ? dataRef.current : null, error: messageFor(error), loading: false });
     });
     return () => { active = false; clearTimeout(timer); };
     // The caller supplies the values that determine the request.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [attempt, ...deps]);
+  }, [attempt, depsKey]);
 
   return { ...state, retry };
 }

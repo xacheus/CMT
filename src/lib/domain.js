@@ -1,6 +1,6 @@
 // Shared domain constants, pricing, geo helpers and Firestore helpers.
 import { doc, getDoc, collection, query, where, getDocs, addDoc, serverTimestamp, runTransaction, updateDoc, limit } from "firebase/firestore";
-import { db } from "./firebase";
+import { db } from "./firestore";
 import { createCachedRequest } from "./cache";
 import { DEFAULT_PRICING } from "./money";
 
@@ -30,6 +30,7 @@ export const fmtZMW = (n) => `K ${Number(n || 0).toFixed(2)}`;
 // concurrent mounts; failed reads are never cached and still reach the UI.
 const pricingRequest = createCachedRequest(5 * 60 * 1000, 4);
 const paymentSettingsRequest = createCachedRequest(5 * 60 * 1000, 4);
+const serviceAreasRequest = createCachedRequest(5 * 60 * 1000, 2);
 
 export function getPricingRules() {
   return pricingRequest("pricing_rules/default", async () => {
@@ -39,17 +40,19 @@ export function getPricingRules() {
     return s.exists() ? s.data() : DEFAULT_PRICING;
   });
 }
-/** Forget cached prices and payment settings, e.g. when they are edited or a booking reports that prices changed. */
-export const clearSettingsCache = () => { pricingRequest.clear(); paymentSettingsRequest.clear(); };
+/** Forget cached prices, payment settings and service areas after an admin edit or a price-change error. */
+export const clearSettingsCache = () => { pricingRequest.clear(); paymentSettingsRequest.clear(); serviceAreasRequest.clear(); };
 export function getPaymentSettings() {
   return paymentSettingsRequest("payment_settings/default", async () => {
     const s = await getDoc(doc(db, "payment_settings", "default"));
     return s.exists() ? s.data() : DEFAULT_PAYMENT_SETTINGS;
   });
 }
-export async function getServiceAreas() {
-  const snap = await getDocs(collection(db, "service_areas"));
-  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+export function getServiceAreas() {
+  return serviceAreasRequest("service_areas/all", async () => {
+    const snap = await getDocs(query(collection(db, "service_areas"), limit(50)));
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  });
 }
 export async function notify(userId, title, body, data = {}) {
   if (!userId) return;

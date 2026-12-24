@@ -7,7 +7,7 @@
     "dev": "vite --host 0.0.0.0 --port 5173",
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0 --port 5173",
-    "test": "node --test tests/money.test.js tests/geo.test.js",
+    "test": "node --test tests/money.test.js tests/geo.test.js tests/performance.test.js",
     "test:rules": "firebase emulators:exec --only firestore --project demo-cmt \"node --test tests/firestore.test.js\""
   },
   "dependencies": {

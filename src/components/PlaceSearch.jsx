@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { MapPin, Search, X } from "lucide-react";
 import { placeDetails, placePredictions } from "../lib/maps";
+import { useLowData } from "../lib/network";
 import { ErrorBox, Spinner } from "./ui";
 
 const RECENTS_KEY = "cmt:recent-places:v1";
@@ -24,6 +25,9 @@ function saveRecent(place) {
 export default function PlaceSearch({ query, onQueryChange, onSelect, placeholder = "Start typing a place in Chama…", label = "Place" }) {
   const [results, setResults] = useState([]), [busy, setBusy] = useState(false), [err, setErr] = useState("");
   const [focused, setFocused] = useState(false), [recents, setRecents] = useState(readRecents);
+  const lowData = useLowData();
+  const lowDataRef = useRef(lowData);
+  lowDataRef.current = lowData;
   const sessionTokenRef = useRef(null), requestSeq = useRef(0), suppressRef = useRef(false);
 
   useEffect(() => {
@@ -44,7 +48,7 @@ export default function PlaceSearch({ query, onQueryChange, onSelect, placeholde
       } catch (e) {
         if (seq === requestSeq.current) { setResults([]); setErr(e.message); }
       } finally { if (seq === requestSeq.current) setBusy(false); }
-    }, 300);
+    }, lowDataRef.current ? 600 : 300);
     return () => clearTimeout(timer);
   }, [query]);
 

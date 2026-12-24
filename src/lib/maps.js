@@ -60,7 +60,8 @@ async function searchUncached(q) {
   if (!isOnline()) throw new Error("You are offline. Reconnect to search for places.");
   // Zambia-only results, soft-biased toward Chama town: a search for
   // "Chama Market" must not return a same-named place in another country.
-  const data = await fetchJson(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&countrycodes=zm&viewbox=${encodeURIComponent(nominatimViewbox())}&bounded=0&q=${encodeURIComponent(q)}`);
+  const limit = isLowData() ? 3 : 6;
+  const data = await fetchJson(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=${limit}&countrycodes=zm&viewbox=${encodeURIComponent(nominatimViewbox())}&bounded=0&q=${encodeURIComponent(q)}`);
   if (!data.length) throw new Error("No places found; tap the map to set the destination");
   return data.map((p) => ({ name: p.display_name, lat: Number(p.lat), lng: Number(p.lon) }));
 }
@@ -165,7 +166,8 @@ async function routeUncached(origin, destination, lowData) {
   if (!isOnline()) throw new Error("You are offline");
   const coordinates = `${origin.lng},${origin.lat};${destination.lng},${destination.lat}`;
   const overview = lowData ? "false" : "simplified";
-  const data = await fetchJson(`https://router.project-osrm.org/route/v1/driving/${coordinates}?overview=${overview}&geometries=geojson&steps=false&alternatives=true&continue-straight=true`);
+  const alternatives = lowData ? "false" : "true";
+  const data = await fetchJson(`https://router.project-osrm.org/route/v1/driving/${coordinates}?overview=${overview}&geometries=geojson&steps=false&alternatives=${alternatives}&continue-straight=true`);
   const route = data.routes?.[0];
   if (!route) throw new Error("No route");
   const summarise = (r) => {

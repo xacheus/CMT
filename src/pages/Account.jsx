@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { doc, serverTimestamp, updateDoc, writeBatch } from "firebase/firestore";
 import { Link } from "react-router-dom";
 import { Trash2, User } from "lucide-react";
-import { db } from "../lib/firebase";
+import { db } from "../lib/firestore";
 import { useAuth } from "../context/AuthContext";
 import { useFirestoreDocument } from "../lib/firestoreData";
 import { deleteFromCloudinary, FOLDERS, uploadToCloudinary } from "../lib/cloudinary";

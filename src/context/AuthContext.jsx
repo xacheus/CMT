@@ -1,7 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { onAuthStateChanged, signOut } from "firebase/auth";
-import { doc, getDocFromServer, onSnapshot } from "firebase/firestore";
-import { auth, db } from "../lib/firebase";
+import { auth } from "../lib/firebase";
 import { isOnline } from "../lib/network";
 
 const Ctx = createContext(null);
@@ -100,7 +99,8 @@ export function AuthProvider({ children }) {
     scheduleVerificationTimeout(u, version);
     let requestTimer;
     try {
-      const request = Promise.resolve().then(() => getDocFromServer(doc(db, "users", u.uid)));
+      const request = import("../lib/firestore.js").then(({ db, doc, getDocFromServer }) =>
+        getDocFromServer(doc(db, "users", u.uid)));
       const timeout = new Promise((_, reject) => {
         requestTimer = setTimeout(() => reject(new Error(PROFILE_ERROR)), PROFILE_VERIFICATION_TIMEOUT_MS);
       });
@@ -131,17 +131,22 @@ export function AuthProvider({ children }) {
 
       setLoading(true);
       scheduleVerificationTimeout(u, version);
-      unsubProfile = onSnapshot(doc(db, "users", u.uid), { includeMetadataChanges: true }, (snap) => {
+      import("../lib/firestore.js").then(({ db, doc, onSnapshot }) => {
         if (!isCurrent(u, version)) return;
-        if (snap.metadata?.fromCache || snap.metadata?.hasPendingWrites) {
-          // Cached/local-write roles are not proof of current authorization.
-          if (!isOnline()) failProfile(u, version, "You are offline. Reconnect to verify your CMT profile.");
-          else if (!receivedServerSnapshot) scheduleVerificationTimeout(u, version);
-          return;
-        }
-        receivedServerSnapshot = true;
-        applyServerProfile(u, snap, version);
-      }, (error) => {
+        unsubProfile = onSnapshot(doc(db, "users", u.uid), { includeMetadataChanges: true }, (snap) => {
+          if (!isCurrent(u, version)) return;
+          if (snap.metadata?.fromCache || snap.metadata?.hasPendingWrites) {
+            // Cached/local-write roles are not proof of current authorization.
+            if (!isOnline()) failProfile(u, version, "You are offline. Reconnect to verify your CMT profile.");
+            else if (!receivedServerSnapshot) scheduleVerificationTimeout(u, version);
+            return;
+          }
+          receivedServerSnapshot = true;
+          applyServerProfile(u, snap, version);
+        }, (error) => {
+          failProfile(u, version, error?.message || PROFILE_ERROR);
+        });
+      }).catch((error) => {
         failProfile(u, version, error?.message || PROFILE_ERROR);
       });
     }, (error) => {
