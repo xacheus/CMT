@@ -287,7 +287,7 @@ service cloud.firestore {
     match /deliveries/{deliveryId} {
       allow create: if signedIn()
         && request.resource.data.keys().hasOnly(['ref', 'passengerId', 'passengerName', 'passengerPhone', 'collectionPoint', 'destination', 'collectionName', 'destinationName',
-          'parcelDescription', 'recipientName', 'recipientPhone', 'recipientWeight', 'parcelPhotoUrl', 'parcelPhotoPublicId', 'pin', 'distanceKm', 'etaMinutes', 'price', 'commission',
+          'parcelDescription', 'recipientName', 'recipientPhone', 'recipientWeight', 'parcelCategory', 'parcelSize', 'parcelPhotoUrl', 'parcelPhotoPublicId', 'pin', 'distanceKm', 'etaMinutes', 'price', 'commission',
           'status', 'driverId', 'driverName', 'paymentMethod', 'paymentReference', 'paymentProofUrl', 'paymentProofPublicId', 'paymentStatus', 'createdAt', 'updatedAt'])
         && request.resource.data.passengerId == request.auth.uid
         && request.resource.data.status == 'pending' && request.resource.data.driverId == null
@@ -377,6 +377,7 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
     match /ratings/{ratingId} {
+      // Ride rating: keyed by booking, booking must be completed by this passenger with this driver.
       allow create: if signedIn() && request.resource.data.passengerId == request.auth.uid
         && request.resource.data.bookingId is string && request.resource.data.driverId is string
         && ratingId == request.resource.data.bookingId
@@ -384,7 +385,16 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId)).data.passengerId == request.auth.uid
         && get(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId)).data.driverId == request.resource.data.driverId
         && get(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId)).data.status == 'completed'
-        && request.resource.data.stars is number && request.resource.data.stars >= 1 && request.resource.data.stars <= 5;
+        && request.resource.data.stars is number && request.resource.data.stars >= 1 && request.resource.data.stars <= 5
+      // Delivery rating: keyed by delivery, delivery must be delivered to this passenger by this courier.
+      || (signedIn() && request.resource.data.passengerId == request.auth.uid
+        && request.resource.data.deliveryId is string && request.resource.data.driverId is string
+        && ratingId == request.resource.data.deliveryId
+        && exists(/databases/$(database)/documents/deliveries/$(request.resource.data.deliveryId))
+        && get(/databases/$(database)/documents/deliveries/$(request.resource.data.deliveryId)).data.passengerId == request.auth.uid
+        && get(/databases/$(database)/documents/deliveries/$(request.resource.data.deliveryId)).data.driverId == request.resource.data.driverId
+        && get(/databases/$(database)/documents/deliveries/$(request.resource.data.deliveryId)).data.status == 'delivered'
+        && request.resource.data.stars is number && request.resource.data.stars >= 1 && request.resource.data.stars <= 5);
       allow read: if isAdmin() || (signedIn() && (resource.data.passengerId == request.auth.uid || resource.data.driverId == request.auth.uid));
       allow write: if isAdmin();
     }

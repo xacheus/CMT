@@ -162,3 +162,30 @@ Tests/docs: `tests/geo.test.js` (new), `tests/money.test.js`,
 
 Nothing above is claimed operational until your credentials, permissions and
 real deployment tests confirm it.
+
+---
+
+## Round 2 addendum — mobile navigation, Places autocomplete, Brevo diagnostics
+
+### 1–4. Brevo INTERNAL: deeper hardening (still requires owner credentials to fully verify)
+The deployed app reportedly still shows INTERNAL. Code-level escape hatches were closed: secret/param `.value()` reads that throw when a secret is unbound are now caught (`paramValue`, `functions/emailService.js`; same in `otpService.hashCode`) and surface as the typed configuration errors from round 1 instead of escaping as a bare INTERNAL. A new **admin-only `brevoConfigStatus` callable** reports presence (never values) of `BREVO_API_KEY`, `BREVO_SENDER_EMAIL` and `CMT_OTP_PEPPER`, shown in Admin → Security via "Check email configuration" — this identifies the exact missing piece on the live deployment without server-log access. **A real Brevo delivery still cannot be tested from this sandbox** (no credentials; outbound network restricted): owner must set the secrets/sender (`scripts/setup-brevo.sh`), verify the sender in Brevo, redeploy Functions, then use the diagnostics panel + test-email button + a real OTP signup. The frontend never reports success unless the backend confirms it.
+
+### 5–9. Google Maps, Chama search, GPS, routes
+- Places autocomplete rebuilt (`PlaceSearch.jsx` + `placePredictions`/`placeDetails` in `maps.js`): Google Places predictions with Chama location bias, `country: zm` restriction and session tokens when a key is configured; OpenStreetMap fallback otherwise. Debounced suggestions, clear button, **recent places** (localStorage), and saved places (existing saved-addresses flow). Manual pin remains available everywhere.
+- **Live provider test (OpenStreetMap/Nominatim, from this session):** "Kampemba, Chama" resolves to Kampemba, Chama District at **-11.1940531, 33.0943945** (OSM river feature; no settlement polygon). **"Kasangani" returns no result in OSM anywhere in Zambia** — so with the OSM fallback, Kasangani must be set by manual pin + saved place (the app says so instead of fabricating a result). Google Places may know Kasangani; that can only be checked with your `VITE_GOOGLE_MAPS_API_KEY` on the deployed site.
+- GPS accuracy (± metres) now shown for passenger pickup and delivery collection; driver distance-to-pickup ("You are about X km from the pickup") shown on trip cards and delivery requests.
+- Routing unchanged from round 1 (Google alternatives/traffic when keyed, OSRM fallback, honest `routeUnavailable`).
+
+### 10–12. Navigation, animations, wordmark
+- **Mobile bottom navigation** (`Layout.jsx` `BottomNav`, ≤1100px, safe-area aware, content padding added): passenger Home / Book (`/#book` scrolls to the booking form) / Activity / Wallet / Profile; driver Home / Requests (new `/driver/requests` page) / Trips / Earnings / Profile; delivery-category drivers get Home / Requests / **Deliveries** / Earnings / Profile; admin Dashboard / Fleet / Bookings / Payments / **More** (bottom sheet with all sections). Tabs come from Firestore role; every tab opens a real route. Desktop header is simplified (logo, notifications, account, logout).
+- **Admin desktop sidebar** (`≥1101px`, fixed left rail with all sections incl. new **Live fleet map** `/admin/fleet`); header link bar hidden for admins on desktop.
+- **Animations (CSS only, no new dependencies):** page rise, modal entrance, More-sheet slide, notification entrance, feature-card hover, button press feedback, active-tab indicator transition. `@media (prefers-reduced-motion: reduce)` disables them.
+- Wordmark: unchanged from round 1 (transparent SVG lockups, favicons, app icons, manifest).
+
+### 13–16. Workflows & tests (round 2 changes)
+- Delivery: parcel **category + size** fields (form → Firestore, with matching `firestore.rules` keys) and **courier ratings** after delivery (UI + rules allowing delivery-keyed ratings + aggregate trigger in `functions/index.js`). Rules emulator tests could not run in this sandbox (no Firebase CLI) — deploy rules with the frontend.
+- Automated: frontend 15/15, functions **17/17** (new admin-only config-status test), production build passes. Live end-to-end workflows still require the deployed Firebase project + test accounts.
+- **Still not implemented (no fake UI added):** scheduled rides, multi-stop routing, trip sharing, referral codes. These need product decisions (lock/matching semantics for scheduled rides; fare rules for multi-stop) and are listed as remaining scope, not claimed done.
+
+### 17. Round-2 modified files
+`functions/emailService.js`, `functions/emailFunctions.js`, `functions/otpService.js`, `functions/index.js`, `functions/test/emailServices.test.js`, `src/lib/email.js`, `src/lib/maps.js`, `src/lib/trips.js`, `src/components/PlaceSearch.jsx`, `src/components/Layout.jsx`, `src/pages/Passenger.jsx`, `src/pages/Delivery.jsx`, `src/pages/Driver.jsx`, `src/pages/Admin.jsx`, `src/pages/Account.jsx`, `src/main.jsx`, `src/styles.css`, `firestore.rules`, `SYSTEM_REPAIR_REPORT.md`.

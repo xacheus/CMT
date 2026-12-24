@@ -11,6 +11,24 @@ const BREVO_ENDPOINT = "https://api.brevo.com/v3/smtp/email";
 
 function db() { return admin.firestore(); }
 
+/** Secret/param reads must never throw past the typed-error layer: an unbound
+ *  secret raises its own error, which previously escaped as a bare INTERNAL. */
+function paramValue(param) {
+  try { return param.value() || ""; } catch { return ""; }
+}
+
+/** Admin-visible configuration status (presence only — never secret values).
+ *  Lets the owner diagnose "is the key/sender/pepper actually deployed?"
+ *  from the dashboard instead of guessing from a generic error. */
+function brevoConfigStatus() {
+  return {
+    apiKeyConfigured: Boolean(paramValue(brevoApiKey)),
+    senderEmailConfigured: Boolean(paramValue(brevoSenderEmail)),
+    senderEmail: paramValue(brevoSenderEmail) || null,
+    senderName: paramValue(brevoSenderName) || "CMT — Chama Mobility Transport",
+  };
+}
+
 function safeError(error) {
   return String(error?.message || error || "Unknown email delivery error").slice(0, 500);
 }
@@ -56,9 +74,9 @@ async function sendBrevoEmail({ to, subject, html, text, userId = null, template
 
   let result;
   try {
-    const apiKey = brevoApiKey.value();
-    const senderEmail = brevoSenderEmail.value();
-    const senderName = brevoSenderName.value() || "CMT — Chama Mobility Transport";
+    const apiKey = paramValue(brevoApiKey);
+    const senderEmail = paramValue(brevoSenderEmail);
+    const senderName = paramValue(brevoSenderName) || "CMT — Chama Mobility Transport";
     if (!apiKey || !senderEmail) {
       throw new BrevoError(
         `Brevo is not configured on the deployed Functions (${!apiKey ? "BREVO_API_KEY secret missing" : "BREVO_SENDER_EMAIL missing"}). Run scripts/setup-brevo.sh and redeploy Functions.`,
@@ -165,4 +183,4 @@ async function sendOtpEmail({ uid, email, purpose, code, name = "" }) {
   });
 }
 
-module.exports = { brevoSecrets, sendBrevoEmail, sendUserEmail, sendOtpEmail, safeError, BrevoError };
+module.exports = { brevoSecrets, sendBrevoEmail, sendUserEmail, sendOtpEmail, safeError, BrevoError, brevoConfigStatus };

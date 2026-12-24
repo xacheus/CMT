@@ -289,8 +289,14 @@ exports.onDeliveryUpdated = onDocumentUpdated("deliveries/{deliveryId}", async (
 });
 exports.onRatingCreated = onDocumentCreated("ratings/{ratingId}", async (event) => {
   const rating = event.data.data();
-  const booking = await db.doc(`bookings/${rating.bookingId}`).get();
-  if (!booking.exists || booking.data().status !== "completed" || booking.data().passengerId !== rating.passengerId || booking.data().driverId !== rating.driverId) return;
+  // Ride ratings reference a completed booking; delivery ratings (bookingId
+  // absent) reference a delivered delivery. Both update the same driver
+  // aggregate, and only for the passenger/driver pair on the job itself.
+  const job = rating.deliveryId
+    ? await db.doc(`deliveries/${rating.deliveryId}`).get()
+    : rating.bookingId ? await db.doc(`bookings/${rating.bookingId}`).get() : null;
+  const jobOkStatus = rating.deliveryId ? "delivered" : "completed";
+  if (!job?.exists || job.data().status !== jobOkStatus || job.data().passengerId !== rating.passengerId || job.data().driverId !== rating.driverId) return;
   const driverRef = db.doc(`drivers/${rating.driverId}`);
   await db.runTransaction(async (tx) => {
     const driver = await tx.get(driverRef); if (!driver.exists) return;

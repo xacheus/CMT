@@ -118,6 +118,7 @@ function loadEmailFunctions(database, overrides = {}) {
     normalizeEmail: (value) => String(value || "").trim().toLowerCase(),
     validEmail: (value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value || "").trim().toLowerCase()),
     issueOtp: async () => {},
+    pepperConfigured: () => true,
     validateOtp: async () => ({ ok: true }),
     ...overrides,
   };
@@ -130,6 +131,7 @@ function loadEmailFunctions(database, overrides = {}) {
       brevoSecrets: [],
       sendUserEmail: async () => ({ skipped: true }),
       sendBrevoEmail: async () => ({ deliveryId: "delivery-test" }),
+      brevoConfigStatus: () => ({ apiKeyConfigured: true, senderEmailConfigured: true, senderEmail: "notifications@cmt.example", senderName: "CMT — Chama Mobility Transport" }),
       safeError: (error) => String(error?.message || error),
     },
     "./otpService": otp,
@@ -286,6 +288,7 @@ test("Brevo test email is admin-only and sends through the configured sender pip
       normalizeEmail: (email) => String(email || "").trim().toLowerCase(),
       validEmail: (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || "").trim().toLowerCase()),
       issueOtp: async () => {},
+    pepperConfigured: () => true,
       validateOtp: async () => {},
     },
     "./emailTemplates": {
@@ -505,4 +508,19 @@ test("Brevo configuration failures surface as actionable errors, never bare INTE
     assert.equal(database.documents.get("users/u1").emailVerified, undefined);
     assert.equal(database.documents.get("users/u1").emailVerificationStatus, undefined);
   }
+});
+
+test("brevoConfigStatus is admin-only and reports presence without secret values", async () => {
+  const database = new FakeFirestore();
+  database.documents.set("users/admin1", { uid: "admin1", email: "admin@example.com", status: "active", role: "admin" });
+  database.documents.set("users/u1", { uid: "u1", email: "user@example.com", status: "active", role: "user" });
+  const { functions, authState } = loadEmailFunctions(database);
+  authState.users.set("admin1", { uid: "admin1", email: "admin@example.com" });
+  authState.users.set("u1", { uid: "u1", email: "user@example.com" });
+  const status = await functions.brevoConfigStatus({ auth: { uid: "admin1" }, data: {} });
+  assert.equal(status.apiKeyConfigured, true);
+  assert.equal(status.senderEmail, "notifications@cmt.example");
+  assert.equal(status.pepperConfigured, true);
+  assert.equal(JSON.stringify(status).includes("api-key-value"), false);
+  await assert.rejects(functions.brevoConfigStatus({ auth: { uid: "u1" }, data: {} }), (error) => error.code === "permission-denied");
 });

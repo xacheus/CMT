@@ -57,6 +57,7 @@ export async function cancelRide(db, { user, bookingId, expectedFee }) {
 }
 
 export async function createDelivery(db, { user, profile, collectionPoint, destination, collectionName = "", destinationName = "", parcel, route, shownAmount, paymentMethod, reference = "", photo = {}, proof = {} }) {
+  const parcelCategory = parcel.category || "general", parcelSize = parcel.size || "medium";
   const deliveryRef = doc(collection(db, "deliveries")), lockRef = doc(db, "delivery_locks", user.uid), paymentRef = doc(collection(db, "payments"));
   const ref = genRef("DLV"), pin = genPin();
   const { quote } = await freshQuote(db, "delivery", collectionPoint, destination, route, shownAmount);
@@ -66,7 +67,7 @@ export async function createDelivery(db, { user, profile, collectionPoint, desti
     tx.set(deliveryRef, {
       ref, passengerId: user.uid, passengerName: profile?.fullName || "", passengerPhone: profile?.phone || "",
       collectionPoint, destination, collectionName, destinationName, parcelDescription: parcel.description,
-      recipientName: parcel.recipientName, recipientPhone: parcel.recipientPhone, recipientWeight: parcel.weight || "",
+      recipientName: parcel.recipientName, recipientPhone: parcel.recipientPhone, recipientWeight: parcel.weight || "", parcelCategory, parcelSize,
       parcelPhotoUrl: photo.url || "", parcelPhotoPublicId: photo.publicId || "", pin: null,
       distanceKm: quote.km, etaMinutes: quote.mins, price: quote.amount, commission: quote.commission,
       status: "pending", driverId: null, driverName: "", paymentMethod, paymentReference: reference,
