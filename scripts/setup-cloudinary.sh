@@ -4,7 +4,9 @@
 # The cloud NAME (hpxm6znp) is public: it also goes on Vercel as
 # VITE_CLOUDINARY_CLOUD_NAME. The API key/secret are backend-only: they are
 # set here as Firebase secrets for the cmtCloudinarySign function and must
-# never go on Vercel, into the frontend bundle, into Git, or into chat.
+# never go into the frontend bundle (no VITE_ prefix), into Git, or into chat.
+# (Alternative signer: the same pair as server-only, unprefixed variables
+# on Vercel for api/cloudinary-sign.js — see .env.example section 2a.)
 # (A single CLOUDINARY_URL=cloudinary://key:secret@cloud env var on the
 # function is also parsed as a fallback — see functions/index.js.)
 #
@@ -79,7 +81,7 @@ if [ "$CHECK_ONLY" = 1 ]; then
     echo "SKIP    remote secret check (Firebase CLI missing or not logged in — run: firebase login)"
   fi
   if [ "$status" = 0 ]; then
-    echo "Next: firebase deploy --only functions, set the two VITE_ vars on Vercel, redeploy Vercel, then test an upload."
+    echo "Next: firebase deploy --only functions, set the two VITE_ vars on Vercel, redeploy Vercel, then test an upload. (Or skip Firebase secrets and set server-only CLOUDINARY_API_KEY/CLOUDINARY_API_SECRET on Vercel for api/cloudinary-sign.js.)"
   fi
   exit "$status"
 fi
@@ -102,7 +104,7 @@ echo "Cloudinary setup — Firebase project: $PROJECT"
 echo "  CLOUDINARY_CLOUD_NAME = $CLOUD_NAME_DEFAULT -> Secret Manager (also public VITE_ var)"
 echo "  CLOUDINARY_API_KEY    = $(mask "$CLOUDINARY_API_KEY") -> Secret Manager"
 echo "  CLOUDINARY_API_SECRET = $(mask "$CLOUDINARY_API_SECRET") -> Secret Manager"
-echo "Key/secret are backend-only: never on Vercel or in the frontend bundle."
+echo "Key/secret are backend-only: never in the frontend bundle (no VITE_ prefix)."
 
 if [ "$DRY_RUN" = 1 ]; then
   echo "[dry-run] Would run:"

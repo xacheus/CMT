@@ -28,20 +28,34 @@ const { FieldValue } = admin.firestore;
  * parsed fallback. Called per-request so config reads bound secret values.
  */
 function cloudinaryCredentials() {
-  let apiKey = cloudinaryApiKey.value() || process.env.CLOUDINARY_API_KEY || "";
-  let apiSecret = cloudinaryApiSecret.value() || process.env.CLOUDINARY_API_SECRET || "";
-  let cloudName = cloudinaryCloudName.value() || process.env.CLOUDINARY_CLOUD_NAME || "";
+  // Trim every source: secrets/values pasted into a dashboard frequently
+  // carry a trailing newline or surrounding quotes, which would otherwise
+  // make Cloudinary reject an otherwise-correct signature.
+  const cleanValue = (value) => {
+    let v = String(value || "").trim();
+    if (v.length >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) {
+      v = v.slice(1, -1).trim();
+    }
+    return v;
+  };
+  let apiKey = cleanValue(cloudinaryApiKey.value()) || cleanValue(process.env.CLOUDINARY_API_KEY);
+  let apiSecret = cleanValue(cloudinaryApiSecret.value()) || cleanValue(process.env.CLOUDINARY_API_SECRET);
+  let cloudName = cleanValue(cloudinaryCloudName.value()) || cleanValue(process.env.CLOUDINARY_CLOUD_NAME);
   if (process.env.CLOUDINARY_URL) {
     try {
-      const parsed = new URL(process.env.CLOUDINARY_URL);
-      apiKey = apiKey || decodeURIComponent(parsed.username || "");
-      apiSecret = apiSecret || decodeURIComponent(parsed.password || "");
-      cloudName = cloudName || parsed.host || "";
+      const parsed = new URL(cleanValue(process.env.CLOUDINARY_URL));
+      apiKey = apiKey || cleanValue(decodeURIComponent(parsed.username || ""));
+      apiSecret = apiSecret || cleanValue(decodeURIComponent(parsed.password || ""));
+      cloudName = cloudName || cleanValue(parsed.host || "");
     } catch { /* malformed CLOUDINARY_URL: fall through to missing-config handling */ }
   }
-  const ready = Boolean(apiKey && apiSecret && cloudName);
+  const missing = [];
+  if (!apiKey) missing.push("CLOUDINARY_API_KEY");
+  if (!apiSecret) missing.push("CLOUDINARY_API_SECRET");
+  if (!cloudName) missing.push("CLOUDINARY_CLOUD_NAME");
+  const ready = missing.length === 0;
   if (ready) cloudinary.config({ cloud_name: cloudName, api_key: apiKey, api_secret: apiSecret, secure: true });
-  return { ready, apiKey, apiSecret, cloudName };
+  return { ready, missing, apiKey, apiSecret, cloudName };
 }
 
 const ACTIVE_FOLDERS = new Set(["passengers", "drivers", "vehicles", "verification", "deliveries", "payments"]);
@@ -80,7 +94,7 @@ exports.cmtCloudinarySign = onRequest({ secrets: cloudinarySecrets }, async (req
   if (cors(req, res)) return;
   try {
     const cloudinaryCreds = cloudinaryCredentials();
-    if (!cloudinaryCreds.ready) return httpError(res, 503, "Cloudinary signed uploads are not configured");
+    if (!cloudinaryCreds.ready) return httpError(res, 503, `Cloudinary signed uploads are not configured. Set ${cloudinaryCreds.missing.join(", ")} in Firebase Secret Manager (see scripts/setup-cloudinary.sh), then redeploy Functions. Variables set only on Vercel do not reach this function.`);
     const user = await requestUser(req);
     if (req.method === "POST") {
       const { folder, resourceType = "image", ownerId } = req.body || {};
