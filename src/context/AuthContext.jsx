@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { isOnline } from "../lib/network";
+import { forgetVerifiedProfile, hasSignedInHint, readVerifiedProfile, rememberVerifiedProfile, setSignedInHint } from "../lib/offlineProfile";
 
 const Ctx = createContext(null);
 export const useAuth = () => useContext(Ctx);
@@ -7,23 +8,7 @@ export const PROFILE_VERIFICATION_TIMEOUT_MS = 10000;
 const VALID_ROLES = new Set(["user", "driver", "admin"]);
 const PROFILE_ERROR = "We could not verify your CMT profile just now. Please try again.";
 const OFFLINE_PROFILE = "We could not verify your CMT profile just now. Please try again in a moment.";
-
-/**
- * A local, non-sensitive hint that this device has signed in before. It is
- * never used for authorisation — only to decide whether a returning visitor
- * should see the verification screen (yes) or the landing page immediately
- * (no). The role always comes from a fresh server snapshot.
- */
-const HINT_KEY = "cmt:signed-in";
-export function hasSignedInHint() {
-  try { return localStorage.getItem(HINT_KEY) === "1"; } catch { return false; }
-}
-function setSignedInHint(value) {
-  try {
-    if (value) localStorage.setItem(HINT_KEY, "1");
-    else localStorage.removeItem(HINT_KEY);
-  } catch { /* private mode: the hint simply does not persist */ }
-}
+const ADMIN_OFFLINE = "Administrator tools need a fresh CMT verification. Please try again in a moment.";
 
 export function AuthLoading({ label = "Verifying your account", message = "CMT is checking your secure account. This will finish or show a retry option shortly." }) {
   return <div className="center" role="status"><div className="card auth-state-card"><div className="spinner" aria-hidden="true" /><h2>{label}</h2><p className="muted">{message}</p></div></div>;
@@ -41,13 +26,15 @@ export function ProfileUnavailable({ message }) {
 
 /**
  * Authentication and profile state are deliberately separate. A cached
- * snapshot can make the header render, but it is never proof of a current
- * role. Only a fresh server snapshot can make protected content available.
+ * snapshot can keep the header and personal pages readable while service is
+ * down, but it is never proof of a current role for privileged operations.
+ * Only a fresh server snapshot can grant a live or administrator session.
  */
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [profileReady, setProfileReady] = useState(false);
+  const [offlineMode, setOfflineMode] = useState(false);
   const [loading, setLoading] = useState(true);
   const [profileError, setProfileError] = useState(null);
   const [hint, setHint] = useState(hasSignedInHint);
@@ -73,9 +60,24 @@ export function AuthProvider({ children }) {
     clearVerificationTimer();
     setLoading(false);
     setProfileReady(false);
+    setOfflineMode(false);
     setProfile(null);
     // Never surface provider or SDK wording to the customer.
     setProfileError(message || PROFILE_ERROR);
+  }, [clearVerificationTimer, isCurrent]);
+
+  /** Use the last verified profile for read-only browsing when service is down. */
+  const applyCachedProfile = useCallback((u, version) => {
+    if (!isCurrent(u, version)) return false;
+    const cached = readVerifiedProfile(u.uid);
+    if (!cached) return false;
+    clearVerificationTimer();
+    setLoading(false);
+    setProfileReady(true);
+    setOfflineMode(true);
+    setProfileError(null);
+    setProfile(cached);
+    return true;
   }, [clearVerificationTimer, isCurrent]);
 
   const applyServerProfile = useCallback((u, snap, version) => {
@@ -83,6 +85,7 @@ export function AuthProvider({ children }) {
     clearVerificationTimer();
     setLoading(false);
     setProfileReady(true);
+    setOfflineMode(false);
     setProfileError(null);
     if (!snap.exists()) {
       setProfile(null);
@@ -96,6 +99,7 @@ export function AuthProvider({ children }) {
       return;
     }
     setProfile({ id: snap.id, ...data });
+    rememberVerifiedProfile(u.uid, data);
     try { localStorage.setItem("cmt:role", data.role); } catch { /* the hint is optional */ }
   }, [clearVerificationTimer, isCurrent]);
 
@@ -103,22 +107,24 @@ export function AuthProvider({ children }) {
     if (!isCurrent(u, version) || verificationTimer.current) return;
     verificationTimer.current = setTimeout(() => {
       verificationTimer.current = null;
+      if (!isOnline() && applyCachedProfile(u, version)) return;
       failProfile(u, version, isOnline() ? PROFILE_ERROR : OFFLINE_PROFILE);
     }, PROFILE_VERIFICATION_TIMEOUT_MS);
-  }, [failProfile, isCurrent]);
+  }, [applyCachedProfile, failProfile, isCurrent]);
 
   const refreshProfile = useCallback(async () => {
     const u = authRef.current?.currentUser;
     if (!u) return;
     const version = authVersion.current;
     if (!isOnline()) {
-      failProfile(u, version, OFFLINE_PROFILE);
+      if (!applyCachedProfile(u, version)) failProfile(u, version, OFFLINE_PROFILE);
       return;
     }
     clearVerificationTimer();
     // Do not leave a previously verified role visible while re-verifying it.
     setProfile(null);
     setProfileReady(false);
+    setOfflineMode(false);
     setProfileError(null);
     setLoading(true);
     scheduleVerificationTimeout(u, version);
@@ -132,11 +138,12 @@ export function AuthProvider({ children }) {
       const snap = await Promise.race([request, timeout]);
       if (isCurrent(u, version)) applyServerProfile(u, snap, version);
     } catch (error) {
+      if (!isOnline() && applyCachedProfile(u, version)) return;
       failProfile(u, version, isOnline() ? PROFILE_ERROR : OFFLINE_PROFILE);
     } finally {
       if (requestTimer) clearTimeout(requestTimer);
     }
-  }, [applyServerProfile, clearVerificationTimer, failProfile, isCurrent, scheduleVerificationTimeout]);
+  }, [applyCachedProfile, applyServerProfile, clearVerificationTimer, failProfile, isCurrent, scheduleVerificationTimeout]);
 
   useEffect(() => {
     mounted.current = true;
@@ -170,28 +177,38 @@ export function AuthProvider({ children }) {
         setUser(u);
         setProfile(null);
         setProfileReady(false);
+        setOfflineMode(false);
         setProfileError(null);
         rememberHint(Boolean(u));
         if (!u) { setLoading(false); return; }
 
         setLoading(true);
-        scheduleVerificationTimeout(u, version);
+        // A returning signed-in account sees its saved details right away
+        // while the live profile listener waits to reconnect.
+        if (!isOnline() && applyCachedProfile(u, version)) {
+          // Listener still starts below so access refreshes on reconnect.
+        } else {
+          scheduleVerificationTimeout(u, version);
+        }
         import("../lib/firestore.js").then(({ db, doc, onSnapshot }) => {
           if (!isCurrent(u, version)) return;
           unsubProfile = onSnapshot(doc(db, "users", u.uid), { includeMetadataChanges: true }, (snap) => {
             if (!isCurrent(u, version)) return;
             if (snap.metadata?.fromCache || snap.metadata?.hasPendingWrites) {
               // Cached/local-write roles are not proof of current authorization.
-              if (!isOnline()) failProfile(u, version, OFFLINE_PROFILE);
-              else if (!receivedServerSnapshot) scheduleVerificationTimeout(u, version);
+              if (!isOnline()) {
+                if (!applyCachedProfile(u, version)) failProfile(u, version, OFFLINE_PROFILE);
+              } else if (!receivedServerSnapshot) scheduleVerificationTimeout(u, version);
               return;
             }
             receivedServerSnapshot = true;
             applyServerProfile(u, snap, version);
           }, () => {
+            if (!isOnline() && applyCachedProfile(u, version)) return;
             failProfile(u, version, isOnline() ? PROFILE_ERROR : OFFLINE_PROFILE);
           });
         }).catch(() => {
+          if (!isOnline() && applyCachedProfile(u, version)) return;
           failProfile(u, version, isOnline() ? PROFILE_ERROR : OFFLINE_PROFILE);
         });
       }, () => {
@@ -201,6 +218,7 @@ export function AuthProvider({ children }) {
         setUser(null);
         setProfile(null);
         setProfileReady(false);
+        setOfflineMode(false);
         setLoading(false);
         setProfileError("Sign-in could not be verified. Please try again.");
       });
@@ -210,7 +228,7 @@ export function AuthProvider({ children }) {
     const refreshOnReconnect = () => { if (authRef.current?.currentUser) refreshProfile(); };
     const handleOffline = () => {
       const u = authRef.current?.currentUser;
-      if (u) failProfile(u, authVersion.current, OFFLINE_PROFILE);
+      if (u && !applyCachedProfile(u, authVersion.current)) failProfile(u, authVersion.current, OFFLINE_PROFILE);
     };
     if (typeof window !== "undefined") {
       window.addEventListener("online", refreshOnReconnect);
@@ -228,7 +246,7 @@ export function AuthProvider({ children }) {
         window.removeEventListener("offline", handleOffline);
       }
     };
-  }, [applyServerProfile, clearVerificationTimer, failProfile, refreshProfile, scheduleVerificationTimeout, isCurrent, rememberHint]);
+  }, [applyCachedProfile, applyServerProfile, clearVerificationTimer, failProfile, refreshProfile, scheduleVerificationTimeout, isCurrent, rememberHint]);
 
   const role = profile?.role || null;
   const status = profile?.status || null;
@@ -236,17 +254,20 @@ export function AuthProvider({ children }) {
   const logout = useCallback(async () => {
     setSignedInHint(false);
     setHint(false);
+    forgetVerifiedProfile();
+    import("../lib/offlinePlaces.js").then((m) => m.clearLocalPlaces()).catch(() => {});
     try { localStorage.removeItem("cmt:role"); } catch { /* optional hint */ }
     await import("../lib/firebaseApp.js").then((m) => m.signOutCurrentUser()).catch(() => {});
   }, []);
 
-  return <Ctx.Provider value={{ user, profile, profileReady, role, status, isActive, loading, profileError, refreshProfile, logout, hasHint: hint }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ user, profile, profileReady, offlineMode, verified: profileReady && !offlineMode, role, status, isActive, loading, profileError, refreshProfile, logout, hasHint: hint }}>{children}</Ctx.Provider>;
 }
 
 /** Route guard: requires auth + a specific role + active status. */
 export function RequireRole({ roles, children }) {
-  const { user, role, status, isActive, loading, profileError, profileReady } = useAuth();
+  const { user, role, status, isActive, loading, profileError, profileReady, offlineMode } = useAuth();
   if (loading || (user && !profileReady && !profileError)) return <AuthLoading />;
+  if (offlineMode && roles.includes("admin")) return <ProfileUnavailable message={ADMIN_OFFLINE} />;
   if (profileError) return <ProfileUnavailable message={profileError} />;
   if (!user) return <AuthGate />;
   if (!isActive) return <div className="center"><div className="card auth-state-card"><h2>Account access unavailable</h2><p className="muted">Your CMT account status is <b>{status || "unknown"}</b>. Contact CMT support if you believe this is a mistake.</p></div></div>;

@@ -4,18 +4,7 @@ import { placeDetails, placePredictions } from "../lib/maps";
 import { useLowData } from "../lib/network";
 import { ErrorBox, Spinner } from "./ui";
 import { userMessage } from "../lib/errors.js";
-
-const RECENTS_KEY = "cmt:recent-places:v1";
-
-function readRecents() {
-  try { return JSON.parse(localStorage.getItem(RECENTS_KEY) || "[]").filter((p) => p && p.name && Number.isFinite(p.lat)); } catch { return []; }
-}
-function saveRecent(place) {
-  try {
-    const recents = [place, ...readRecents().filter((p) => !(p.lat === place.lat && p.lng === place.lng))].slice(0, 6);
-    localStorage.setItem(RECENTS_KEY, JSON.stringify(recents));
-  } catch { /* private mode: recents are best-effort */ }
-}
+import { readRecents, saveRecent } from "../lib/offlinePlaces";
 
 /**
  * Location search with live suggestions (Google Places predictions biased to

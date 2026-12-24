@@ -2,6 +2,7 @@ import { GOOGLE_MAPS_KEY } from "./env.js";
 import { haversineKm } from "./domain";
 import { CHAMA_TOWN, nominatimViewbox } from "./geo";
 import { createCachedRequest } from "./cache";
+import { readCachedRoute, saveCachedRoute, searchLocalPlaces } from "./offlinePlaces";
 import { isLowData, isOnline } from "./network";
 
 let googlePromise = null;
@@ -10,7 +11,7 @@ const routeRequest = createCachedRequest(10 * 60 * 1000, 40);
 
 export function loadGoogleMaps() {
   if (window.google?.maps?.places) return Promise.resolve(window.google.maps);
-  if (!GOOGLE_MAPS_KEY) return Promise.reject(new Error("Map search is not available right now. Tap the map to set the location instead."));
+  if (!GOOGLE_MAPS_KEY || !isOnline()) return Promise.reject(new Error("Map search is not available right now. Tap the map to set the location instead."));
   if (!googlePromise) googlePromise = new Promise((resolve, reject) => {
     const existing = document.getElementById("cmt-google-maps");
     const script = existing || document.createElement("script");
@@ -72,7 +73,11 @@ async function searchUncached(q) {
   if (GOOGLE_MAPS_KEY) {
     try { return await googlePlaceSearch(q); } catch { /* use the lighter OSM provider as a fallback */ }
   }
-  if (!isOnline()) throw new Error("Place search is unavailable right now. Please try again in a moment.");
+  if (!isOnline()) {
+    const local = searchLocalPlaces(q);
+    if (local.length) return local;
+    throw new Error("Place search is unavailable right now. Please try again in a moment.");
+  }
   // Zambia-only results, soft-biased toward Chama town: a search for
   // "Chama Market" must not return a same-named place in another country.
   const limit = isLowData() ? 3 : 6;
@@ -205,8 +210,14 @@ const pointKey = (p) => `${Number(p.lat).toFixed(5)},${Number(p.lng).toFixed(5)}
 export async function calculateRoute(origin, destination) {
   const lowData = isLowData();
   const key = `${lowData ? "low" : "full"}:${pointKey(origin)}:${pointKey(destination)}`;
+  if (!isOnline()) {
+    const saved = readCachedRoute(origin, destination);
+    if (saved) return saved;
+  }
   try {
-    return await routeRequest(key, () => routeUncached(origin, destination, lowData));
+    const route = await routeRequest(key, () => routeUncached(origin, destination, lowData));
+    if (!route.routeUnavailable) saveCachedRoute(origin, destination, route);
+    return route;
   } catch {
     const km = haversineKm(origin, destination);
     return { points: [origin, destination], distanceKm: km, durationMinutes: Math.max(5, (km / 30) * 60), source: "No road route found — straight-line estimate only", routeUnavailable: true, alternatives: [] };

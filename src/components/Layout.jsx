@@ -7,6 +7,7 @@ import { dataSaverState, isLowData, setDataSaverOverride, watchDataSaver } from 
 import ConnectionStatus from "./ConnectionStatus";
 import PageErrorBoundary from "./PageErrorBoundary";
 import { prefetchLikelyRoutes, prefetchRoute } from "../lib/prefetch.js";
+import { warmOfflineCache } from "../lib/offlineWarm";
 
 /**
  * Warm the chunk behind a nav link when the pointer hovers it or the
@@ -135,8 +136,14 @@ export function Shell() {
   const location = useLocation();
   const { user, role } = useAuth();
   const isAdmin = role === "admin";
-  // Warm the tabs this role opens most, once, after the page is interactive.
-  useEffect(() => { if (user && role) prefetchLikelyRoutes(role); }, [user, role]);
+  // Warm the tabs this role opens most and fill the on-device data cache
+  // needed for offline browsing, once the page is interactive.
+  useEffect(() => {
+    if (user && role) {
+      prefetchLikelyRoutes(role);
+      warmOfflineCache(user.uid, role);
+    }
+  }, [user?.uid, role]);
   return <div className={isAdmin ? "shell shell-admin" : "shell"}>
     <Header />{isAdmin && <AdminSidebar />}<ConnectionStatus />
     <main className={user ? "main has-bottom-nav" : "main"}><PageErrorBoundary key={location.pathname}><Suspense fallback={<AuthLoading label="Loading page…" message="The requested page is loading. Your navigation will remain available." />}><Outlet /></Suspense></PageErrorBoundary></main>

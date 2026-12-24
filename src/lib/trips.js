@@ -2,6 +2,13 @@
 // database, so tests/firestore.test.js runs exactly this code against firestore.rules.
 import { addDoc, collection, doc, getDocFromServer, getDocsFromServer, query, runTransaction, serverTimestamp, where, writeBatch } from "firebase/firestore";
 import { cancellationCharge, driverBalance, feeTerms, PASSENGER_CANCELLABLE, priceFor, quoteTrip, rideTotal, walletEffect } from "./money.js";
+import { isOnline } from "./network.js";
+import { SERVICE_UNAVAILABLE } from "./offlineQueue.js";
+
+/** Booking, trip-state and money writes always need a live service. */
+function assertLiveService() {
+  if (!isOnline()) throw new Error(SERVICE_UNAVAILABLE);
+}
 
 export const genRef = (p) => `${p}-${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
 export const genPin = () => String(Math.floor(1000 + Math.random() * 9000));
@@ -19,6 +26,7 @@ async function freshQuote(db, category, from, to, route, shownAmount) {
 }
 
 export async function createRide(db, { user, profile, category, pickup, destination, destinationName = "", route, shownAmount, paymentMethod }) {
+  assertLiveService();
   const bookingRef = doc(collection(db, "bookings")), lockRef = doc(db, "booking_locks", user.uid);
   const ref = genRef("CMT"), pin = genPin();
   // A per-user lock makes double taps safe. It also remembers an unpaid
@@ -44,6 +52,7 @@ export async function createRide(db, { user, profile, category, pickup, destinat
 
 /** Passenger cancellation. Returns the fee that will be added to their next ride (0 when free). */
 export async function cancelRide(db, { user, bookingId, expectedFee }) {
+  assertLiveService();
   return runTransaction(db, async (tx) => {
     const ref = doc(db, "bookings", bookingId), snap = await tx.get(ref);
     const lockRef = doc(db, "booking_locks", user.uid), lock = await tx.get(lockRef);
@@ -57,6 +66,7 @@ export async function cancelRide(db, { user, bookingId, expectedFee }) {
 }
 
 export async function createDelivery(db, { user, profile, collectionPoint, destination, collectionName = "", destinationName = "", parcel, route, shownAmount, paymentMethod, reference = "", photo = {}, proof = {} }) {
+  assertLiveService();
   const parcelCategory = parcel.category || "general", parcelSize = parcel.size || "medium";
   const deliveryRef = doc(collection(db, "deliveries")), lockRef = doc(db, "delivery_locks", user.uid), paymentRef = doc(collection(db, "payments"));
   const ref = genRef("DLV"), pin = genPin();
@@ -82,6 +92,7 @@ export async function createDelivery(db, { user, profile, collectionPoint, desti
 }
 
 export async function cancelDelivery(db, { user, deliveryId }) {
+  assertLiveService();
   await runTransaction(db, async (tx) => {
     const ref = doc(db, "deliveries", deliveryId), snap = await tx.get(ref);
     const lockRef = doc(db, "delivery_locks", user.uid), lock = await tx.get(lockRef);
@@ -93,6 +104,7 @@ export async function cancelDelivery(db, { user, deliveryId }) {
 
 /** Driver status change. Finishing a job also frees the customer to book again. */
 export async function transitionTrip(db, collectionName, id, from, patch) {
+  assertLiveService();
   const isRide = collectionName === "bookings", ref = doc(db, collectionName, id);
   await runTransaction(db, async (tx) => {
     const snap = await tx.get(ref);
@@ -115,6 +127,7 @@ export async function transitionTrip(db, collectionName, id, from, patch) {
 
 /** Passenger submits a payment for a ride. The amount always comes from the booking itself. */
 export async function submitRidePayment(db, { user, ride, method, reference = "", proof = {} }) {
+  assertLiveService();
   const batch = writeBatch(db);
   batch.set(doc(collection(db, "payments")), { bookingId: ride.id, ref: ride.ref, userId: user.uid, amount: rideTotal(ride), method, reference, proofUrl: proof.url || "", proofPublicId: proof.publicId || "", status: "pending", createdAt: serverTimestamp() });
   batch.update(doc(db, "bookings", ride.id), { paymentStatus: "pending", paymentMethod: method, paymentReference: reference, paymentSubmittedAt: serverTimestamp(), updatedAt: serverTimestamp() });
@@ -123,6 +136,7 @@ export async function submitRidePayment(db, { user, ride, method, reference = ""
 
 /** Customer pays for a delivery again after an administrator rejected the last payment. */
 export async function resubmitDeliveryPayment(db, { user, delivery, method, reference = "", proof = {} }) {
+  assertLiveService();
   const batch = writeBatch(db);
   batch.set(doc(collection(db, "payments")), { deliveryId: delivery.id, ref: delivery.ref, userId: user.uid, amount: delivery.price, method, reference, proofUrl: proof.url || "", proofPublicId: proof.publicId || "", status: "pending", createdAt: serverTimestamp() });
   batch.update(doc(db, "deliveries", delivery.id), { paymentStatus: "pending", paymentMethod: method, paymentReference: reference, paymentProofUrl: proof.url || "", paymentProofPublicId: proof.publicId || "", paymentSubmittedAt: serverTimestamp(), updatedAt: serverTimestamp() });
@@ -134,6 +148,7 @@ const record = (tx, db, name, data) => tx.set(doc(collection(db, name)), { ...da
 
 /** Administrator decision on a payment, including the wallet credit or debit it causes. */
 export async function reviewPayment(db, { adminUid, paymentId, decision, reason = "" }) {
+  assertLiveService();
   await runTransaction(db, async (tx) => {
     const ref = doc(db, "payments", paymentId), snap = await tx.get(ref);
     if (!snap.exists()) throw new Error("Payment not found");
@@ -163,6 +178,7 @@ export async function reviewPayment(db, { adminUid, paymentId, decision, reason 
 
 /** Refund an approved payment: trips are refunded into the wallet, top-ups are reversed out of it. */
 export async function refundPayment(db, { adminUid, paymentId }) {
+  assertLiveService();
   await runTransaction(db, async (tx) => {
     const ref = doc(db, "payments", paymentId), snap = await tx.get(ref);
     if (!snap.exists()) throw new Error("Payment not found");
@@ -183,12 +199,14 @@ export async function refundPayment(db, { adminUid, paymentId }) {
 }
 
 export async function requestWithdrawal(db, { driverId, driverName = "", amount, available }) {
+  assertLiveService();
   if (!(amount > 0) || amount > available) throw new Error(available > 0 ? `Enter an amount between K 0.01 and ${fmt(available)}` : "You have no balance available to withdraw.");
   await addDoc(collection(db, "withdrawals"), { driverId, driverName, amount, status: "pending", createdAt: serverTimestamp() });
 }
 
 /** Administrator records commission a driver paid to CMT, which raises the driver's balance. */
 export async function recordSettlement(db, { adminUid, driverId, driverName = "", amount }) {
+  assertLiveService();
   if (!(amount > 0)) throw new Error("Enter the amount the driver paid.");
   const batch = writeBatch(db), ref = doc(collection(db, "withdrawals"));
   batch.set(ref, { driverId, driverName, amount, type: "settlement", status: "approved", reviewedBy: adminUid, reviewedAt: serverTimestamp(), createdAt: serverTimestamp() });
@@ -198,6 +216,7 @@ export async function recordSettlement(db, { adminUid, driverId, driverName = ""
 
 /** Administrator removes a cancellation fee that has not been added to another ride yet. */
 export async function waiveCancellationFee(db, { adminUid, bookingId }) {
+  assertLiveService();
   await runTransaction(db, async (tx) => {
     const ref = doc(db, "bookings", bookingId), snap = await tx.get(ref);
     if (!snap.exists() || !(snap.data().cancellationFee > 0)) throw new Error("This booking has no cancellation fee.");
@@ -211,6 +230,7 @@ export async function waiveCancellationFee(db, { adminUid, bookingId }) {
 
 /** Administrator cancellation: free for the customer, and it releases their lock. */
 export async function adminCancelTrip(db, { adminUid, collectionName, id }) {
+  assertLiveService();
   const isRide = collectionName === "bookings", ref = doc(db, collectionName, id);
   await runTransaction(db, async (tx) => {
     const snap = await tx.get(ref);
@@ -234,6 +254,7 @@ export async function loadDriverBalance(db, driverId) {
 
 /** Administrator decision on a withdrawal. Approval is refused when it exceeds the driver's balance. */
 export async function reviewWithdrawal(db, { adminUid, withdrawal, decision }) {
+  assertLiveService();
   if (decision === "approved") {
     const { balance } = await loadDriverBalance(db, withdrawal.driverId);
     if (withdrawal.amount > balance + 0.005) throw new Error(`This driver's balance is ${fmt(balance)}, which does not cover ${fmt(withdrawal.amount)}.`);
