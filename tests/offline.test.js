@@ -252,3 +252,181 @@ test("the app cache arms hashed entry assets without touching private data", () 
     assert.match(swSource, /pathname\.startsWith\("\/api\/"\)/);
   });
 });
+
+test("payment settings defaults are imported where they are used (DEFAULT_PAYMENT_SETTINGS regression)", async () => {
+  // `export * from "./constants.js"` re-exports a name without binding it in
+  // domain.js, so getPaymentSettings() threw "DEFAULT_PAYMENT_SETTINGS is not
+  // defined" whenever the settings document was missing (fresh deployments).
+  const domainSource = fs.readFileSync(path.join(root, "src", "lib", "domain.js"), "utf8");
+  assert.match(
+    domainSource,
+    /import\s*\{[^}]*\bDEFAULT_PAYMENT_SETTINGS\b[^}]*\}\s*from\s*["']\.\/constants\.js["']/,
+    "domain.js must import DEFAULT_PAYMENT_SETTINGS locally, not only re-export it",
+  );
+  const { DEFAULT_PAYMENT_SETTINGS } = await import("../src/lib/constants.js");
+  assert.equal(DEFAULT_PAYMENT_SETTINGS.currency, "ZMW");
+  assert.ok(DEFAULT_PAYMENT_SETTINGS.methods.includes("cash"));
+  assert.ok(DEFAULT_PAYMENT_SETTINGS.instructions.cmt_wallet.length > 0);
+  // domain.js itself is bundler-resolved (extensionless "./firestore"), so the
+  // regression guard is the import above plus the defaults' shape here; the
+  // production build additionally proves the name is no longer a free variable.
+  assert.ok(domainSource.includes("DEFAULT_PAYMENT_SETTINGS.instructions"), "getPaymentSettings merges missing documents over the defaults");
+});
+
+test("the build-time precache manifest covers lazy route chunks and versions itself", async () => {
+  const { precacheUrlsFromAssets, precacheVersion, injectPrecacheManifest } = await import("../scripts/cmt-precache.mjs");
+  const urls = precacheUrlsFromAssets([
+    "assets/index-ABC123.js",
+    "assets/Passenger-XYZ.js",
+    "assets/Admin-QWE.css",
+    "index.html",
+    "assets/logo.png",
+    "cmt-sw.js",
+  ]);
+  assert.deepEqual(urls, ["/assets/Admin-QWE.css", "/assets/Passenger-XYZ.js", "/assets/index-ABC123.js"]);
+
+  const swSource = fs.readFileSync(path.join(root, "public", "cmt-sw.js"), "utf8");
+  const injected = injectPrecacheManifest(swSource, urls);
+  assert.ok(!injected.includes("__CMT_PRECACHE"), "both build tokens are replaced");
+  assert.match(injected, /"\/assets\/Passenger-XYZ\.js"/, "lazy route chunks are precached, not just the entry");
+  assert.notEqual(precacheVersion(urls), precacheVersion([...urls, "/assets/NewChunk-1.js"]), "a changed asset list changes the cache version");
+  assert.equal(precacheVersion(urls), precacheVersion([...urls].reverse()), "version is order-independent");
+});
+
+/** In-memory CacheStorage stand-in keyed by URL, close enough for worker tests. */
+function mockCaches() {
+  const byName = new Map();
+  const keyOf = (req) => (typeof req === "string" ? req : req.url);
+  const makeCache = (store) => ({
+    add: async (url) => { store.set(keyOf(url), new Response(`cached:${keyOf(url)}`)); },
+    match: async (req) => store.get(keyOf(req)) || null,
+    put: async (req, res) => { store.set(keyOf(req), res); },
+    keys: async () => [...store.keys()].map((url) => ({ url })),
+    delete: async (req) => store.delete(keyOf(req)),
+  });
+  const open = async (name) => {
+    if (!byName.has(name)) byName.set(name, makeCache(new Map()));
+    return byName.get(name);
+  };
+  return {
+    open,
+    match: async (req) => {
+      for (const cache of byName.values()) {
+        const hit = await cache.match(req);
+        if (hit) return hit;
+      }
+      return null;
+    },
+    keys: async () => [...byName.keys()],
+    delete: async (name) => byName.delete(name),
+    seed: async (name, url, body) => { await (await open(name)).put(url, new Response(body)); },
+  };
+}
+
+function loadWorker(source, { caches, fetchImpl } = {}) {
+  const handlers = {};
+  const sandbox = {
+    URL,
+    Response,
+    console,
+    setTimeout,
+    clearTimeout,
+    fetch: fetchImpl || (async () => { throw new Error("service unavailable"); }),
+    caches,
+    self: {
+      location: { origin: "https://cmt.example" },
+      addEventListener: (name, fn) => { handlers[name] = fn; },
+      skipWaiting: () => {},
+      clients: { claim: () => {} },
+    },
+  };
+  vm.runInNewContext(source, sandbox);
+  assert.ok(handlers.install && handlers.fetch, "worker registers install and fetch handlers");
+  return handlers;
+}
+
+const flushAsync = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+test("install precaches the build-manifest assets, including lazy chunks and the offline page", async () => {
+  const { injectPrecacheManifest } = await import("../scripts/cmt-precache.mjs");
+  const swSource = fs.readFileSync(path.join(root, "public", "cmt-sw.js"), "utf8");
+  const injected = injectPrecacheManifest(swSource, ["/assets/Passenger-XYZ.js", "/assets/Admin-QWE.css"]);
+
+  const added = new Set();
+  let installed = null;
+  const cache = {
+    add: async (url) => { added.add(url); },
+    match: async (url) => (url === "/index.html"
+      ? new Response('<script type="module" src="/assets/index-ABC.js"></script>')
+      : null),
+  };
+  const sandbox = {
+    URL,
+    Response,
+    console,
+    setTimeout,
+    clearTimeout,
+    caches: { open: async () => cache, match: async () => null, keys: async () => [] },
+    self: {
+      location: { origin: "https://cmt.example" },
+      addEventListener: (name, fn) => { if (name === "install") installed = fn; },
+      skipWaiting: () => {},
+      clients: { claim: () => {} },
+    },
+  };
+  vm.runInNewContext(injected, sandbox);
+  await new Promise((resolve) => installed({ waitUntil: resolve }));
+  assert.ok(added.has("/offline.html"), "the offline fallback page is precached");
+  assert.ok(added.has("/assets/Passenger-XYZ.js"), "lazy passenger chunk is precached from the build manifest");
+  assert.ok(added.has("/assets/Admin-QWE.css"), "lazy admin stylesheet is precached from the build manifest");
+  assert.ok(added.has("/assets/index-ABC.js"), "entry assets parsed from index.html still arm the shell");
+});
+
+test("a navigation with no cached shell falls back to the branded offline page", async () => {
+  const swSource = fs.readFileSync(path.join(root, "public", "cmt-sw.js"), "utf8");
+  const version = swSource.match(/const VERSION = "([^"]+)"/)[1];
+  const caches = mockCaches();
+  await caches.seed(version, "/offline.html", "CMT saved pages offline body");
+  const handlers = loadWorker(swSource, { caches }); // fetch rejects: service is down
+
+  let responsePromise = null;
+  handlers.fetch({
+    request: { method: "GET", mode: "navigate", url: "https://cmt.example/driver" },
+    respondWith: (promise) => { responsePromise = promise; },
+  });
+  const response = await responsePromise;
+  assert.equal(await response.text(), "CMT saved pages offline body");
+});
+
+test("previously viewed map tiles are served from the device while service is down", async () => {
+  const swSource = fs.readFileSync(path.join(root, "public", "cmt-sw.js"), "utf8");
+  const caches = mockCaches();
+  let fetches = 0;
+  const handlers = loadWorker(swSource, {
+    caches,
+    fetchImpl: async () => { fetches += 1; return new Response("tile-bytes", { status: 200 }); },
+  });
+  const tileRequest = () => ({ method: "GET", mode: "cors", url: "https://tile.openstreetmap.org/14/100/200.png" });
+  const ask = (request) => {
+    let promise = null;
+    handlers.fetch({ request, respondWith: (p) => { promise = p; } });
+    return promise;
+  };
+
+  const first = await ask(tileRequest());
+  assert.equal(await first.text(), "tile-bytes");
+  assert.equal(fetches, 1);
+  await flushAsync(); // the worker stores the tile clone asynchronously
+
+  const second = await ask(tileRequest());
+  assert.equal(await second.text(), "tile-bytes", "the saved tile is served without the network");
+  assert.equal(fetches, 1, "a cached tile is never re-fetched");
+
+  // Private cross-origin traffic is still left completely alone.
+  let otherPromise = null;
+  handlers.fetch({
+    request: { method: "GET", mode: "cors", url: "https://example.com/private.json" },
+    respondWith: (p) => { otherPromise = p; },
+  });
+  assert.equal(otherPromise, null, "other cross-origin requests are not intercepted");
+});

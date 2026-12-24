@@ -134,5 +134,25 @@ afterPaint(() => {
       if (url.includes("firebase-messaging-sw")) registration.unregister().catch(() => {});
     });
   }).catch(() => {});
+  // Ask the browser to keep the app cache and on-device data instead of
+  // evicting them under storage pressure — the difference between a saved
+  // offline app and a blank page on a low-end phone. Best-effort only.
+  try { navigator.storage?.persist?.().catch(() => {}); } catch { /* optional */ }
+  // When a newer deployment takes control of already-open tabs, reload once
+  // (visible tabs only, and never twice in quick succession) so the page
+  // cannot outlive its hashed chunks. The first install claims clients too,
+  // so only reload when a previous controller existed at page load.
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  let reloading = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadController || reloading || document.visibilityState !== "visible") return;
+    reloading = true;
+    try {
+      const last = Number(sessionStorage.getItem("cmt:sw-reloaded") || 0);
+      if (Date.now() - last < 30000) return;
+      sessionStorage.setItem("cmt:sw-reloaded", String(Date.now()));
+    } catch { /* storage unavailable: still reload below */ }
+    location.reload();
+  });
   navigator.serviceWorker.register("/cmt-sw.js", { scope: "/" }).catch(() => { /* caching is optional */ });
 });

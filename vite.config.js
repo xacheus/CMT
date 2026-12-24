@@ -1,8 +1,11 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { cmtPrecachePlugin } from './scripts/cmt-precache.mjs';
 
 export default defineConfig({
-  plugins: [react()],
+  // The precache plugin stamps every hashed chunk (including lazy routes)
+  // into the copied service worker so one online visit arms full offline use.
+  plugins: [react(), cmtPrecachePlugin()],
   server: { host: '0.0.0.0', port: 5173, allowedHosts: true },
   preview: { host: '0.0.0.0', port: 5173, allowedHosts: true },
   build: {

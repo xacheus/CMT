@@ -3,6 +3,7 @@ import { doc, getDoc, collection, query, where, getDocs, addDoc, serverTimestamp
 import { db } from "./firestore";
 import { createCachedRequest } from "./cache";
 import { DEFAULT_PRICING } from "./money";
+import { DEFAULT_PAYMENT_SETTINGS } from "./constants.js";
 import { VERIFIED_AREA } from "./locationData.js";
 import { clearDirectoryCache } from "./locations.js";
 
@@ -29,7 +30,15 @@ export const clearSettingsCache = () => { pricingRequest.clear(); paymentSetting
 export function getPaymentSettings() {
   return paymentSettingsRequest("payment_settings/default", async () => {
     const s = await getDoc(doc(db, "payment_settings", "default"));
-    return s.exists() ? s.data() : DEFAULT_PAYMENT_SETTINGS;
+    if (!s.exists()) return DEFAULT_PAYMENT_SETTINGS;
+    // A saved document may predate newer methods/instructions: fill any gaps
+    // from the defaults so callers can always read every method safely.
+    const saved = s.data() || {};
+    return {
+      ...DEFAULT_PAYMENT_SETTINGS,
+      ...saved,
+      instructions: { ...DEFAULT_PAYMENT_SETTINGS.instructions, ...(saved.instructions || {}) },
+    };
   });
 }
 export function getServiceAreas() {
