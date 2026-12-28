@@ -57,9 +57,11 @@ CMT customers must never see an internal provider's name. Public-facing copy, la
 cp .env.example .env
 npm install
 npm run dev
-npm test          # 46 tests, including the white-label, bootstrap and config guards
+npm test          # 78 tests, including the white-label, bootstrap and config guards
 npm run check:env # configuration audit (names only)
 ```
+
+Use Node 24 for the web app (see `.nvmrc` and the `engines` field in `package.json`): the Firebase 13 web SDK requires Node ≥24.12. The Cloud Functions package under `functions/` is deployed separately to the `nodejs22` runtime configured in `firebase.json`.
 
 The dev server binds to `0.0.0.0:5173` and accepts the Arena preview host. Create a production build with:
 
