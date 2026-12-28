@@ -24,7 +24,7 @@ The script inserts `BREVO_API_KEY` and a freshly generated `CMT_OTP_PEPPER` into
 
 Pepper only: `./scripts/setup-brevo.sh --pepper-only` generates and sets just `CMT_OTP_PEPPER` (no Brevo key or sender prompts). Replacing the pepper invalidates outstanding OTP codes (5-minute expiry), so users simply request new ones after rotation. Deploy Functions afterwards so they pick up the new secret version. The manual equivalent follows below.
 
-> **Do not add Brevo variables to Vercel.** CMT on Vercel is a static Vite build that only reads `VITE_*` variables, and anything `VITE_`-prefixed is baked into the public JavaScript bundle. `BREVO_API_KEY`, `CMT_OTP_PEPPER`, and `BREVO_SENDER_*` belong to the Firebase Functions environment/secrets only (see also the Vercel table in README).
+> **Do not add Brevo variables to Vercel.** Values entered only on Vercel are invisible to Cloud Functions (the two hosts share no environment), so a deployment configured solely there still reports "not configured" — mirror the *same* three values into Firebase Secret Manager / `functions/.env` and redeploy Functions (see §1). No new Brevo values are needed, only the correct location. CMT on Vercel is a static Vite build that only reads `VITE_*` variables, and anything `VITE_`-prefixed is baked into the public JavaScript bundle. `BREVO_API_KEY`, `CMT_OTP_PEPPER`, and `BREVO_SENDER_*` belong to the Firebase Functions environment/secrets only (see also the Vercel table in README).
 
 ### 1a. Brevo account, API key, and sender (Brevo dashboard)
 

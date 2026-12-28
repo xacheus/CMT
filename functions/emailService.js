@@ -11,10 +11,28 @@ const BREVO_ENDPOINT = "https://api.brevo.com/v3/smtp/email";
 
 function db() { return admin.firestore(); }
 
+/** Trim dashboard-pasted values: a trailing newline or surrounding quotes
+ *  (common when a value is copied into Secret Manager / a .env file) would
+ *  otherwise make Brevo reject an otherwise-correct key or sender. */
+function cleanValue(value) {
+  let v = String(value || "").trim();
+  if (v.length >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) v = v.slice(1, -1).trim();
+  return v;
+}
+
 /** Secret/param reads must never throw past the typed-error layer: an unbound
- *  secret raises its own error, which previously escaped as a bare INTERNAL. */
-function paramValue(param) {
-  try { return param.value() || ""; } catch { return ""; }
+ *  secret raises its own error, which previously escaped as a bare INTERNAL.
+ *  Resolution order for every Brevo value (reusing the existing names only):
+ *  Firebase Secret Manager / Functions parameter first, then the plain
+ *  Functions environment of the same name (functions/.env at deploy time,
+ *  or the emulator). Note: variables set on OTHER hosts (e.g. Vercel) are
+ *  invisible to Cloud Functions — the same values must exist here. */
+function paramValue(param, envName) {
+  try {
+    const bound = cleanValue(param.value());
+    if (bound) return bound;
+  } catch { /* unbound secret: fall through to the environment */ }
+  return envName ? cleanValue(process.env[envName]) : "";
 }
 
 /** Admin-visible configuration status (presence only — never secret values).
@@ -22,10 +40,10 @@ function paramValue(param) {
  *  from the dashboard instead of guessing from a generic error. */
 function brevoConfigStatus() {
   return {
-    apiKeyConfigured: Boolean(paramValue(brevoApiKey)),
-    senderEmailConfigured: Boolean(paramValue(brevoSenderEmail)),
-    senderEmail: paramValue(brevoSenderEmail) || null,
-    senderName: paramValue(brevoSenderName) || "CMT — Chama Mobility Transport",
+    apiKeyConfigured: Boolean(paramValue(brevoApiKey, "BREVO_API_KEY")),
+    senderEmailConfigured: Boolean(paramValue(brevoSenderEmail, "BREVO_SENDER_EMAIL")),
+    senderEmail: paramValue(brevoSenderEmail, "BREVO_SENDER_EMAIL") || null,
+    senderName: paramValue(brevoSenderName, "BREVO_SENDER_NAME") || "CMT — Chama Mobility Transport",
   };
 }
 
@@ -82,9 +100,10 @@ async function sendBrevoEmail({ to, subject, html, text, userId = null, template
 
   let result;
   try {
-    const apiKey = paramValue(brevoApiKey);
-    const senderEmail = paramValue(brevoSenderEmail);
-    const senderName = paramValue(brevoSenderName) || "CMT — Chama Mobility Transport";
+    const apiKey = paramValue(brevoApiKey, "BREVO_API_KEY");
+    const senderEmail = paramValue(brevoSenderEmail, "BREVO_SENDER_EMAIL");
+    const senderName = paramValue(brevoSenderName, "BREVO_SENDER_NAME") || "CMT — Chama Mobility Transport";
+    console.log(`CMT Brevo send attempt: template=${template} purpose=${purpose || "n/a"} apiKey=${apiKey ? "present" : "MISSING"} sender=${senderEmail ? "present" : "MISSING"} senderName="${senderName}"`);
     if (!apiKey || !senderEmail) {
       throw new BrevoError(
         `Brevo is not configured on the deployed Functions (${!apiKey ? "BREVO_API_KEY secret missing" : "BREVO_SENDER_EMAIL missing"}). Run scripts/setup-brevo.sh and redeploy Functions.`,
@@ -108,6 +127,7 @@ async function sendBrevoEmail({ to, subject, html, text, userId = null, template
         const detail = responseBody.message || "Request failed";
         const code = response.status === 401 || response.status === 403 ? "brevo_auth"
           : response.status === 400 ? "brevo_rejected" : "brevo_unavailable";
+        console.error(`CMT Brevo HTTP ${response.status} (${code}) template=${template}: ${String(detail).slice(0, 500)}`);
         throw new BrevoError(`Brevo API ${response.status}: ${detail}`, code, response.status);
       }
       return responseBody;
@@ -191,4 +211,4 @@ async function sendOtpEmail({ uid, email, purpose, code, name = "" }) {
   });
 }
 
-module.exports = { brevoSecrets, sendBrevoEmail, sendUserEmail, sendOtpEmail, safeError, BrevoError, brevoConfigStatus };
+module.exports = { brevoSecrets, sendBrevoEmail, sendUserEmail, sendOtpEmail, safeError, BrevoError, brevoConfigStatus, cleanValue };

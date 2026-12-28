@@ -7,7 +7,7 @@ import { driverBalance, driverEarning, haversineKm, rideTotal, waitingFee } from
 import { requestWithdrawal, transitionTrip } from "../lib/trips";
 import { isOnline, useLowData } from "../lib/network";
 import { SERVICE_UNAVAILABLE } from "../lib/offlineQueue";
-import { fmtDate, Badge, Empty, ErrorBox, SuccessBox, Spinner, statusTone } from "../components/ui";
+import { fmtDate, Badge, Empty, ErrorBox, SuccessBox, Spinner, statusTone, DataTable } from "../components/ui";
 import MapView from "../components/MapView";
 import { Car, Package, MapPin, Navigation, Power, Wallet, Star, CheckCircle2, XCircle, ArrowRight, ShieldCheck, Bell } from "lucide-react";
 import { useFirestoreCollection, useFirestoreDocument } from "../lib/firestoreData";
@@ -23,11 +23,88 @@ const NavigateButton = ({ to, label }) => {
 const finishedAt = (job) => { const at = job.completedAt || job.deliveredAt || job.createdAt; return at?.toDate ? at.toDate() : null; };
 const eligible = (driver, item) => item.category === driver?.category || (item.isDelivery && ["delivery", "moto", "bicycle"].includes(driver?.category));
 
+const DRIVER_PROFILE_MISSING = "Your driver profile was not found. Please contact CMT support or complete your application again.";
+
 function useDriver() {
   const { user } = useAuth();
   const request = useFirestoreDocument(user ? `drivers/${user.uid}` : null, { enabled: !!user });
-  const missing = !!user && !request.loading && !request.error && !request.exists;
-  return { driver: request.data, error: request.error || (missing ? "Your driver profile was not found. Please contact CMT support or complete your application again." : ""), loading: request.loading, retry: request.retry };
+  // "Missing" only once a snapshot has actually arrived (fetched), the
+  // listener has settled (not loading/error), and the answer did not come
+  // from a possibly stale offline cache. Before that, "no data yet" was
+  // indistinguishable from "no such document" — a driver whose profile
+  // listener was still connecting, paused in a hidden tab, or serving an
+  // empty cache snapshot was wrongly told their profile did not exist.
+  const missing = !!user && request.fetched && !request.loading && !request.error && !request.exists && !request.fromCache;
+  return { driver: request.data, missing, error: request.error || (missing ? DRIVER_PROFILE_MISSING : ""), loading: request.loading || (!!user && !request.fetched && !request.error), retry: request.retry };
+}
+
+/**
+ * Safe recovery for a genuinely missing driver profile (no drivers/{uid}
+ * document behind an account whose role is already "driver" — for example
+ * after an administrator changed a passenger's role, which deliberately
+ * does not invent vehicle/category details).
+ *
+ * It never creates a duplicate (the document is re-read immediately before
+ * writing and the flow aborts if one now exists), never approves anything
+ * (verificationStatus stays "pending", isOnline stays false — the only
+ * values the security rules allow an applicant to create), and never
+ * touches an existing profile. An administrator still verifies documents
+ * before paid work unlocks, exactly as for a normal application.
+ */
+function DriverProfileRecovery({ onRetry }) {
+  const { user, profile } = useAuth();
+  const [form, setForm] = useState({ category: "car", plate: "", vehicleMake: "", vehicleModel: "", licenceNo: "", insuranceNo: "", nationalId: "", paymentMethod: "mtn_momo", paymentAccount: "", emergencyContact: "" });
+  const [err, setErr] = useState(""), [msg, setMsg] = useState(""), [busy, setBusy] = useState(false);
+  const set = (key) => (e) => setForm({ ...form, [key]: e.target.value });
+  const complete = async (event) => {
+    event.preventDefault();
+    if (!user) return;
+    setBusy(true); setErr(""); setMsg("");
+    try {
+      if (!isOnline()) throw new Error(SERVICE_UNAVAILABLE);
+      const existing = await getDoc(doc(db, "drivers", user.uid));
+      if (existing.exists) {
+        setMsg("Your driver profile already exists. Loading it now…");
+        onRetry?.();
+        return;
+      }
+      const base = {
+        uid: user.uid,
+        fullName: profile?.fullName || user.displayName || "CMT driver",
+        email: profile?.email || user.email || "",
+        phone: profile?.phone || "",
+        nationalId: form.nationalId, licenceNo: form.licenceNo,
+        category: form.category, plate: form.plate, vehicleMake: form.vehicleMake, vehicleModel: form.vehicleModel, insuranceNo: form.insuranceNo,
+        paymentMethod: form.paymentMethod, paymentAccount: form.paymentAccount, emergencyContact: form.emergencyContact,
+        profilePhotoUrl: "", profilePhotoPublicId: "", vehiclePhotoUrl: "", vehiclePhotoPublicId: "", licenceDocUrl: "", licenceDocPublicId: "",
+        verificationStatus: "pending", isOnline: false, rating: 0, ratingCount: 0, tripsCompleted: 0, earnings: 0,
+        recovered: true, createdAt: serverTimestamp(),
+      };
+      await setDoc(doc(db, "drivers", user.uid), base);
+      await setDoc(doc(db, "vehicles", user.uid), { uid: user.uid, driverId: user.uid, category: form.category, plate: form.plate, make: form.vehicleMake, model: form.vehicleModel, insuranceNo: form.insuranceNo, photoUrl: "", photoPublicId: "", verificationStatus: "pending", createdAt: serverTimestamp() }).catch(() => {});
+      setMsg("Your driver application has been completed and sent for CMT review. You can go online after an administrator approves it.");
+      onRetry?.();
+    } catch (e) { setErr(userMessage(e)); } finally { setBusy(false); }
+  };
+  return <div className="card" style={{ maxWidth: 640 }}>
+    <h2>Complete your driver application</h2>
+    <p className="muted">Your CMT account is registered as a driver, but no driver application/profile was found for it. Completing this form creates your application for administrator review — nothing is approved automatically, and no existing record is changed.</p>
+    <ErrorBox msg={err} onRetry={onRetry} /><SuccessBox msg={msg} />
+    <form className="form" onSubmit={complete}>
+      <label>Vehicle category<select value={form.category} onChange={set("category")}><option value="car">Car / taxi</option><option value="moto">Motorbike</option><option value="bicycle">Bicycle</option><option value="delivery">Delivery courier</option></select></label>
+      <label>Vehicle registration (plate)<input value={form.plate} onChange={set("plate")} /></label>
+      <label>Vehicle make<input value={form.vehicleMake} onChange={set("vehicleMake")} /></label>
+      <label>Vehicle model<input value={form.vehicleModel} onChange={set("vehicleModel")} /></label>
+      <label>National ID number<input value={form.nationalId} onChange={set("nationalId")} /></label>
+      <label>Driving licence number<input value={form.licenceNo} onChange={set("licenceNo")} /></label>
+      <label>Insurance number (where applicable)<input value={form.insuranceNo} onChange={set("insuranceNo")} /></label>
+      <label>Payment method<select value={form.paymentMethod} onChange={set("paymentMethod")}><option value="mtn_momo">MTN Mobile Money</option><option value="airtel_money">Airtel Money</option><option value="zamtel_money">Zamtel Money</option><option value="bank_transfer">Bank transfer</option></select></label>
+      <label>Payment account / merchant details<input value={form.paymentAccount} onChange={set("paymentAccount")} /></label>
+      <label>Emergency contact<input value={form.emergencyContact} onChange={set("emergencyContact")} /></label>
+      <button className="btn primary" disabled={busy}>{busy ? <Spinner /> : "Submit driver application for review"}</button>
+    </form>
+    <p className="muted">If you already submitted an application and believe this is a mistake, contact CMT support — your existing records have not been deleted.</p>
+  </div>;
 }
 
 function useLocationTracking(driver, onTracedPoint = null) {
@@ -209,7 +286,8 @@ export default function DriverDashboard() {
       setMsg(next ? "You are online. Live location updates are active." : "Location sharing is paused. Go online again to share your position.");
     } catch (e) { setErr(userMessage(e)); } finally { setBusy(false); }
   };
-  if (driverLoading || driverError) return <div className="page"><h1>Driver dashboard</h1><ErrorBox msg={driverError} onRetry={retryDriver} />{driverLoading && <p className="muted" role="status">Loading driver profile…</p>}</div>;
+  const driverMissing = driverError === DRIVER_PROFILE_MISSING;
+  if (driverLoading || driverError) return <div className="page"><h1>Driver dashboard</h1><ErrorBox msg={driverError} onRetry={retryDriver} />{driverLoading && <p className="muted" role="status">Loading driver profile…</p>}{driverMissing && <DriverProfileRecovery onRetry={retryDriver} />}</div>;
   return <div className="page">
     <div className="row-between"><div><h1>Driver dashboard</h1><p className="muted">Welcome, {driver?.fullName || profile?.fullName || "Driver"} · {driver?.category || "category"}</p></div><Badge tone={approved ? "success" : "warn"}>{driver?.verificationStatus || "loading"}</Badge></div>
     <ErrorBox msg={err} /><ErrorBox msg={dataError} onRetry={retryData} /><ErrorBox msg={locationError} /><SuccessBox msg={msg} />
@@ -273,8 +351,8 @@ export function DriverEarnings() {
     <div className="grid-2"><div className="card"><h2>Your balance</h2><p className="muted">You keep the cash passengers pay you, so CMT's commission on cash jobs comes off this balance. Other payments are added once CMT has confirmed them.</p>
       <ul className="plain-list"><li>Confirmed non-cash earnings: <b>{show(balance.credited)}</b></li><li>Commission and fees owed on cash jobs: <b>−{show(balance.owedOnCash)}</b></li><li>Commission you have paid to CMT: <b>{show(balance.settled)}</b></li><li>Withdrawn: <b>−{show(balance.withdrawn)}</b></li><li>Withdrawals waiting for review: <b>−{show(balance.pending)}</b></li>{balance.awaiting > 0 && <li>Waiting for CMT to confirm customer payment (not included): <b>{show(balance.awaiting)}</b></li>}</ul></div>
       <div className="card"><h2>Request withdrawal</h2><p className="muted">Withdrawals are reviewed manually by CMT. No payment is marked paid automatically.</p><div className="form"><label>Amount (ZMW)<input type="number" min="0" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} /></label><button className="btn primary" onClick={request} disabled={busy || balance.available <= 0 || !ready}>{busy ? <Spinner /> : "Submit withdrawal"}</button>{ready && balance.available < 0 && <p className="muted">Your balance is below zero. Pay CMT {fmtZMW(-balance.available)}, or it will be taken from your next non-cash jobs.</p>}</div></div></div>
-    <h2>Withdrawals and payments to CMT</h2>{!ready ? null : withdrawals.length === 0 ? <Empty title="No withdrawals" /> : <div className="table-wrap"><table><thead><tr><th>Type</th><th>Amount</th><th>Status</th><th>Date</th></tr></thead><tbody>{withdrawals.map((w) => <tr key={w.id}><td>{w.type === "settlement" ? "Paid to CMT" : "Withdrawal"}</td><td>{fmtZMW(w.amount)}</td><td><Badge tone={statusTone(w.status)}>{w.status}</Badge></td><td>{fmtDate(w.createdAt)}</td></tr>)}</tbody></table></div>}
-    <h2>Completed jobs</h2><div className="table-wrap"><table><thead><tr><th>Ref</th><th>Route</th><th>Paid by</th><th>Gross</th><th>Commission</th><th>Net</th><th>Completed</th></tr></thead><tbody>{jobs.map((t) => { const e = driverEarning(t); return <tr key={t.id}><td>{t.ref}</td><td>{t.destinationName || "—"}</td><td>{(t.paymentMethod || "").replaceAll("_", " ")}{!e.cash && !e.cleared && <small>not confirmed yet</small>}</td><td>{fmtZMW(e.gross)}</td><td>{fmtZMW(e.commission)}</td><td>{fmtZMW(e.net)}</td><td>{fmtDate(t.completedAt || t.deliveredAt)}</td></tr>; })}</tbody></table></div>
+    <h2>Withdrawals and payments to CMT</h2>{!ready ? null : withdrawals.length === 0 ? <Empty title="No withdrawals" /> : <DataTable minWidth={590}><table><thead><tr><th>Type</th><th>Amount</th><th>Status</th><th>Date</th></tr></thead><tbody>{withdrawals.map((w) => <tr key={w.id}><td>{w.type === "settlement" ? "Paid to CMT" : "Withdrawal"}</td><td>{fmtZMW(w.amount)}</td><td><Badge tone={statusTone(w.status)}>{w.status}</Badge></td><td>{fmtDate(w.createdAt)}</td></tr>)}</tbody></table></DataTable>}
+    <h2>Completed jobs</h2><DataTable minWidth={944}><table><thead><tr><th>Ref</th><th>Route</th><th>Paid by</th><th>Gross</th><th>Commission</th><th>Net</th><th>Completed</th></tr></thead><tbody>{jobs.map((t) => { const e = driverEarning(t); return <tr key={t.id}><td>{t.ref}</td><td>{t.destinationName || "—"}</td><td>{(t.paymentMethod || "").replaceAll("_", " ")}{!e.cash && !e.cleared && <small>not confirmed yet</small>}</td><td>{fmtZMW(e.gross)}</td><td>{fmtZMW(e.commission)}</td><td>{fmtZMW(e.net)}</td><td>{fmtDate(t.completedAt || t.deliveredAt)}</td></tr>; })}</tbody></table></DataTable>
   </div>;
 }
 
@@ -332,7 +410,7 @@ export function DriverRequests() {
       setMsg(`Delivery ${d.ref} accepted. Open Deliveries to continue.`);
     } catch (e) { setErr(userMessage(e)); } finally { setBusy(false); }
   };
-  if (driverLoading || driverError) return <div className="page"><h1>Requests</h1><ErrorBox msg={driverError} onRetry={retryDriver} />{driverLoading && <p className="muted" role="status">Loading…</p>}</div>;
+  if (driverLoading || driverError) return <div className="page"><h1>Requests</h1><ErrorBox msg={driverError} onRetry={retryDriver} />{driverLoading && <p className="muted" role="status">Loading…</p>}{driverError === DRIVER_PROFILE_MISSING && <DriverProfileRecovery onRetry={retryDriver} />}</div>;
   return <div className="page"><h1><Bell size={24} /> Requests</h1><p className="muted">{approved ? "New work near you. Accept to start; rejected rides stay available to other drivers." : "Requests unlock after CMT approves your driver application."}</p>
     <ErrorBox msg={err} /><ErrorBox msg={error} onRetry={retry} /><SuccessBox msg={msg} />{loading && <p className="muted" role="status">Loading requests…</p>}
     {!loading && !error && approved && rides.length === 0 && parcelsRequest.rows.length === 0 && <Empty title="No requests right now" hint={driver?.isOnline ? "Stay online — new requests appear here automatically." : "Go online from Home to receive requests."} />}

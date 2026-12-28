@@ -92,9 +92,48 @@ function attachListener(emit, attach, { document = false, getState } = {}) {
   return () => { active = false; clearTimers(); unsubscribe?.(); };
 }
 
-/** Subscribe to a collection query; the records SDK loads on demand. */
+/** Millis for client-side ordering (Firestore Timestamps, Dates or numbers). */
+function orderMillis(value) {
+  if (value?.toMillis) return value.toMillis();
+  if (value instanceof Date) return value.getTime();
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/**
+ * Subscribe to a collection query; the records SDK loads on demand.
+ *
+ * Index resilience: a filtered + ordered query needs its composite index
+ * deployed (firestore.indexes.json). If the live project is missing that
+ * index the server answers failed-precondition forever and Retry can never
+ * succeed — the header then shows a permanent "Alerts unavailable". So on
+ * exactly that error the subscription falls back once to the same filter
+ * without server ordering/limit, sorts newest-first on the device and
+ * applies the same limit. Once the index is deployed the server-ordered
+ * query succeeds directly and the fallback is never used.
+ */
 function subscribeCollection(chan, emit, name, filters, orderBy, limitTo) {
-  return attachListener(emit, (fs, onNext, onError) => {
+  let fallbackUnsub = null;
+  const detachFallback = () => { try { fallbackUnsub?.(); } catch { /* already closed */ } fallbackUnsub = null; };
+  const stop = attachListener(emit, (fs, onNext, onError) => {
+    const handleError = (error) => {
+      const needsIndex = orderBy && filters.length > 0
+        && (error?.code === "failed-precondition" || /failed-precondition|index/i.test(String(error?.message || "")));
+      if (!needsIndex || fallbackUnsub) { onError(error); return; }
+      try {
+        let q = fs.collection(fs.db, name);
+        filters.forEach(([field, op, value]) => { q = fs.query(q, fs.where(field, op, value)); });
+        fallbackUnsub = fs.onSnapshot(q, { includeMetadataChanges: true }, (snap) => {
+          const fromCache = Boolean(snap.metadata?.fromCache);
+          const dir = orderBy[1] === "asc" ? 1 : -1;
+          const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+            .sort((a, b) => dir * (orderMillis(a[orderBy[0]]) - orderMillis(b[orderBy[0]])));
+          onNext((prev) => ({ ...prev, rows: limitTo ? rows.slice(0, limitTo) : rows, error: "", loading: false, fetched: true, fromCache }));
+        }, onError);
+      } catch {
+        onError(error);
+      }
+    };
     let q;
     try {
       q = fs.collection(fs.db, name);
@@ -102,19 +141,20 @@ function subscribeCollection(chan, emit, name, filters, orderBy, limitTo) {
       if (orderBy) q = fs.query(q, fs.orderBy(orderBy[0], orderBy[1] || "asc"));
       if (limitTo) q = fs.query(q, fs.limit(limitTo));
     } catch (error) {
-      onError(error);
+      handleError(error);
       return null;
     }
     return fs.onSnapshot(q, { includeMetadataChanges: true }, (snap) => {
       const fromCache = Boolean(snap.metadata?.fromCache);
       // Offline cached snapshots are the saved view, not an error.
       if (fromCache && !isOnline()) {
-        onNext((prev) => ({ ...prev, rows: snap.docs.map((d) => ({ id: d.id, ...d.data() })), error: "", loading: false, fromCache: true }));
+        onNext((prev) => ({ ...prev, rows: snap.docs.map((d) => ({ id: d.id, ...d.data() })), error: "", loading: false, fetched: true, fromCache: true }));
       } else {
-        onNext((prev) => ({ ...prev, rows: snap.docs.map((d) => ({ id: d.id, ...d.data() })), error: "", loading: false, fromCache }));
+        onNext((prev) => ({ ...prev, rows: snap.docs.map((d) => ({ id: d.id, ...d.data() })), error: "", loading: false, fetched: true, fromCache }));
       }
-    }, onError);
+    }, handleError);
   }, { getState: () => chan.state });
+  return () => { detachFallback(); stop(); };
 }
 
 /** Subscribe to one document; the records SDK loads on demand. */
@@ -125,6 +165,10 @@ function subscribeDocument(chan, emit, path) {
       ...prev,
       data: snap.exists() ? { id: snap.id, ...snap.data() } : null,
       exists: snap.exists(),
+      // `fetched` distinguishes "a snapshot actually arrived and the
+      // document is absent" from "still loading / paused / offline". Only
+      // the former may be reported to the user as a missing profile.
+      fetched: true,
       error: "",
       loading: false,
       fromCache,
@@ -173,12 +217,12 @@ export function useFirestoreCollection(name, filters = [], options = {}) {
   const orderByKey = options.orderBy ? JSON.stringify(options.orderBy) : "";
   const limitTo = options.limitTo || 0;
   const queryKey = `col|${name}|${filterKey}|${orderByKey}|${limitTo}`;
-  const [state, setState] = useState({ rows: [], error: "", loading: enabled, fromCache: false });
+  const [state, setState] = useState({ rows: [], error: "", loading: enabled, fetched: false, fromCache: false });
 
   useEffect(() => {
     if (!enabled) {
       if (!callerEnabled) {
-        setState({ rows: [], error: "", loading: false, fromCache: false });
+        setState({ rows: [], error: "", loading: false, fetched: false, fromCache: false });
       } else {
         // Paused because the tab is hidden: keep the last rows on screen.
         setState((current) => (current.loading ? { ...current, loading: false } : current));
@@ -187,7 +231,7 @@ export function useFirestoreCollection(name, filters = [], options = {}) {
     }
     const channel = subscriptions.acquire(queryKey, (chan, emit) => subscribeCollection(chan, emit, name, JSON.parse(filterKey), options.orderBy, limitTo));
     let active = true;
-    const listener = (next) => { if (active) setState({ rows: next.rows, error: next.error, loading: next.loading, fromCache: Boolean(next.fromCache) }); };
+    const listener = (next) => { if (active) setState({ rows: next.rows, error: next.error, loading: next.loading, fetched: Boolean(next.fetched), fromCache: Boolean(next.fromCache) }); };
     channel.listeners.add(listener);
     listener(channel.state);
     return () => { active = false; subscriptions.release(queryKey, channel, listener); };
@@ -208,12 +252,12 @@ export function useFirestoreDocument(path, options = {}) {
   const callerEnabled = options.enabled !== false && Boolean(path);
   const enabled = callerEnabled && visible;
   const key = path ? `doc|${path}` : "";
-  const [state, setState] = useState({ data: null, exists: false, error: "", loading: enabled, fromCache: false });
+  const [state, setState] = useState({ data: null, exists: false, fetched: false, error: "", loading: enabled, fromCache: false });
 
   useEffect(() => {
     if (!enabled) {
       if (!callerEnabled) {
-        setState({ data: null, exists: false, error: "", loading: false, fromCache: false });
+        setState({ data: null, exists: false, fetched: false, error: "", loading: false, fromCache: false });
       } else {
         setState((current) => (current.loading ? { ...current, loading: false } : current));
       }
@@ -221,7 +265,7 @@ export function useFirestoreDocument(path, options = {}) {
     }
     const channel = subscriptions.acquire(key, (chan, emit) => subscribeDocument(chan, emit, path));
     let active = true;
-    const listener = (next) => { if (active) setState({ data: next.data, exists: next.exists, error: next.error, loading: next.loading, fromCache: Boolean(next.fromCache) }); };
+    const listener = (next) => { if (active) setState({ data: next.data, exists: next.exists, fetched: Boolean(next.fetched), error: next.error, loading: next.loading, fromCache: Boolean(next.fromCache) }); };
     channel.listeners.add(listener);
     listener(channel.state);
     return () => { active = false; subscriptions.release(key, channel, listener); };

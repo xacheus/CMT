@@ -11,10 +11,13 @@ firebase.initializeApp({
 const messaging = firebase.messaging();
 messaging.onBackgroundMessage((payload) => {
   const notification = payload.notification || {};
-  self.registration.showNotification(notification.title || "CMT", {
-    body: notification.body || "You have a new CMT update.",
+  const data = payload.data || {};
+  self.registration.showNotification(notification.title || data.title || "CMT", {
+    body: notification.body || data.body || "You have a new CMT update.",
     icon: "/icon-192.png",
-    data: payload.data || {}
+    badge: "/icon-192.png",
+    tag: data.notificationId || data.bookingId || data.deliveryId || undefined,
+    data: { ...data, url: data.url || "/notifications" }
   });
 });
 self.addEventListener("notificationclick", (event) => {
