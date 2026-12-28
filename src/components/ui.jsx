@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Car, Bike, Package, Loader2, AlertCircle, CheckCircle2, Inbox } from "lucide-react";
 
 export const CategoryIcon = ({ icon, size = 26 }) =>
