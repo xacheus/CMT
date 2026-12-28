@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { arrayUnion, doc, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
+import { arrayUnion, doc, getDoc, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
 import { db } from "../lib/firestore";
 import { useAuth } from "../context/AuthContext";
 import { fmtZMW, notify } from "../lib/domain";
@@ -13,6 +13,7 @@ import { Car, Package, MapPin, Navigation, Power, Wallet, Star, CheckCircle2, XC
 import { useFirestoreCollection, useFirestoreDocument } from "../lib/firestoreData";
 import { CHAMA_TOWN as CHAMA, directionsUrl } from "../lib/geo";
 import { userMessage } from "../lib/errors.js";
+import { summariseGpsTrace } from "../lib/routeEngine";
 
 const NavigateButton = ({ to, label }) => {
   const href = directionsUrl(null, to);
@@ -29,9 +30,11 @@ function useDriver() {
   return { driver: request.data, error: request.error || (missing ? "Your driver profile was not found. Please contact CMT support or complete your application again." : ""), loading: request.loading, retry: request.retry };
 }
 
-function useLocationTracking(driver) {
+function useLocationTracking(driver, onTracedPoint = null) {
   const { user } = useAuth();
   const lowData = useLowData();
+  const tracedRef = useRef(null);
+  tracedRef.current = onTracedPoint;
   const [location, setLocation] = useState(null), [error, setError] = useState("");
   const watch = useRef(null);
   useEffect(() => {
@@ -52,6 +55,10 @@ function useLocationTracking(driver) {
       const moved = lastSavedLocation ? haversineKm(lastSavedLocation, next) : Infinity;
       if (lastSavedLocation && now - lastSavedAt < interval && moved < movementThresholdKm) return;
       lastSavedAt = now; lastSavedLocation = next; setLocation(next);
+      // The same throttled point feeds the active trip's GPS trace (actual
+      // travelled distance). Recording is permission-gated by the browser
+      // geolocation grant above and only happens while a trip is live.
+      tracedRef.current?.({ ...next, accuracy: p.coords.accuracy ? Math.round(p.coords.accuracy) : null, at: now });
       setDoc(doc(db, "driver_locations", user.uid), { uid: user.uid, ...next, category: driver.category, isOnline: true, verificationStatus: driver.verificationStatus, updatedAt: serverTimestamp() }, { merge: true })
         .then(() => { if (!disposed) setError(""); })
         .catch(() => { if (!disposed) setError("Live location could not be saved. Allow location access and try again."); });
@@ -68,6 +75,36 @@ function useLocationTracking(driver) {
     };
   }, [user, driver?.isOnline, driver?.verificationStatus, driver?.category, lowData]);
   return { location, error };
+}
+
+function recordTracePoint(job, point, driverId) {
+  if (!job) return;
+  setDoc(doc(db, "gps_traces", job.id), {
+    jobId: job.id, kind: job.kind, driverId, passengerId: job.passengerId || "",
+    points: arrayUnion(point), traceStatus: "recording", updatedAt: serverTimestamp(),
+  }, { merge: true }).catch(() => { /* trace is best-effort; live location already saved */ });
+}
+
+/**
+ * Actual travelled distance for a finishing job: sum the GPS trace recorded
+ * during the live trip. Reported alongside — never instead of — the quoted
+ * road distance, and it never changes the customer's fare.
+ */
+async function actualDistanceFor(jobId) {
+  try {
+    const snap = await getDoc(doc(db, "gps_traces", jobId));
+    if (!snap.exists()) return null;
+    const summary = summariseGpsTrace(snap.data().points || []);
+    if (!summary.pointCount) return null;
+    await setDoc(doc(db, "gps_traces", jobId), {
+      actualDistanceKm: summary.actualDistanceKm,
+      actualDistanceMetres: summary.actualDistanceMetres,
+      gpsTracePointCount: summary.pointCount,
+      traceStatus: "complete",
+      updatedAt: serverTimestamp(),
+    }, { merge: true }).catch(() => {});
+    return { actualDistanceKm: summary.actualDistanceKm, gpsTracePointCount: summary.pointCount };
+  } catch { return null; }
 }
 
 function TripCard({ trip, driver, onChanged, driverLocation = null }) {
@@ -118,8 +155,9 @@ function TripCard({ trip, driver, onChanged, driverLocation = null }) {
     {trip.status === "arriving_at_pickup" && <button className="btn primary" disabled={busy} onClick={() => act(["arriving_at_pickup"], { status: "arrived_at_pickup", arrivedAt: serverTimestamp() }, "Marked arrived at pickup.")}>Mark arrived</button>}
     {trip.status === "arrived_at_pickup" && trip.fees && <p className="muted">Waiting is free for {trip.fees.freeWaitingMinutes} minutes, then {fmtZMW(trip.fees.waitingPerMinute)} a minute is added to the fare.</p>}
     {["in_progress", "completed"].includes(trip.status) && <p><b>{trip.paymentMethod === "cash" ? "Collect in cash" : "Passenger pays CMT"}: {fmtZMW(rideTotal(trip))}</b>{(waitingFee(trip) > 0 || trip.carriedFee > 0) && <span className="muted"> — fare {fmtZMW(trip.fare)}{waitingFee(trip) > 0 && ` + waiting ${fmtZMW(waitingFee(trip))}`}{trip.carriedFee > 0 && ` + earlier cancellation fee owed to CMT ${fmtZMW(trip.carriedFee)}`}</span>}</p>}
+    {trip.status === "completed" && trip.actualDistanceKm != null && <p className="muted">Quoted road distance: {trip.distanceKm} km · Actual travelled (GPS): {trip.actualDistanceKm} km{trip.gpsTracePointCount ? ` · ${trip.gpsTracePointCount} recorded points` : ""}. The fare stays as quoted.</p>}
     {trip.status === "arrived_at_pickup" && <div className="form inline-form"><label>Passenger trip PIN<input inputMode="numeric" maxLength={4} value={pin} onChange={(e) => setPin(e.target.value)} placeholder="4-digit PIN" /></label><button className="btn primary" onClick={verify} disabled={busy}>Verify PIN & start trip</button></div>}
-    {trip.status === "in_progress" && <button className="btn primary" onClick={() => act(["in_progress"], { status: "completed", completedAt: serverTimestamp() }, "Trip completed.")}>Complete trip</button>}
+    {trip.status === "in_progress" && <button className="btn primary" disabled={busy} onClick={async () => { setBusy(true); try { const actual = await actualDistanceFor(trip.id); await act(["in_progress"], { status: "completed", completedAt: serverTimestamp(), ...(actual || {}) }, "Trip completed."); } catch (e) { setErr(userMessage(e)); } finally { setBusy(false); } }}>Complete trip</button>}
     {trip.status === "completed" && <p className="success-text"><CheckCircle2 size={15} /> Completed · you earned {fmtZMW(driverEarning(trip).net)}</p>}
   </div>;
 }
@@ -127,7 +165,8 @@ function TripCard({ trip, driver, onChanged, driverLocation = null }) {
 export default function DriverDashboard() {
   const { user, profile } = useAuth();
   const { driver, error: driverError, loading: driverLoading, retry: retryDriver } = useDriver();
-  const { location, error: locationError } = useLocationTracking(driver);
+  const traceJobRef = useRef(null);
+  const { location, error: locationError } = useLocationTracking(driver, (point) => recordTracePoint(traceJobRef.current, point, user.uid));
   // Broadcast query: every online driver receives these. Cap at the newest 50
   // so the listener stays cheap as booking history grows.
   // Only approved drivers may read them: they contain passenger contact details.
@@ -143,6 +182,12 @@ export default function DriverDashboard() {
   const requests = requestsRequest.rows.filter((b) => eligible(driver, b) && !b.rejectedDriverIds?.includes(user?.uid));
   const assigned = assignedRequest.rows.filter((b) => ["accepted", "arriving_at_pickup", "arrived_at_pickup", "in_progress"].includes(b.status));
   const parcels = deliveriesRequest.rows.filter((d) => ["accepted", "arriving_at_pickup", "arrived_at_pickup", "parcel_collected", "in_transit"].includes(d.status));
+  // GPS trace recording follows the one live job (ride in progress, or a
+  // collected parcel in transit); it stops as soon as the job finishes.
+  const liveRide = assigned.find((b) => b.status === "in_progress");
+  const liveParcel = parcels.find((d) => ["parcel_collected", "in_transit"].includes(d.status));
+  traceJobRef.current = liveRide ? { id: liveRide.id, kind: "booking", passengerId: liveRide.passengerId }
+    : liveParcel ? { id: liveParcel.id, kind: "delivery", passengerId: liveParcel.passengerId } : null;
   const completed = [...assignedRequest.rows.filter((b) => b.status === "completed"), ...deliveriesRequest.rows.filter((d) => d.status === "delivered")];
   const dataError = requestsRequest.error || assignedRequest.error || deliveriesRequest.error;
   const dataLoading = requestsRequest.loading || assignedRequest.loading || deliveriesRequest.loading;
@@ -244,6 +289,10 @@ export function DriverDeliveries() {
   const dataLoading = driverLoading || pendingRequest.loading || assignedRequest.loading;
   const retryData = () => { retryDriver(); pendingRequest.retry(); assignedRequest.retry(); };
   const [err, setErr] = useState(""), [msg, setMsg] = useState(""), [pins, setPins] = useState({}), [busy, setBusy] = useState(false);
+  const traceJobRef = useRef(null);
+  useLocationTracking(driver, (point) => recordTracePoint(traceJobRef.current, point, user.uid));
+  const liveDelivery = assigned.find((d) => ["parcel_collected", "in_transit"].includes(d.status));
+  traceJobRef.current = liveDelivery ? { id: liveDelivery.id, kind: "delivery", passengerId: liveDelivery.passengerId } : null;
   const items = [...assigned, ...pending.filter((p) => !assigned.some((a) => a.id === p.id))];
   const act = async (d, from, patch, message) => { setBusy(true); setErr(""); try { await transitionTrip(db, "deliveries", d.id, from, patch); setMsg(message); } catch (e) { setErr(userMessage(e)); } finally { setBusy(false); } };
   const accept = async (d) => { if (driver?.verificationStatus !== "approved" || !driver?.isOnline || !canCourier) return setErr("Go online with an approved courier account first."); await act(d, ["pending"], { status: "accepted", driverId: user.uid, driverName: driver.fullName, driverPhone: driver.phone, acceptedAt: serverTimestamp() }, "Delivery accepted."); };
@@ -255,7 +304,8 @@ export function DriverDeliveries() {
     {d.status === "arriving_at_pickup" && <button className="btn primary" disabled={busy} onClick={() => act(d, ["arriving_at_pickup"], { status: "arrived_at_pickup" }, "Arrived at collection")}>Arrived at pickup</button>}
     {d.status === "arrived_at_pickup" && <button className="btn primary" onClick={() => act(d, ["arrived_at_pickup"], { status: "parcel_collected", collectedAt: serverTimestamp() }, "Parcel collected")}>Confirm parcel collected</button>}
     {d.status === "parcel_collected" && <button className="btn primary" onClick={() => act(d, ["parcel_collected"], { status: "in_transit", dispatchedAt: serverTimestamp() }, "Parcel in transit")}>Start transit</button>}
-    {d.status === "in_transit" && <div className="form inline-form"><label>Recipient delivery PIN<input inputMode="numeric" maxLength={4} value={pins[d.id] || ""} onChange={(e) => setPins({ ...pins, [d.id]: e.target.value })} /></label><button className="btn primary" disabled={busy} onClick={() => { const pin = pins[d.id] || ""; if (!pin.trim()) return setErr("Enter the recipient delivery PIN."); act(d, ["in_transit"], { status: "delivered", deliveredAt: serverTimestamp(), pinVerified: true, pinAttempt: pin.trim() }, "Delivery confirmed."); }}>Verify PIN & deliver</button></div>}
+    {d.status === "delivered" && d.actualDistanceKm != null && <p className="muted">Quoted road distance: {d.distanceKm} km · Actual travelled (GPS): {d.actualDistanceKm} km. The delivery price stays as quoted.</p>}
+    {d.status === "in_transit" && <div className="form inline-form"><label>Recipient delivery PIN<input inputMode="numeric" maxLength={4} value={pins[d.id] || ""} onChange={(e) => setPins({ ...pins, [d.id]: e.target.value })} /></label><button className="btn primary" disabled={busy} onClick={async () => { const pin = pins[d.id] || ""; if (!pin.trim()) return setErr("Enter the recipient delivery PIN."); const actual = await actualDistanceFor(d.id); act(d, ["in_transit"], { status: "delivered", deliveredAt: serverTimestamp(), pinVerified: true, pinAttempt: pin.trim(), ...(actual || {}) }, "Delivery confirmed."); }}>Verify PIN & deliver</button></div>}
   </div>)}</div>;
 }
 

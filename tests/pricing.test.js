@@ -64,7 +64,7 @@ test("quotes follow metered rates, fixed route fares and promotional discounts",
 test("local and inter-town quotes use their separate configurations", () => {
   const route = { distanceKm: 3, durationMinutes: 8 };
   const local = quoteJourney({ from: CHAMA, to: HOSPITAL, route, category: "moto", pricingRule: config(PRICING_CONFIG_IDS.local) });
-  const interTown = quoteJourney({ from: CHAMA, to: MATUMBO, route, category: "moto", pricingRule: config(PRICING_CONFIG_IDS.matumbo) });
+  const interTown = quoteJourney({ from: CHAMA, to: MATUMBO, route: { distanceKm: 148.2, durationMinutes: 210 }, category: "moto", pricingRule: config(PRICING_CONFIG_IDS.matumbo) });
   assert.equal(local.pricingRuleId, PRICING_CONFIG_IDS.local);
   assert.equal(interTown.pricingRuleId, PRICING_CONFIG_IDS.matumbo);
   assert.notEqual(local.amount, interTown.amount);

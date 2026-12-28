@@ -75,7 +75,14 @@ export function readCachedRoute(origin, destination) {
   const hit = routes && typeof routes === "object" ? routes[routeKey(origin, destination)] : null;
   if (!hit || !Array.isArray(hit.points) || !Number.isFinite(hit.distanceKm)) return null;
   if (Date.now() - (hit.at || 0) > ROUTE_TTL_MS) return null;
-  return { points: hit.points, distanceKm: hit.distanceKm, durationMinutes: hit.durationMinutes, source: hit.source || "CMT saved route", fromCache: true };
+  return {
+    points: hit.points, distanceKm: hit.distanceKm, distanceMetres: hit.distanceMetres ?? null,
+    displayDistanceKm: hit.displayDistanceKm ?? hit.distanceKm,
+    durationMinutes: hit.durationMinutes ?? null, durationSeconds: hit.durationSeconds ?? null,
+    source: hit.source || "CMT saved route", provider: hit.provider || null,
+    distanceSource: hit.distanceSource || "automatic", calculatedAt: hit.calculatedAt || null,
+    fromCache: true,
+  };
 }
 
 export function saveCachedRoute(origin, destination, route) {
@@ -85,8 +92,16 @@ export function saveCachedRoute(origin, destination, route) {
   next[routeKey(origin, destination)] = {
     points: route.points.slice(0, 100),
     distanceKm: route.distanceKm,
-    durationMinutes: route.durationMinutes,
-    source: "CMT saved route",
+    distanceMetres: route.distanceMetres ?? null,
+    displayDistanceKm: route.displayDistanceKm ?? route.distanceKm,
+    durationMinutes: route.durationMinutes ?? null,
+    durationSeconds: route.durationSeconds ?? null,
+    // Keep the original provenance: a saved automatic route stays automatic
+    // and a saved verified distance stays administrator-verified offline.
+    source: route.distanceSource === "admin_verified" ? "CMT verified road distance" : "CMT saved route",
+    provider: route.provider || null,
+    distanceSource: route.distanceSource || "automatic",
+    calculatedAt: route.calculatedAt || null,
     at: Date.now(),
   };
   const keys = Object.keys(next);

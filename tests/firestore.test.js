@@ -6,6 +6,8 @@ import { readFileSync } from "node:fs";
 import { assertFails, assertSucceeds, initializeTestEnvironment } from "@firebase/rules-unit-testing";
 import { addDoc, collection, doc, getDoc, getDocs, query, runTransaction, serverTimestamp, setDoc, setLogLevel, Timestamp, updateDoc, where, writeBatch } from "firebase/firestore";
 import { DEFAULT_PRICING, feeTerms, quoteTrip, rideTotal } from "../src/lib/money.js";
+import { buildPricingRuleDoc, quoteDelivery } from "../src/lib/pricing.js";
+import { PRICING_CONFIG_DEFAULTS, PRICING_CONFIG_IDS } from "../src/lib/locationData.js";
 import { adminCancelTrip, cancelDelivery, cancelRide, createDelivery, createRide, loadDriverBalance, recordSettlement, refundPayment, requestWithdrawal, resubmitDeliveryPayment, reviewPayment, reviewWithdrawal, submitRidePayment, transitionTrip, waiveCancellationFee } from "../src/lib/trips.js";
 
 const A = { lat: -11.2163888, lng: 33.1586173 }, B = { lat: -11.2613888, lng: 33.1917 }; // Chama town area
@@ -125,7 +127,9 @@ test("every category and saved pricing produce a quote the rules accept", async 
 });
 
 test("quotes near and far, with and without a route, are accepted", async () => {
-  const cases = [[A, { lat: A.lat + 0.0001, lng: A.lng }, null], [A, { lat: -12, lng: 32 }, null], [A, { lat: -12.8, lng: 28.2 }, null], [A, { lat: -15.4, lng: 28.3 }, { distanceKm: 1001.37, durationMinutes: 810 }], [{ lat: -12, lng: 32 }, { lat: -11, lng: 33 }, { distanceKm: 1, durationMinutes: 1 }]];
+  // Every booking carries a real road route (distance + duration); a route
+  // shorter than the straight line between its pins is rejected by the rules.
+  const cases = [[A, { lat: A.lat + 0.0001, lng: A.lng }, { distanceKm: 0.05, durationMinutes: 5 }], [A, { lat: -12, lng: 32 }, { distanceKm: 171, durationMinutes: 240 }], [A, { lat: -12.8, lng: 28.2 }, { distanceKm: 640, durationMinutes: 900 }], [A, { lat: -15.4, lng: 28.3 }, { distanceKm: 1001.37, durationMinutes: 810 }], [{ lat: -12, lng: 32 }, { lat: -11, lng: 33 }, { distanceKm: 172, durationMinutes: 230 }]];
   for (const [pickup, destination, route] of cases) {
     await assertSucceeds(bookRide({ pickup, destination, route, shownAmount: quoteTrip(DEFAULT_PRICING.car, pickup, destination, route).amount }));
     await seed((db) => updateDoc(doc(db, "booking_locks/pat"), { status: "completed" }));
@@ -399,4 +403,72 @@ test("route-specific pricing, fixed fares, promotions and route suspension are e
     await updateDoc(doc(db, "route_status", "chama-boma-lundazi"), { active: false, status: "suspended", reason: "Road closed" });
   });
   await assertFails(bookConfigured(450, +(450 * base.commissionRate).toFixed(2)));
+});
+
+test("additional stop charges are enforced by the rules", async () => {
+  const q = quote();
+  const stopFee = DEFAULT_PRICING.car.additionalStopFee;
+  const withStop = +(q.amount + stopFee).toFixed(2);
+  await assertFails(forgeRide({ additionalStops: 1, fare: q.amount, commission: q.commission }));
+  await assertSucceeds(forgeRide({ additionalStops: 1, fare: withStop, commission: +(withStop * DEFAULT_PRICING.car.commissionRate).toFixed(2) }));
+});
+
+test("parcel charges use the courier rates and are enforced by the rules", async () => {
+  const ruleDoc = buildPricingRuleDoc(PRICING_CONFIG_DEFAULTS[PRICING_CONFIG_IDS.delivery]);
+  await seed((db) => setDoc(doc(db, "pricing_rules", PRICING_CONFIG_IDS.delivery), ruleDoc));
+  const parcelOptions = { weightCategory: "heavy", size: "large", additionalStops: 1, remoteArea: true, specialHandling: true };
+  const expected = quoteDelivery({
+    from: A, to: B, route: ROUTE, pricingRule: ruleDoc, vehicle: "moto", parcel: parcelOptions,
+  });
+  assert.equal(expected.parcelCharges.total, 185);
+  const parcel = await bookDelivery({
+    pricingRuleId: PRICING_CONFIG_IDS.delivery, deliveryVehicle: "moto",
+    deliveryOptions: parcelOptions,
+    parcel: { description: "Box", recipientName: "Rae", recipientPhone: "096", size: "large", weightCategory: "heavy" },
+    shownAmount: expected.amount,
+  });
+  const saved = await read(`deliveries/${parcel.id}`);
+  assert.equal(saved.price, expected.amount);
+  assert.equal(saved.deliveryVehicle, "moto");
+  assert.equal(saved.parcelWeightCategory, "heavy");
+  // A tampered delivery that drops the parcel charges is refused.
+  const forgeDelivery = async (changes) => {
+    const db2 = as("eve"), ref = doc(collection(db2, "deliveries"));
+    await runTransaction(db2, async (tx) => {
+      tx.set(ref, {
+        ref: "X", passengerId: "eve", passengerName: "", passengerPhone: "", collectionPoint: A, destination: B,
+        collectionName: "", destinationName: "", parcelDescription: "Box", recipientName: "Rae", recipientPhone: "096",
+        recipientWeight: "", parcelCategory: "general", parcelSize: "large", parcelPhotoUrl: "", parcelPhotoPublicId: "",
+        pin: null, distanceKm: expected.km, etaMinutes: expected.mins, price: expected.amount, commission: expected.commission,
+        status: "pending", driverId: null, driverName: "", paymentMethod: "cash", paymentReference: "",
+        paymentProofUrl: "", paymentProofPublicId: "", paymentStatus: "pending",
+        createdAt: serverTimestamp(), updatedAt: serverTimestamp(), pricingRuleId: PRICING_CONFIG_IDS.delivery,
+        deliveryVehicle: "moto", parcelWeightCategory: "heavy", additionalStops: 1, remoteArea: true,
+        specialHandling: true, distanceSource: "automatic", quoteExpiresAt: null, ...changes,
+      });
+      tx.set(doc(db2, "delivery_locks/eve"), { passengerId: "eve", deliveryId: ref.id, status: "active", createdAt: serverTimestamp() });
+    });
+  };
+  await assertFails(forgeDelivery({ price: +(expected.amount - 185).toFixed(2), commission: +((expected.amount - 185) * 0.15).toFixed(2) }));
+  await assertSucceeds(forgeDelivery({}));
+});
+
+test("GPS traces record only during a live trip and actual distance never changes the fare", async () => {
+  const ride1 = await bookRide();
+  await start(ride1);
+  const point = { lat: A.lat, lng: A.lng, accuracy: 12, at: 1000 };
+  await assertSucceeds(setDoc(doc(as("dan"), "gps_traces", ride1.id), {
+    jobId: ride1.id, kind: "booking", driverId: "dan", passengerId: "pat",
+    points: [point], traceStatus: "recording", updatedAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(doc(as("eve"), "gps_traces", ride1.id), {
+    jobId: ride1.id, kind: "booking", driverId: "eve", passengerId: "pat",
+    points: [point], traceStatus: "recording", updatedAt: serverTimestamp(),
+  }, { merge: true }));
+  await assertFails(move(ride1.id, "in_progress", { status: "completed", completedAt: serverTimestamp(), actualDistanceKm: -1 }));
+  await assertSucceeds(move(ride1.id, "in_progress", { status: "completed", completedAt: serverTimestamp(), actualDistanceKm: 9.25, gpsTracePointCount: 1 }));
+  const saved = await read(`bookings/${ride1.id}`);
+  assert.equal(saved.actualDistanceKm, 9.25);
+  assert.equal(saved.fare, quote().amount, "the quoted fare is preserved");
+  await assertSucceeds(getDoc(doc(as("pat"), "gps_traces", ride1.id)));
 });

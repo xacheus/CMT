@@ -2,7 +2,7 @@
 // database, so tests/firestore.test.js runs exactly this code against firestore.rules.
 import { addDoc, collection, doc, getDocFromServer, getDocsFromServer, query, runTransaction, serverTimestamp, where, writeBatch } from "firebase/firestore";
 import { cancellationCharge, driverBalance, feeTerms, PASSENGER_CANCELLABLE, priceFor, quoteTrip, rideTotal, walletEffect } from "./money.js";
-import { activeFixedFare, quoteJourney } from "./pricing.js";
+import { activeFixedFare, quoteDelivery, quoteJourney } from "./pricing.js";
 import { isOnline } from "./network.js";
 import { SERVICE_UNAVAILABLE } from "./offlineQueue.js";
 
@@ -19,15 +19,84 @@ const fmt = (n) => `K ${Number(n || 0).toFixed(2)}`;
  * Quote again with the approved prices stored right now, so an old tab gets a
  * clear message. Firestore rules independently re-check the final amount.
  */
-async function freshQuote(db, { category, from, to, route, shownAmount, pricingRuleId = null, routeId = null }) {
-  if (!route || route.routeUnavailable || !Number.isFinite(Number(route.distanceKm)) || !Number.isFinite(Number(route.durationMinutes))) {
+async function freshQuote(db, { category, from, to, route, shownAmount, pricingRuleId = null, routeId = null, additionalStops = 0, deliveryOptions = null, originPlaceId = null, destinationPlaceId = null }) {
+  // A usable road distance is mandatory; duration is mandatory for automatic
+  // routes and optional (transparently estimated) for verified distances.
+  // A configured fixed-fare route (e.g. Chama Boma to Matumbo) may still be
+  // bookable with no live route at all: the fixed fare comes only from the
+  // stored admin record (re-checked below), never from the browser.
+  if (!route || route.routeUnavailable || !Number.isFinite(Number(route.distanceKm)) || Number(route.distanceKm) <= 0
+    || (route.distanceSource !== "admin_verified" && route.distanceSource !== "verified" && !Number.isFinite(Number(route.durationMinutes)))) {
+    if (pricingRuleId && pricingRuleId !== "default" && !deliveryOptions && category !== "delivery") {
+      try {
+        const fixedSnap = await getDocFromServer(doc(db, "fixed_route_fares", `${routeId || pricingRuleId}__${category}`));
+        if (fixedSnap.exists() && fixedSnap.data().active && Number(fixedSnap.data().amount) > 0) {
+          const fixedAmount = Math.round(Number(fixedSnap.data().amount) * 100) / 100;
+          if (Math.abs(fixedAmount - Number(shownAmount)) > 0.01) {
+            throw Object.assign(new Error(`Prices have changed. The new price is ${fmt(fixedAmount)}. Check it and confirm again.`), { code: "price-changed" });
+          }
+          const snap = await getDocFromServer(doc(db, "pricing_rules", pricingRuleId));
+          const prices = snap.exists() ? snap.data() : null;
+          const commissionRate = num(prices?.[category]?.commissionRate, 0.15);
+          const fixedQuote = {
+            amount: fixedAmount, commission: +((fixedAmount * commissionRate).toFixed(2)),
+            promotion: null, fixedFareAmount: fixedAmount, pricingRuleId,
+            distanceSource: "verified", km: null, mins: null,
+            breakdown: { fixedFare: true, total: fixedAmount }, quotedAt: Date.now(),
+            quoteExpiresAt: Date.now() + 15 * 60 * 1000,
+          };
+          return { price: null, quote: fixedQuote, route: { ...route, distanceSource: "verified", verifiedRouteId: routeId } };
+        }
+      } catch (error) {
+        if (error?.code === "price-changed") throw error;
+        /* no usable stored fixed fare — fall through to the generic error */
+      }
+    }
     throw new Error("A road route could not be calculated, so no fare can be confirmed. Try again or contact CMT support.");
   }
+  let effectiveRoute = route;
   if (routeId) {
     const statusSnap = await getDocFromServer(doc(db, "route_status", routeId));
     if (statusSnap.exists() && (statusSnap.data().active === false || statusSnap.data().status === "suspended")) {
       throw new Error(statusSnap.data().reason || "This inter-town route is temporarily suspended. Please try again later or contact CMT support.");
     }
+    // For configured routes the stored administrator-approved distance is
+    // authoritative — a browser-supplied kilometre value is never trusted
+    // over it when an approved verified distance exists.
+    const routeSnap = await getDocFromServer(doc(db, "routes", routeId));
+    if (routeSnap.exists()) {
+      const stored = routeSnap.data();
+      if (stored.active === false) throw new Error("This route is temporarily suspended. Please try again later or contact CMT support.");
+      if (stored.verificationStatus === "approved" && Number(stored.verifiedDistanceKm) > 0) {
+        effectiveRoute = {
+          ...route,
+          distanceKm: Number(stored.verifiedDistanceKm),
+          distanceSource: "admin_verified",
+          verifiedRouteId: routeId,
+          durationMinutes: Number.isFinite(Number(route.durationMinutes)) ? route.durationMinutes
+            : (Number.isFinite(Number(stored.verifiedDurationMinutes)) ? Number(stored.verifiedDurationMinutes) : route.durationMinutes),
+        };
+      }
+    }
+  }
+  if (!routeId && originPlaceId && destinationPlaceId && effectiveRoute.distanceSource === "admin_verified") {
+    // Local verified routes have no route id: resolve the approved record
+    // by its place pair (either direction) so the stored distance, not a
+    // browser-supplied one, drives the re-quote.
+    try {
+      const snap = await getDocsFromServer(query(collection(db, "routes"), where("originPlaceId", "==", originPlaceId), where("verificationStatus", "==", "approved")));
+      const match = snap.docs.map((d) => ({ id: d.id, ...d.data() })).find((r) =>
+        r.active !== false && Number(r.verifiedDistanceKm) > 0
+        && ((r.originPlaceId === originPlaceId && r.destinationPlaceId === destinationPlaceId)
+          || (r.originPlaceId === destinationPlaceId && r.destinationPlaceId === originPlaceId)));
+      if (match) {
+        effectiveRoute = {
+          ...effectiveRoute, distanceKm: Number(match.verifiedDistanceKm), verifiedRouteId: match.id,
+          durationMinutes: Number.isFinite(Number(effectiveRoute.durationMinutes)) ? effectiveRoute.durationMinutes
+            : (Number.isFinite(Number(match.verifiedDurationMinutes)) ? Number(match.verifiedDurationMinutes) : effectiveRoute.durationMinutes),
+        };
+      }
+    } catch { /* fall through with the verified route already resolved */ }
   }
   if (pricingRuleId && pricingRuleId !== "default") {
     const snap = await getDocFromServer(doc(db, "pricing_rules", pricingRuleId));
@@ -35,39 +104,47 @@ async function freshQuote(db, { category, from, to, route, shownAmount, pricingR
     const fixedSnap = routeId
       ? await getDocFromServer(doc(db, "fixed_route_fares", `${routeId}__${category}`))
       : null;
-    const quote = quoteJourney({
-      from, to, route, category,
-      pricingRule: snap.data(),
-      fixedFare: fixedSnap?.exists() ? activeFixedFare([{ ...fixedSnap.data(), id: fixedSnap.id }], routeId, category) : null,
-      averageKmh: category === "delivery" ? 25 : 30,
-    });
+    const quote = category === "delivery"
+      ? quoteDelivery({
+          from, to, route: effectiveRoute,
+          pricingRule: snap.data(),
+          vehicle: deliveryOptions?.vehicle || "moto",
+          parcel: deliveryOptions?.parcel || {},
+        })
+      : quoteJourney({
+          from, to, route: effectiveRoute, category,
+          pricingRule: snap.data(),
+          fixedFare: fixedSnap?.exists() ? activeFixedFare([{ ...fixedSnap.data(), id: fixedSnap.id }], routeId, category) : null,
+          additionalStops,
+        });
     if (!quote) throw new Error("A road route could not be calculated, so no fare can be confirmed.");
     if (Math.abs(quote.amount - shownAmount) > 0.01) {
       throw Object.assign(new Error(`Prices have changed. The new price is ${fmt(quote.amount)}. Check it and confirm again.`), { code: "price-changed" });
     }
-    return { price: null, quote };
+    return { price: null, quote, route: effectiveRoute };
   }
   const snap = await getDocFromServer(doc(db, "pricing_rules", "default"));
   const price = priceFor(snap.exists() ? snap.data() : null, category);
-  const quote = quoteTrip(price, from, to, route, category === "delivery" ? 25 : 30);
+  const quote = quoteTrip(price, from, to, effectiveRoute, category === "delivery" ? 25 : 30);
   if (Math.abs(quote.amount - shownAmount) > 0.005) {
     throw Object.assign(new Error(`Prices have changed. The new price is ${fmt(quote.amount)}. Check it and confirm again.`), { code: "price-changed" });
   }
-  return { price, quote };
+  return { price, quote, route: effectiveRoute };
 }
 
 export async function createRide(db, {
   user, profile, category, pickup, destination, destinationName = "", route, shownAmount, paymentMethod,
   pricingRuleId = null, routeId = null, routeDirection = "", fareBreakdown = null, routeSource = "",
-  originPlaceId = null, destinationPlaceId = null,
+  originPlaceId = null, destinationPlaceId = null, additionalStops = 0,
 }) {
   assertLiveService();
   const bookingRef = doc(collection(db, "bookings")), lockRef = doc(db, "booking_locks", user.uid);
   const ref = genRef("CMT"), pin = genPin();
   // A per-user lock makes double taps safe. It also remembers an unpaid
   // cancellation fee, which is added to the passenger's next ride.
-  const { price, quote } = await freshQuote(db, {
-    category, from: pickup, to: destination, route, shownAmount, pricingRuleId, routeId,
+  const { price, quote, route: effectiveRoute } = await freshQuote(db, {
+    category, from: pickup, to: destination, route, shownAmount, pricingRuleId, routeId, additionalStops,
+    originPlaceId, destinationPlaceId,
   });
   const fees = price ? feeTerms(price) : quote.fees;
   const total = await runTransaction(db, async (tx) => {
@@ -77,12 +154,21 @@ export async function createRide(db, {
     tx.set(bookingRef, {
       ref, passengerId: user.uid, passengerName: profile?.fullName || "", passengerPhone: profile?.phone || "", category, isDelivery: false,
       pickup, destination, destinationName, distanceKm: quote.km, etaMinutes: quote.mins,
+      distanceSource: quote.distanceSource || effectiveRoute?.distanceSource || "automatic",
+      additionalStops: quote.breakdown?.additionalStops || 0, quoteExpiresAt: quote.quoteExpiresAt || null,
       fare: quote.amount, commission: quote.commission, fees, carriedFee,
       status: "requested", pin: null, driverId: null, driverName: "", driverPhone: "", driverPlate: "", driverPhoto: "",
       paymentMethod, paymentStatus: "pending", createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
       ...(pricingRuleId ? { pricingRuleId } : {}),
       ...(routeId ? { routeId, routeDirection, originPlaceId, destinationPlaceId, routeSource } : {}),
-      ...(fareBreakdown ? { fareBreakdown } : {}),
+      fareBreakdown: {
+        ...(fareBreakdown || {}),
+        breakdown: quote.breakdown || null,
+        distanceSource: quote.distanceSource || null,
+        provider: quote.provider || null,
+        quotedAt: quote.quotedAt || null,
+        quoteExpiresAt: quote.quoteExpiresAt || null,
+      },
     });
     tx.set(lockRef, { passengerId: user.uid, bookingId: bookingRef.id, status: "active", feeDue: 0, createdAt: serverTimestamp() });
     tx.set(doc(db, "booking_pins", bookingRef.id), { bookingId: bookingRef.id, passengerId: user.uid, pin, createdAt: serverTimestamp() });
@@ -109,13 +195,22 @@ export async function cancelRide(db, { user, bookingId, expectedFee }) {
 export async function createDelivery(db, {
   user, profile, collectionPoint, destination, collectionName = "", destinationName = "", parcel, route, shownAmount,
   paymentMethod, reference = "", photo = {}, proof = {}, pricingRuleId = null, fareBreakdown = null, routeSource = "",
+  deliveryVehicle = "moto", deliveryOptions = {},
 }) {
   assertLiveService();
   const parcelCategory = parcel.category || "general", parcelSize = parcel.size || "medium";
   const deliveryRef = doc(collection(db, "deliveries")), lockRef = doc(db, "delivery_locks", user.uid), paymentRef = doc(collection(db, "payments"));
   const ref = genRef("DLV"), pin = genPin();
+  const parcelOptions = {
+    weightCategory: deliveryOptions.weightCategory || parcel.weightCategory || "light",
+    size: parcelSize,
+    additionalStops: deliveryOptions.additionalStops || 0,
+    remoteArea: Boolean(deliveryOptions.remoteArea),
+    specialHandling: Boolean(deliveryOptions.specialHandling),
+  };
   const { quote } = await freshQuote(db, {
     category: "delivery", from: collectionPoint, to: destination, route, shownAmount, pricingRuleId,
+    deliveryOptions: { vehicle: deliveryVehicle === "bicycle" ? "bicycle" : "moto", parcel: parcelOptions },
   });
   await runTransaction(db, async (tx) => {
     const lock = await tx.get(lockRef);
@@ -126,11 +221,24 @@ export async function createDelivery(db, {
       recipientName: parcel.recipientName, recipientPhone: parcel.recipientPhone, recipientWeight: parcel.weight || "", parcelCategory, parcelSize,
       parcelPhotoUrl: photo.url || "", parcelPhotoPublicId: photo.publicId || "", pin: null,
       distanceKm: quote.km, etaMinutes: quote.mins, price: quote.amount, commission: quote.commission,
+      distanceSource: quote.distanceSource || route?.distanceSource || "automatic",
+      deliveryVehicle: quote.deliveryVehicle || (deliveryVehicle === "bicycle" ? "bicycle" : "moto"),
+      parcelWeightCategory: parcelOptions.weightCategory, additionalStops: parcelOptions.additionalStops,
+      remoteArea: parcelOptions.remoteArea, specialHandling: parcelOptions.specialHandling,
+      quoteExpiresAt: quote.quoteExpiresAt || null,
       status: "pending", driverId: null, driverName: "", paymentMethod, paymentReference: reference,
       paymentProofUrl: proof.url || "", paymentProofPublicId: proof.publicId || "", paymentStatus: "pending",
       createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
       ...(pricingRuleId ? { pricingRuleId } : {}),
-      ...(fareBreakdown ? { fareBreakdown } : {}),
+      fareBreakdown: {
+        ...(fareBreakdown || {}),
+        breakdown: quote.breakdown || null,
+        parcelCharges: quote.parcelCharges || null,
+        distanceSource: quote.distanceSource || null,
+        provider: quote.provider || null,
+        quotedAt: quote.quotedAt || null,
+        quoteExpiresAt: quote.quoteExpiresAt || null,
+      },
       ...(routeSource ? { routeSource } : {}),
     });
     tx.set(lockRef, { passengerId: user.uid, deliveryId: deliveryRef.id, status: "active", createdAt: serverTimestamp() });

@@ -302,6 +302,19 @@ export const PRICING_CONFIG_IDS = {
  * NOT confirmed passenger prices. Every document keeps the per-category rate
  * map that Firestore rules validate, plus editable configuration metadata.
  */
+/** Parcel surcharges charged on top of the courier distance price. All are
+ *  administrator-configurable in the parcel-delivery pricing configuration;
+ *  these are the starting defaults (light/small parcels add nothing). */
+export const DEFAULT_DELIVERY_CHARGES = {
+  // The default selections (light parcel, medium size) add nothing, so a
+  // standard delivery prices exactly as before until the admin sets fees.
+  weightFees: { light: 0, medium: 10, heavy: 30 },
+  sizeFees: { small: 0, medium: 0, large: 25 },
+  additionalStopFee: 30,
+  remoteAreaSurcharge: 60,
+  specialHandlingFee: 40,
+};
+
 export const PRICING_CONFIG_DEFAULTS = {
   [PRICING_CONFIG_IDS.local]: {
     configId: PRICING_CONFIG_IDS.local,
@@ -398,15 +411,21 @@ export const PRICING_CONFIG_DEFAULTS = {
     name: "Parcel delivery",
     scope: "delivery",
     routeId: null,
-    baseFare: DEFAULT_PRICING.delivery.baseFare,
-    minimumFare: DEFAULT_PRICING.delivery.minimumFare,
-    perKm: DEFAULT_PRICING.delivery.perKm,
-    perMinute: DEFAULT_PRICING.delivery.perMinute,
+    baseFare: DEFAULT_PRICING.delivery_moto.baseFare,
+    minimumFare: DEFAULT_PRICING.delivery_moto.minimumFare,
+    perKm: DEFAULT_PRICING.delivery_moto.perKm,
+    perMinute: DEFAULT_PRICING.delivery_moto.perMinute,
     vehicleCategoryRates: { delivery: 1 },
     waitingPerMinute: DEFAULT_PRICING.delivery.waitingPerMinute,
     freeWaitingMinutes: DEFAULT_PRICING.delivery.freeWaitingMinutes,
     cancellationFee: DEFAULT_PRICING.delivery.cancellationFee,
     commissionRate: DEFAULT_PRICING.delivery.commissionRate,
+    // Separate courier rates per vehicle — never the passenger ride prices.
+    deliveryRates: {
+      moto: { baseFee: DEFAULT_PRICING.delivery_moto.baseFare, perKm: DEFAULT_PRICING.delivery_moto.perKm, perMinute: DEFAULT_PRICING.delivery_moto.perMinute, minimumFee: DEFAULT_PRICING.delivery_moto.minimumFee },
+      bicycle: { baseFee: DEFAULT_PRICING.delivery_bicycle.baseFare, perKm: DEFAULT_PRICING.delivery_bicycle.perKm, perMinute: DEFAULT_PRICING.delivery_bicycle.perMinute, minimumFee: DEFAULT_PRICING.delivery_bicycle.minimumFee },
+    },
+    deliveryCharges: { ...DEFAULT_DELIVERY_CHARGES },
     promotions: { active: false, type: "percent", value: 0, label: "" },
     active: true,
     currency: "ZMW",
