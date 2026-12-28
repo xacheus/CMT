@@ -1,102 +1,171 @@
-// Vercel serverless road-routing endpoint.
+// Vercel serverless road-routing endpoint — the CMT road-distance engine.
 //
-// The browser never calls openrouteservice directly and never holds its API
-// key. It posts pickup/destination here; this function verifies the caller's
-// Firebase ID token, reads the openrouteservice key from the server environment,
-// calculates a real road route, caches it briefly, and returns geometry,
-// distance and duration. When routing is unavailable it returns
-// `routeUnavailable: true` with no distance or time — never a fabricated value.
+// The browser never calls a routing provider directly and never holds a
+// provider key. It posts pickup/destination here; this function verifies the
+// caller's Firebase ID token, then calculates a REAL road route over
+// OpenStreetMap road data through a provider chain:
+//   1. openrouteservice (primary, when OPENROUTESERVICE_API_KEY is set)
+//   2. OSRM (key-free fallback; OSRM_BASE_URL can point at a self-hosted
+//      instance with cycling/foot profiles)
+// When every provider fails it returns `routeUnavailable: true`, NO
+// distance/time, and a structured `failure` diagnostic (provider, HTTP
+// status, classified code, sanitized detail) so the actual technical
+// reason is logged server-side and shown to administrators — never a
+// fabricated road distance. The client then applies the verified-route
+// fallback (administrator-approved distances) on its side.
 //
-// Configure on Vercel (Project -> Settings -> Environment Variables, server
-// only, Production + Preview):
-//   OPENROUTESERVICE_API_KEY   (free plan key from https://openrouteservice.org/)
-// The key is used only here and never reaches the browser bundle.
+// Root cause of the original "route could not be calculated" dead end:
+// a missing server key returned 503, the client only fell through to its
+// second endpoint on 404/405, and every provider error was swallowed into
+// the same generic message. The chain + diagnostics below fix all three.
 //
-// The Firebase callable cmtCalculateRoute (functions/routing.js) is the
-// equivalent for Firebase-hosted deployments; the frontend uses whichever is
-// reachable.
+// Configure on Vercel (server-only, Production + Preview):
+//   OPENROUTESERVICE_API_KEY   (free plan key from openrouteservice.org)
+//   OSRM_BASE_URL              (optional, default https://router.project-osrm.org)
+// The Firebase callable cmtCalculateRoute mirrors this for Firebase hosts.
 
-const ORS_DIRECTIONS_URL = "https://api.openrouteservice.org/v2/directions/driving-car/geojson";
+const ORS_BASE = "https://api.openrouteservice.org/v2/directions";
+const DEFAULT_OSRM_BASE = "https://router.project-osrm.org";
 const MAX_POINTS = 120;
-const CACHE_TTL_MS = 10 * 60 * 1000;
+const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const FAILURE_CACHE_TTL_MS = 2 * 60 * 1000;
 const CACHE_MAX = 200;
+const SUPPORTED_PROFILES = ["driving-car", "cycling-regular", "cycling-road", "foot-walking"];
+const OSRM_PROFILE = { "driving-car": "driving", "cycling-regular": "cycling", "cycling-road": "cycling", "foot-walking": "foot" };
 
-/** Build the openrouteservice v2 directions request body for two points. */
-export function buildOrsRequest(origin, destination, profile = "driving-car") {
+const clean = (value) => {
+  if (value === undefined || value === null) return "";
+  let v = String(value).trim();
+  if (v.length >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) v = v.slice(1, -1).trim();
+  return v;
+};
+const normaliseProfile = (profile) => (SUPPORTED_PROFILES.includes(profile) ? profile : "driving-car");
+const money2 = (n) => +Number(n || 0).toFixed(2);
+
+/** openrouteservice v2 directions URL — the profile belongs in the path. */
+export function orsDirectionsUrl(profile = "driving-car") {
+  return `${ORS_BASE}/${normaliseProfile(profile)}/geojson`;
+}
+
+/** Build the openrouteservice v2 directions request body for two points.
+ *  Coordinates are [lng, lat] pairs, as the provider requires. */
+export function buildOrsRequest(origin, destination) {
   return {
     coordinates: [[Number(origin.lng), Number(origin.lat)], [Number(destination.lng), Number(destination.lat)]],
     instructions: "false",
     geometry_simplify: true,
-    profile,
   };
 }
 
-/** Simplify a coordinate list to at most `max` evenly spaced points. */
+/** OSRM route URL with simplified GeoJSON geometry (no turn-by-turn data). */
+export function buildOsrmUrl(origin, destination, profile = "driving-car", base = DEFAULT_OSRM_BASE) {
+  const osrmProfile = OSRM_PROFILE[normaliseProfile(profile)] || "driving";
+  const coords = `${Number(origin.lng)},${Number(origin.lat)};${Number(destination.lng)},${Number(destination.lat)}`;
+  return `${String(base).replace(/\/$/, "")}/route/v1/${osrmProfile}/${coords}?overview=simplified&geometries=geojson`;
+}
+
 function simplify(points, max) {
   if (!Array.isArray(points) || points.length <= max) return points || [];
   return Array.from({ length: max }, (_, i) => points[Math.round((i * (points.length - 1)) / (max - 1))]);
 }
 
-/**
- * Parse an openrouteservice v2 GeoJSON directions response into the CMT route
- * shape. Returns null when no usable route is present, so the caller can report
- * `routeUnavailable` rather than inventing a distance or time.
- */
-export function parseOrsGeoJson(geojson) {
-  const features = geojson?.features || [];
-  const primary = features[0];
-  const summary = primary?.properties?.summary;
-  const distanceM = Number(summary?.distance);
-  const durationS = Number(summary?.duration);
-  const coordinates = primary?.geometry?.coordinates;
-  if (!Number.isFinite(distanceM) || !Number.isFinite(durationS) || !Array.isArray(coordinates) || coordinates.length < 2) {
-    return null;
-  }
-  const summarise = (feature) => {
-    const s = feature?.properties?.summary;
-    const coords = feature?.geometry?.coordinates;
-    return {
-      points: simplify((coords || []).map(([lng, lat]) => ({ lat, lng })), MAX_POINTS),
-      distanceKm: Number(s?.distance) / 1000,
-      durationMinutes: Number(s?.duration) / 60,
-    };
-  };
-  const route = summarise(primary);
+function toRouteResult({ distanceMetres, durationSeconds, coordinates, provider, profile }) {
+  const metres = Number(distanceMetres);
+  const seconds = Number(durationSeconds);
+  if (!Number.isFinite(metres) || metres <= 0 || !Number.isFinite(seconds) || seconds <= 0
+    || !Array.isArray(coordinates) || coordinates.length < 2) return null;
   return {
-    points: route.points,
-    distanceKm: route.distanceKm,
-    durationMinutes: route.durationMinutes,
+    points: simplify(coordinates.map(([lng, lat]) => ({ lat: Number(lat), lng: Number(lng) }))
+      .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng)), MAX_POINTS),
+    distanceMetres: metres,
+    distanceKm: +(metres / 1000).toFixed(4),
+
+    displayDistanceKm: money2(metres / 1000),
+    durationMinutes: money2(seconds / 60),
+    durationSeconds: seconds,
     source: "CMT road route",
+    provider,
+    profile: normaliseProfile(profile),
+    distanceSource: "automatic",
+    calculatedAt: new Date().toISOString(),
+    alternatives: [],
+  };
+}
+
+/** Parse an openrouteservice v2 GeoJSON directions response. Null when no
+ *  usable road route is present — never a fabricated distance/time. */
+export function parseOrsGeoJson(geojson, profile = "driving-car") {
+  const features = geojson?.features || [];
+  const summarise = (feature) => toRouteResult({
+    distanceMetres: feature?.properties?.summary?.distance,
+    durationSeconds: feature?.properties?.summary?.duration,
+    coordinates: feature?.geometry?.coordinates,
     provider: "openrouteservice",
-    alternatives: features.slice(1, 3).map(summarise),
+    profile,
+  });
+  const primary = features.length ? summarise(features[0]) : null;
+  if (!primary) return null;
+  return { ...primary, alternatives: features.slice(1, 3).map(summarise).filter(Boolean) };
+}
+
+/** Parse an OSRM route response. Null when no usable road route exists. */
+export function parseOsrmRoute(json, profile = "driving-car") {
+  const route = json?.routes?.[0];
+  return toRouteResult({
+    distanceMetres: route?.distance,
+    durationSeconds: route?.duration,
+    coordinates: route?.geometry?.coordinates,
+    provider: "osrm",
+    profile,
+  });
+}
+
+/**
+ * Classify a provider failure into an actionable, secret-free code.
+ * The raw provider body is kept only as a short sanitized snippet for
+ * server logs / admin diagnostics.
+ */
+export function classifyRouteFailure({ status = null, body = "", error = null, provider = null } = {}) {
+  const message = String(error?.message || error || "");
+  const text = String(body || "").slice(0, 400);
+  const combined = `${status || ""} ${message} ${text}`.toLowerCase();
+  let code = "provider_error";
+  if (/abort|timed?\s*out|timeout/.test(combined)) code = "timeout";
+  else if (/not configured|no api key|missing.*key|not set|failed-precondition/.test(combined)) code = "routing_not_configured";
+  else if (status === 401 || status === 403 || /invalid.*key|api key.*invalid|unauthori[sz]ed|forbidden/.test(combined)) {
+    code = /quota|limit|exceeded/.test(combined) ? "quota_exceeded" : "provider_auth_failed";
+  } else if (status === 429 || /quota|rate limit|exceeded/.test(combined)) code = "quota_exceeded";
+  else if (status === 404 || /no route|not found|could not find|6004|no path/.test(combined)) code = "no_road_route";
+  else if (/fetch|network|econn|enotfound|getaddrinfo|ssl|socket/.test(combined)) code = "network_error";
+  const sanitize = (s) => String(s).replace(/[A-Za-z0-9_\-]{32,}/g, "[redacted]").replace(/\s+/g, " ").trim().slice(0, 200);
+  return {
+    code,
+    provider: provider || null,
+    status: Number.isFinite(Number(status)) ? Number(status) : null,
+    retryable: ["timeout", "network_error", "provider_error", "quota_exceeded"].includes(code),
+    detail: sanitize(text) || sanitize(message),
   };
 }
 
 const routeCache = new Map();
-function cacheGet(key) {
-  const hit = routeCache.get(key);
+const failureCache = new Map();
+function cacheGet(map, key, ttlMs) {
+  const hit = map.get(key);
   if (!hit) return null;
-  if (Date.now() - hit.at > CACHE_TTL_MS) { routeCache.delete(key); return null; }
+  if (Date.now() - hit.at > ttlMs) { map.delete(key); return null; }
   return hit.value;
 }
-function cacheSet(key, value) {
-  routeCache.set(key, { value, at: Date.now() });
-  if (routeCache.size > CACHE_MAX) routeCache.delete(routeCache.keys().next().value);
-}
-
-function clean(value) {
-  if (value === undefined || value === null) return "";
-  let v = String(value).trim();
-  if (v.length >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) v = v.slice(1, -1).trim();
-  return v;
+function cacheSet(map, key, value) {
+  map.set(key, { value, at: Date.now() });
+  if (map.size > CACHE_MAX) map.delete(map.keys().next().value);
 }
 
 function setHeader(res, name, value) {
   if (typeof res.setHeader === "function") res.setHeader(name, value);
   else if (typeof res.set === "function") res.set(name, value);
 }
-function sendError(res, status, message) {
-  return res.status(status).json({ error: { message } });
+function sendError(res, status, message, extra = {}) {
+  return res.status(status).json({ error: { message }, ...extra });
 }
 function allowedOrigins(env) {
   return clean(env.CMT_ALLOWED_ORIGINS).split(",").map((s) => s.trim()).filter(Boolean);
@@ -131,12 +200,23 @@ function requestBody(req) {
 const DEFAULT_FIREBASE_API_KEY = "AIzaSyC-j51pp64XIRtJ2WkBR58gzo1gRdT_6JA";
 async function verifyFirebaseIdToken(token, env, origin = "") {
   const apiKey = clean(env.VITE_FIREBASE_API_KEY) || clean(env.FIREBASE_API_KEY) || DEFAULT_FIREBASE_API_KEY;
-  const headers = { "Content-Type": "application/json" };
-  if (/^https?:\/\//i.test(origin)) headers.Referer = origin;
-  const response = await fetch(
-    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
-    { method: "POST", headers, body: JSON.stringify({ idToken: token }) },
-  );
+  const url = `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`;
+  const attempt = async (withReferer) => {
+    const headers = { "Content-Type": "application/json" };
+    if (withReferer && /^https?:\/\//i.test(origin)) headers.Referer = origin;
+    const response = await fetch(url, { method: "POST", headers, body: JSON.stringify({ idToken: token }) });
+    return response;
+  };
+  let response = await attempt(true);
+  if (!response.ok) {
+    // A browser key restricted by HTTP referrer can reject server-to-server
+    // calls that carry an unlisted Referer. Retry once without it before
+    // declaring the session invalid — the token itself is still verified
+    // by the lookup either way.
+    const body = await response.clone().text().catch(() => "");
+    console.error(JSON.stringify({ event: "route.auth_lookup_failed", status: response.status, detail: body.slice(0, 160) }));
+    response = await attempt(false);
+  }
   if (!response.ok) throw new Error("Invalid or expired session. Please sign in again.");
   const data = await response.json();
   const uid = data?.users?.[0]?.localId;
@@ -144,27 +224,54 @@ async function verifyFirebaseIdToken(token, env, origin = "") {
   return uid;
 }
 
-async function callOrs(origin, destination, profile, apiKey) {
+async function fetchWithTimeout(url, options, timeoutMs) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 9000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(ORS_DIRECTIONS_URL, {
-      method: "POST",
-      signal: controller.signal,
-      headers: { "Content-Type": "application/json", Authorization: apiKey },
-      body: JSON.stringify(buildOrsRequest(origin, destination, profile)),
-    });
-    if (!response.ok) {
-      const detail = await response.text().catch(() => "");
-      throw new Error(`openrouteservice returned ${response.status}${detail ? `: ${detail.slice(0, 200)}` : ""}`);
-    }
-    return await response.json();
+    return await fetch(url, { ...options, signal: controller.signal });
   } finally {
     clearTimeout(timer);
   }
 }
 
 const pointKey = (p) => `${Number(p.lat).toFixed(5)},${Number(p.lng).toFixed(5)}`;
+
+/** One provider attempt. Returns { route } or { failure } — never throws. */
+async function tryOrs(origin, destination, profile, apiKey) {
+  try {
+    const response = await fetchWithTimeout(orsDirectionsUrl(profile), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: apiKey },
+      body: JSON.stringify(buildOrsRequest(origin, destination)),
+    }, 8000);
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      return { failure: classifyRouteFailure({ status: response.status, body: detail, provider: "openrouteservice" }) };
+    }
+    const route = parseOrsGeoJson(await response.json(), profile);
+    if (!route) return { failure: classifyRouteFailure({ status: 200, body: "empty or malformed provider response", provider: "openrouteservice" }) };
+    return { route };
+  } catch (error) {
+    return { failure: classifyRouteFailure({ error, provider: "openrouteservice" }) };
+  }
+}
+
+async function tryOsrm(origin, destination, profile, base) {
+  try {
+    const response = await fetchWithTimeout(buildOsrmUrl(origin, destination, profile, base), {
+      headers: { Accept: "application/json" },
+    }, 6000);
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      return { failure: classifyRouteFailure({ status: response.status, body: detail, provider: "osrm" }) };
+    }
+    const route = parseOsrmRoute(await response.json(), profile);
+    if (!route) return { failure: classifyRouteFailure({ status: 200, body: "no route in provider response", provider: "osrm" }) };
+    return { route };
+  } catch (error) {
+    return { failure: classifyRouteFailure({ error, provider: "osrm" }) };
+  }
+}
 
 export default async function handler(req, res) {
   const env = process.env;
@@ -175,51 +282,67 @@ export default async function handler(req, res) {
   }
   if (req.method !== "POST") return sendError(res, 405, "Method not allowed");
 
-  const apiKey = clean(env.OPENROUTESERVICE_API_KEY);
-  if (!apiKey) {
-    return sendError(res, 503, "Road routing is not configured on this deployment. Set OPENROUTESERVICE_API_KEY as a server-only environment variable, then redeploy.");
-  }
-
   const authHeader = requestHeader(req, "authorization");
-  if (!authHeader.startsWith("Bearer ")) return sendError(res, 401, "A Firebase ID token is required");
+  if (!authHeader.startsWith("Bearer ")) return sendError(res, 401, "A Firebase ID token is required", { failureCode: "auth_failed" });
   try {
     await verifyFirebaseIdToken(authHeader.slice(7).trim(), env, requestHeader(req, "origin"));
   } catch {
-    return sendError(res, 401, "Invalid or expired session. Please sign in again.");
+    return sendError(res, 401, "Invalid or expired session. Please sign in again.", { failureCode: "auth_failed" });
   }
 
-  const { origin, destination, profile = "driving-car" } = requestBody(req) || {};
-  if (!origin || !destination
-    || !Number.isFinite(Number(origin.lat)) || !Number.isFinite(Number(origin.lng))
-    || !Number.isFinite(Number(destination.lat)) || !Number.isFinite(Number(destination.lng))) {
-    return sendError(res, 400, "Valid pickup and destination coordinates are required");
+  const body = requestBody(req) || {};
+  const origin = body.origin, destination = body.destination;
+  const profile = normaliseProfile(body.profile || "driving-car");
+  const validPoint = (p) => p && Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng))
+    && Math.abs(Number(p.lat)) <= 90 && Math.abs(Number(p.lng)) <= 180;
+  if (!validPoint(origin) || !validPoint(destination)) {
+    return sendError(res, 400, "Valid pickup and destination coordinates are required", { failureCode: "invalid_coordinates" });
   }
 
   const cacheKey = `${profile}:${pointKey(origin)}:${pointKey(destination)}`;
-  const cached = cacheGet(cacheKey);
-  if (cached) {
-    return res.status(200).json({ ...cached, fromCache: true });
+  const cached = cacheGet(routeCache, cacheKey, CACHE_TTL_MS);
+  if (cached) return res.status(200).json({ ...cached, fromCache: true });
+  const cachedFailure = cacheGet(failureCache, cacheKey, FAILURE_CACHE_TTL_MS);
+  if (cachedFailure) return res.status(200).json({ ...cachedFailure, fromCache: true });
+
+  const attempts = [];
+  const logFailure = (failure) => {
+    attempts.push(failure);
+    console.error(JSON.stringify({
+      event: "route.provider_failed", provider: failure.provider, code: failure.code,
+      status: failure.status, profile, route: cacheKey,
+    }));
+  };
+
+  const apiKey = clean(env.OPENROUTESERVICE_API_KEY);
+  if (apiKey) {
+    const { route, failure } = await tryOrs(origin, destination, profile, apiKey);
+    if (route) { cacheSet(routeCache, cacheKey, route); return res.status(200).json(route); }
+    logFailure(failure);
+  } else {
+    logFailure(classifyRouteFailure({
+      provider: "openrouteservice",
+      body: "OPENROUTESERVICE_API_KEY is not set on this deployment; using the key-free fallback provider",
+    }));
   }
 
-  try {
-    const geojson = await callOrs(origin, destination, profile, apiKey);
-    const route = parseOrsGeoJson(geojson);
-    if (!route) {
-      return res.status(200).json({
-        routeUnavailable: true, points: [], distanceKm: null, durationMinutes: null,
-        source: "unavailable", provider: "openrouteservice", alternatives: [],
-        error: "No road route could be calculated between these points. Check the pins and try again.",
-      });
-    }
-    cacheSet(cacheKey, route);
-    return res.status(200).json(route);
-  } catch (error) {
-    // Routing provider unreachable or rejected the request: report honestly,
-    // never a fabricated distance or travel time.
-    return res.status(200).json({
-      routeUnavailable: true, points: [], distanceKm: null, durationMinutes: null,
-      source: "unavailable", provider: "openrouteservice", alternatives: [],
-      error: "The road route could not be calculated right now. Check your pins and try again.",
-    });
-  }
+  const osrmBase = clean(env.OSRM_BASE_URL) || DEFAULT_OSRM_BASE;
+  const fallback = await tryOsrm(origin, destination, profile, osrmBase);
+  if (fallback.route) { cacheSet(routeCache, cacheKey, fallback.route); return res.status(200).json(fallback.route); }
+  logFailure(fallback.failure);
+
+  const failure = {
+    code: attempts[attempts.length - 1]?.code || "provider_error",
+    attempts,
+    detail: attempts.map((a) => `${a.provider}: ${a.code}${a.status ? ` (${a.status})` : ""}`).join("; "),
+  };
+  const unavailable = {
+    routeUnavailable: true, points: [], distanceKm: null, distanceMetres: null, displayDistanceKm: null,
+    durationMinutes: null, durationSeconds: null, source: "unavailable", provider: null,
+    distanceSource: "unavailable", profile, calculatedAt: new Date().toISOString(), alternatives: [],
+    failure,
+    error: "The road route could not be calculated right now. Check your pins and try again.",
+  };
+  cacheSet(failureCache, cacheKey, unavailable);
+  return res.status(200).json(unavailable);
 }

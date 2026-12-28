@@ -10,7 +10,7 @@ import MapView from "../components/MapView";
 import PlaceSearch from "../components/PlaceSearch";
 import { calculateRoute, ROUTE_UNAVAILABLE_MESSAGE } from "../lib/maps";
 import { getDirectory, PRICING_CONFIG_IDS } from "../lib/locations";
-import { quoteJourney } from "../lib/pricing";
+import { quoteDelivery } from "../lib/pricing";
 import { Badge, Empty, ErrorBox, SuccessBox, Spinner, statusTone, fmtDate } from "../components/ui";
 import { Package, MapPin, Navigation, ShieldCheck, LocateFixed, Star } from "lucide-react";
 import { setDoc, serverTimestamp } from "firebase/firestore";
@@ -70,7 +70,9 @@ export default function DeliveryPage() {
   const { user, profile } = useAuth();
   const [collectionPoint, setCollectionPoint] = useState(null), [destination, setDestination] = useState(null);
   const [collectionName, setCollectionName] = useState(""), [destinationName, setDestinationName] = useState("");
-  const [parcel, setParcel] = useState({ description: "", recipientName: "", recipientPhone: "", weight: "" });
+  const [parcel, setParcel] = useState({ description: "", recipientName: "", recipientPhone: "", weight: "", weightCategory: "light", size: "medium" });
+  const [deliveryVehicle, setDeliveryVehicle] = useState("moto");
+  const [extraStops, setExtraStops] = useState(0), [remoteArea, setRemoteArea] = useState(false), [specialHandling, setSpecialHandling] = useState(false);
   const [photo, setPhoto] = useState(null), [progress, setProgress] = useState(0);
   const pricingRequest = useAsyncData(getDirectory, []);
   const paymentRequest = useAsyncData(getPaymentSettings, []);
@@ -128,13 +130,20 @@ export default function DeliveryPage() {
     let cancelled = false;
     if (collectionPoint && destination) {
       setRouteInfo(null);
-      calculateRoute(collectionPoint, destination).then((info) => { if (!cancelled) setRouteInfo(info); }).catch(() => { if (!cancelled) setRouteInfo({ points: [], source: "unavailable", routeUnavailable: true, error: ROUTE_UNAVAILABLE_MESSAGE }); });
+      calculateRoute(collectionPoint, destination, {
+        category: deliveryVehicle === "bicycle" ? "bicycle" : "moto",
+        verifiedRoutes: pricingRequest.data?.routes || [],
+      }).then((info) => { if (!cancelled) setRouteInfo(info); }).catch(() => { if (!cancelled) setRouteInfo({ points: [], source: "unavailable", routeUnavailable: true, error: ROUTE_UNAVAILABLE_MESSAGE }); });
     } else setRouteInfo(null);
     return () => { cancelled = true; };
-  }, [collectionPoint?.lat, collectionPoint?.lng, destination?.lat, destination?.lng]);
+  }, [collectionPoint?.lat, collectionPoint?.lng, destination?.lat, destination?.lng, deliveryVehicle, pricingRequest.data?.routes]);
   const price = useMemo(() => (collectionPoint && destination && deliveryRule
-    ? quoteJourney({ from: collectionPoint, to: destination, route: routeInfo, category: "delivery", pricingRule: deliveryRule, averageKmh: 25 })
-    : null), [collectionPoint, destination, deliveryRule, routeInfo]);
+    ? quoteDelivery({
+        from: collectionPoint, to: destination, route: routeInfo, pricingRule: deliveryRule,
+        vehicle: deliveryVehicle,
+        parcel: { weightCategory: parcel.weightCategory || "light", size: parcel.size || "medium", additionalStops: extraStops, remoteArea, specialHandling },
+      })
+    : null), [collectionPoint, destination, deliveryRule, routeInfo, deliveryVehicle, parcel.weightCategory, parcel.size, extraStops, remoteArea, specialHandling]);
   const book = async () => {
     if (!isOnline()) return setErr(SERVICE_UNAVAILABLE);
     setErr(""); setMsg(""); setBusy(true);
@@ -152,10 +161,12 @@ export default function DeliveryPage() {
         route: routeInfo, shownAmount: price.amount, paymentMethod: method, reference: needsReference ? reference : "",
         photo: photoUpload, proof: proofUpload,
         pricingRuleId: PRICING_CONFIG_IDS.delivery, routeSource: routeInfo.source,
-        fareBreakdown: { metered: price.metered, discount: price.discountAmount, promotion: price.promotionLabel, pricingRuleId: price.pricingRuleId, routeSource: routeInfo.source },
+        deliveryVehicle,
+        deliveryOptions: { weightCategory: parcel.weightCategory || "light", additionalStops: extraStops, remoteArea, specialHandling },
+        fareBreakdown: { metered: price.metered, discount: price.discountAmount, promotion: price.promotionLabel, pricingRuleId: price.pricingRuleId, routeSource: routeInfo.source, breakdown: price.breakdown, parcelCharges: price.parcelCharges },
       });
       setMsg(`Delivery ${delivery.ref} created. Keep the recipient PIN ${delivery.pin} private and share it only when handing over the parcel.`);
-      setParcel({ description: "", recipientName: "", recipientPhone: "", weight: "" }); setPhoto(null); setProof(null); setReference("");
+      setParcel({ description: "", recipientName: "", recipientPhone: "", weight: "", weightCategory: "light", size: "medium" }); setExtraStops(0); setRemoteArea(false); setSpecialHandling(false); setPhoto(null); setProof(null); setReference("");
       await notify(user.uid, "Delivery booked", `${delivery.ref} is waiting for a courier. Delivery PIN: ${delivery.pin}.`).catch((error) => setErr(`Delivery was created, but the notification could not be sent: ${userMessage(error)}`));
     } catch (e) {
       if (e.code === "price-changed") { clearSettingsCache(); pricingRequest.retry(); }
@@ -187,6 +198,10 @@ export default function DeliveryPage() {
         <label>Recipient phone<input value={parcel.recipientPhone} onChange={(e) => setParcel({ ...parcel, recipientPhone: e.target.value })} /></label>
         <label>Approximate weight (optional)<input value={parcel.weight} onChange={(e) => setParcel({ ...parcel, weight: e.target.value })} /></label>
         <div className="grid-2"><label>Parcel category<select value={parcel.category || "general"} onChange={(e) => setParcel({ ...parcel, category: e.target.value })}><option value="general">General goods</option><option value="documents">Documents</option><option value="food">Food</option><option value="fragile">Fragile</option><option value="large">Large / bulky</option></select></label><label>Parcel size<select value={parcel.size || "medium"} onChange={(e) => setParcel({ ...parcel, size: e.target.value })}><option value="small">Small (fits a bag)</option><option value="medium">Medium</option><option value="large">Large (needs space)</option></select></label></div>
+        <div className="grid-2"><label>Courier vehicle<select value={deliveryVehicle} onChange={(e) => setDeliveryVehicle(e.target.value)}><option value="moto">Motorcycle courier</option><option value="bicycle">Bicycle courier</option></select></label><label>Parcel weight<select value={parcel.weightCategory || "light"} onChange={(e) => setParcel({ ...parcel, weightCategory: e.target.value })}><option value="light">Light</option><option value="medium">Medium</option><option value="heavy">Heavy</option></select></label></div>
+        <div className="row"><label style={{ flex: "1 1 140px" }}>Additional stops<input type="number" min="0" max="5" step="1" value={extraStops} onChange={(e) => setExtraStops(Math.max(0, Math.min(5, Math.floor(Number(e.target.value) || 0))))} /></label>
+        <label className="check"><input type="checkbox" checked={remoteArea} onChange={(e) => setRemoteArea(e.target.checked)} /> Remote area</label>
+        <label className="check"><input type="checkbox" checked={specialHandling} onChange={(e) => setSpecialHandling(e.target.checked)} /> Special handling (fragile / careful)</label></div>
         <label>Parcel photograph<input type="file" accept="image/*" onChange={(e) => setPhoto(e.target.files[0])} /></label>
         {progress > 0 && <div className="progress"><span style={{ width: progress + "%" }} /></div>}
       </div></div>
@@ -195,6 +210,7 @@ export default function DeliveryPage() {
         <p className="muted">Map selection: <b>{activeMap}</b>. {price ? `${price.km} km · approximately ${price.mins} min road estimate · ${routeInfo.source}` : "Set both points to calculate a real road route and fare estimate."}</p>
         {routeInfo?.routeUnavailable && <div className="alert warn">{routeInfo.error || ROUTE_UNAVAILABLE_MESSAGE}</div>}
         {price && <div className="fare-box"><span>CMT Delivery</span><b>{fmtZMW(price.amount)}</b></div>}
+        {price?.breakdown && <p className="muted">Delivery price before you confirm: courier base {fmtZMW(price.breakdown.baseFare)} + {price.breakdown.distanceKm} km × {fmtZMW(price.breakdown.perKm)} ({fmtZMW(price.breakdown.distanceCharge)}) + time {fmtZMW(price.breakdown.timeCharge)}{price.parcelCharges?.total > 0 ? ` + parcel charges ${fmtZMW(price.parcelCharges.total)}` : ""}{price.discountAmount > 0 ? ` − ${price.promotionLabel || "promotion"} (${fmtZMW(price.discountAmount)})` : ""} · {routeInfo.source}{routeInfo.distanceSource === "admin_verified" ? " (distance measured and approved by CMT)" : ""}.</p>}
         <div className="form">
           <label>Payment method<select value={method} onChange={(e) => setMethod(e.target.value)}>{PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m.replaceAll("_", " ")}</option>)}</select></label>
           {method === "cmt_wallet" ? <div className="alert info">Wallet balance: {walletRequest.loading ? "loading…" : fmtZMW(walletBalance)}. The price is taken from it when an administrator approves your payment.</div> : paymentSettings?.instructions?.[method] && <div className="alert info">{paymentSettings.instructions[method]}</div>}

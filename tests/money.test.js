@@ -5,10 +5,16 @@ import { canResubmitDeliveryPayment, cancellationCharge, DEFAULT_PRICING, driver
 const at = (minute) => ({ toMillis: () => minute * 60000 });
 const A = { lat: -11.2163888, lng: 33.1586173 }, B = { lat: -11.2613888, lng: 33.1586173 }; // Chama town, and a point about 5 km south
 
-test("quote uses the route when there is one and never goes below the straight line", () => {
+test("quote bills the route's own road distance, never the straight line", () => {
   const routed = quoteTrip(DEFAULT_PRICING.car, A, B, { distanceKm: 7, durationMinutes: 12 });
-  assert.deepEqual(routed, { km: 7, mins: 12, amount: 99, commission: 14.85 });
-  assert.ok(Math.abs(quoteTrip(DEFAULT_PRICING.car, A, B, { distanceKm: 1, durationMinutes: 12 }).km - 5) < 0.05);
+  assert.equal(routed.km, 7);
+  assert.equal(routed.mins, 12);
+  assert.equal(routed.amount, 99);
+  assert.equal(routed.commission, 14.85);
+  assert.equal(routed.breakdown.distanceCharge, 56); // 7 km × K8
+  // A provider distance below the straight line is reported as measured,
+  // not silently raised to the pin-to-pin distance.
+  assert.equal(quoteTrip(DEFAULT_PRICING.car, A, B, { distanceKm: 1, durationMinutes: 12 }).km, 1);
   assert.equal(quoteTrip(DEFAULT_PRICING.car, A, A).amount, 32.5);
   assert.equal(quoteTrip({ ...DEFAULT_PRICING.car, minimumFare: 40 }, A, A).amount, 40);
 });

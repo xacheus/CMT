@@ -216,11 +216,18 @@ export async function seedVerifiedDirectory(database = db, adminUid = "") {
   return { places: VERIFIED_PLACES.length, routes: VERIFIED_ROUTES.length };
 }
 
-/** Record a failed route calculation for administrator review. */
-export async function logRouteError(database = db, { routeId, direction = "", message = "", category = "" }) {
+/** Record a failed route calculation for administrator review, keeping the
+ *  structured failure diagnostic (provider/status/code, sanitized) so the
+ *  actual technical reason is visible to administrators instead of only the
+ *  generic customer message. No coordinates or credentials are stored. */
+export async function logRouteError(database = db, { routeId, direction = "", message = "", category = "", failure = null }) {
   if (!routeId || !message) return null;
+  const attempts = Array.isArray(failure?.attempts) ? failure.attempts : [];
   const ref = await addDoc(collection(database, "route_error_logs"), {
     routeId, direction, message: String(message).slice(0, 350), category,
+    failureCode: String(failure?.code || attempts[attempts.length - 1]?.code || "").slice(0, 60),
+    provider: String(failure?.provider || attempts[attempts.length - 1]?.provider || "").slice(0, 40),
+    detail: String(failure?.detail || attempts.map((a) => `${a.provider || ""}: ${a.code || ""}${a.status ? ` (${a.status})` : ""}`).join("; ")).slice(0, 350),
     resolved: false, createdAt: serverTimestamp(),
   });
   return ref.id;

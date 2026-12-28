@@ -36,6 +36,7 @@ export default function PassengerHome() {
   const [routeInfo, setRouteInfo] = useState(null), [routeLoading, setRouteLoading] = useState(false);
   const [err, setErr] = useState(""), [info, setInfo] = useState(""), [busy, setBusy] = useState(false);
   const [rating, setRating] = useState(5), [payMethod, setPayMethod] = useState("cash"), [payRef, setPayRef] = useState(""), [proof, setProof] = useState(null);
+  const [additionalStops, setAdditionalStops] = useState(0);
   // The method for paying an existing ride starts from what was chosen when booking it.
   const [tripPay, setTripPay] = useState({ rideId: "", method: "" });
   const [justSaved, setJustSaved] = useState([]);
@@ -93,22 +94,41 @@ export default function PassengerHome() {
       setRouteInfo(null); setRouteLoading(false); return undefined;
     }
     setRouteLoading(true); setRouteInfo(null);
-    calculateRoute(pickup, dest).then((info) => {
+    calculateRoute(pickup, dest, {
+      category: cat, verifiedRoutes: directory?.routes || [],
+      routeId: journey.routeId || null,
+      originPlaceId: journey.fromPlace?.id || null,
+      destinationPlaceId: journey.toPlace?.id || journey.townPlace?.id || null,
+    }).then((info) => {
       if (cancelled) return;
       setRouteInfo(info);
       if (info.routeUnavailable && journey.routeId) {
-        logRouteError(db, { routeId: journey.routeId, direction: journey.direction, message: info.error, category: cat }).catch(() => {});
+        logRouteError(db, { routeId: journey.routeId, direction: journey.direction, message: info.error, category: cat, failure: info.failure }).catch(() => {});
       }
     }).catch(() => {
       if (!cancelled) setRouteInfo({ routeUnavailable: true, points: [], distanceKm: null, durationMinutes: null, error: ROUTE_UNAVAILABLE_MESSAGE });
     }).finally(() => { if (!cancelled) setRouteLoading(false); });
     return () => { cancelled = true; };
-  }, [pickup?.lat, pickup?.lng, dest?.lat, dest?.lng, journey?.kind, journey?.routeId, journey?.suspended, cat]);
+  }, [pickup?.lat, pickup?.lng, dest?.lat, dest?.lng, journey?.kind, journey?.routeId, journey?.suspended, cat, directory?.routes]);
   const pricingRule = journey ? directory?.pricingConfigs?.[journey.pricingConfigId] || null : null;
   const fixedFare = journey?.routeId ? activeFixedFare(directory?.fixedFares, journey.routeId, cat) : null;
-  const fare = useMemo(() => (pickup && dest && pricingRule && routeInfo && !routeInfo.routeUnavailable
-    ? quoteJourney({ from: pickup, to: dest, route: routeInfo, category: cat, pricingRule, fixedFare })
-    : null), [pickup, dest, pricingRule, routeInfo, cat, fixedFare]);
+  const fare = useMemo(() => {
+    if (!pickup || !dest || !pricingRule || !routeInfo) return null;
+    if (routeInfo.routeUnavailable) {
+      // A fixed inter-town fare comes from the approved admin record
+      // alone: it can be shown (and booked) even with no live route, and
+      // its distance is honestly reported as not calculated yet.
+      if (fixedFare && Number(fixedFare.amount) > 0) {
+        return {
+          amount: +Number(fixedFare.amount).toFixed(2), fixedFareAmount: Number(fixedFare.amount),
+          metered: null, discountAmount: 0, promotionLabel: null, pricingRuleId: journey?.pricingConfigId || null,
+          km: null, mins: null, distanceSource: "verified", breakdown: { fixedFare: true },
+        };
+      }
+      return null;
+    }
+    return quoteJourney({ from: pickup, to: dest, route: routeInfo, category: cat, pricingRule, fixedFare, additionalStops });
+  }, [pickup, dest, pricingRule, routeInfo, cat, fixedFare, additionalStops]);
   const activeBooking = bookings.find((b) => ACTIVE.includes(b.status));
   const booking = activeBooking || bookings[0];
   const pinRequest = useFirestoreDocument(PASSENGER_CANCELLABLE.includes(booking?.status) ? `booking_pins/${booking.id}` : null);
@@ -129,12 +149,13 @@ export default function PassengerHome() {
   const dataError = bookingError || driverLocations.error || savedAddresses.error || pinRequest.error;
   const dataLoading = bookingLoading || driverLocations.loading || savedAddresses.loading || pinRequest.loading;
   const retryData = () => { directoryRequest.retry(); paymentRequest.retry(); driverLocations.retry(); userBookings.retry(); lockRequest.retry(); walletRequest.retry(); savedAddresses.retry(); pinRequest.retry(); trackedDriverRequest.retry(); };
-  const canBook = Boolean(fare && routeInfo && !routeInfo.routeUnavailable && journey && journey.kind !== "unsupported" && !journey.suspended);
+  const canBook = Boolean(fare && routeInfo && journey && journey.kind !== "unsupported" && !journey.suspended
+    && (!routeInfo.routeUnavailable || fare.distanceSource === "verified"));
   const driverUnavailable = !lowData && !driverLocations.loading && drivers.length === 0;
 
   const book = async () => {
     if (!isOnline()) return setErr(SERVICE_UNAVAILABLE);
-    if (!pickup || !dest || !fare || !routeInfo || routeInfo.routeUnavailable) return setErr("A calculated road route is required before a booking can be confirmed.");
+    if (!pickup || !dest || !fare || !routeInfo || (routeInfo.routeUnavailable && fare.distanceSource !== "verified")) return setErr("A calculated road route is required before a booking can be confirmed.");
     if (!journey || journey.kind === "unsupported") return setErr(journey?.reason || "This journey is outside CMT's current operating area.");
     if (journey.suspended) return setErr("This route is temporarily suspended. Please try again later or contact CMT support.");
     if (payMethod === "cmt_wallet" && walletBalance < fare.amount + feeDue) return setErr(`Your wallet has ${fmtZMW(walletBalance)}. Top up first or choose another payment method.`);
@@ -142,7 +163,8 @@ export default function PassengerHome() {
     try {
       const ride = await createRide(db, {
         user, profile, category: cat, pickup, destination: dest, destinationName: destName,
-        route: routeInfo, shownAmount: fare.amount, paymentMethod: payMethod,
+        route: routeInfo.routeUnavailable ? { ...routeInfo, distanceSource: "verified" } : routeInfo,
+        shownAmount: fare.amount, paymentMethod: payMethod, additionalStops,
         pricingRuleId: journey.pricingConfigId, routeId: journey.routeId || null,
         routeDirection: journey.direction || "local", routeSource: routeInfo.source,
         originPlaceId: journey.fromPlace?.id || null,
@@ -287,10 +309,12 @@ export default function PassengerHome() {
             {routeLoading && <p className="muted" role="status">Calculating the real road route and travel time…</p>}
             {journey?.suspended && <div className="alert error" role="alert"><AlertTriangle size={16} /> This route is temporarily suspended. {journey.suspensionReason || "Please try again later or contact CMT support."}</div>}
             {journey?.kind === "unsupported" && <div className="alert warn" role="alert">{journey.reason}</div>}
-            {routeInfo?.routeUnavailable && <div className="alert warn" role="alert"><AlertTriangle size={16} /> {routeInfo.error || ROUTE_UNAVAILABLE_MESSAGE}</div>}
+            {routeInfo?.routeUnavailable && <div className="alert warn" role="alert"><AlertTriangle size={16} /> {routeInfo.error || ROUTE_UNAVAILABLE_MESSAGE} <button type="button" className="btn ghost sm" onClick={() => { setMapTarget("destination"); document.getElementById("book")?.scrollIntoView({ behavior: "smooth" }); window.scrollTo?.({ top: 0, behavior: "smooth" }); }}>Move the destination pin on the map</button></div>}
+            {fare && fare.fixedFareAmount == null && <label>Additional stops<input type="number" min="0" max="5" step="1" value={additionalStops} onChange={(e) => setAdditionalStops(Math.max(0, Math.min(5, Math.floor(Number(e.target.value) || 0))))} /></label>}
             {fare && <div className="fare-box"><span><b>{journey.kind === "inter_town" ? journey.routeName : "Chama Boma local ride"}</b><br />{fare.km} km · ~{fare.mins} min road estimate{feeDue > 0 && <small> · includes {fmtZMW(feeDue)} cancellation fee from an earlier ride</small>}</span><b>{fmtZMW(fare.amount + feeDue)}</b></div>}
             {fare && <div className="fare-detail">
-              <p className="muted">{fare.fixedFareAmount != null ? `Approved fixed route fare: ${fmtZMW(fare.fixedFareAmount)}` : `Approved metered rate: ${fmtZMW(fare.metered)}`}{fare.discountAmount > 0 && ` − ${fare.promotionLabel || "promotion"} (${fmtZMW(fare.discountAmount)})`}. Route: {routeInfo.source}.</p>
+              <p className="muted">{fare.fixedFareAmount != null ? `Approved fixed route fare: ${fmtZMW(fare.fixedFareAmount)}` : `Approved metered rate: ${fmtZMW(fare.metered)}`}{fare.discountAmount > 0 && ` − ${fare.promotionLabel || "promotion"} (${fmtZMW(fare.discountAmount)})`}. Route: {routeInfo.source}{routeInfo.distanceSource === "admin_verified" ? " (distance measured and approved by CMT)" : routeInfo.distanceSource === "gps_actual" ? " (recorded during the trip)" : ""}.</p>
+              {fare.breakdown && fare.fixedFareAmount == null && <p className="muted">Breakdown: base {fmtZMW(fare.breakdown.baseFare)} + {fare.breakdown.distanceKm} km × {fmtZMW(fare.breakdown.perKm)} ({fmtZMW(fare.breakdown.distanceCharge)}) + time {fmtZMW(fare.breakdown.timeCharge)}{fare.breakdown.demandAdjustment > 0 ? ` + demand ${fmtZMW(fare.breakdown.demandAdjustment)}` : ""}{fare.breakdown.additionalStops > 0 ? ` + ${fare.breakdown.additionalStops} stop(s) ${fmtZMW(fare.breakdown.extraCharges)}` : ""}{fare.breakdown.minimumAdjustment > 0 ? ` (minimum fare applied)` : ""}.</p>}
               <p className="muted">Fare estimate shown before booking. Your final fare is confirmed from CMT's approved pricing rules when you confirm. Waiting is free for {fare.fees.freeWaitingMinutes} minutes after arrival, then {fmtZMW(fare.fees.waitingPerMinute)}/min. Cancelling after a driver accepts costs {fmtZMW(fare.fees.cancellation)}.</p>
             </div>}
             {driverUnavailable && <div className="alert warn" role="status"><AlertTriangle size={16} /> No approved {CATEGORIES.find((c) => c.id === cat).label} driver is online right now. Your request will stay pending until a driver accepts, or contact CMT support for assistance.</div>}

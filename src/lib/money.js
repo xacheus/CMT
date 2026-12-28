@@ -4,11 +4,19 @@
 // firestore.rules re-checks these amounts on the server. If a formula or a
 // default changes here, change it there too; tests/firestore.test.js covers both.
 
+// additionalStopFee / demandMultiplier / avgSpeedKmh are administrator
+// configurable extras: the demand multiplier defaults to 1 (off), the stop
+// fee is charged per additional stop, and avgSpeedKmh is only used to label
+// an estimated duration for verified distances that carry no measured time.
+// delivery_moto / delivery_bicycle are the separate courier rate sets —
+// passenger ride prices are never reused for parcel delivery.
 export const DEFAULT_PRICING = {
-  car: { baseFare: 25, perKm: 8, perMinute: 1.5, minimumFare: 30, waitingPerMinute: 2, freeWaitingMinutes: 5, cancellationFee: 10, commissionRate: 0.15 },
-  moto: { baseFare: 15, perKm: 5, perMinute: 1, minimumFare: 20, waitingPerMinute: 1.5, freeWaitingMinutes: 5, cancellationFee: 5, commissionRate: 0.15 },
-  bicycle: { baseFare: 8, perKm: 3, perMinute: 0.5, minimumFare: 12, waitingPerMinute: 1, freeWaitingMinutes: 5, cancellationFee: 3, commissionRate: 0.1 },
-  delivery: { baseFare: 12, perKm: 4, perMinute: 0.8, minimumFare: 18, waitingPerMinute: 1.5, freeWaitingMinutes: 5, cancellationFee: 5, commissionRate: 0.15 },
+  car: { baseFare: 25, perKm: 8, perMinute: 1.5, minimumFare: 30, waitingPerMinute: 2, freeWaitingMinutes: 5, cancellationFee: 10, commissionRate: 0.15, additionalStopFee: 40, demandMultiplier: 1, avgSpeedKmh: 40 },
+  moto: { baseFare: 15, perKm: 5, perMinute: 1, minimumFare: 20, waitingPerMinute: 1.5, freeWaitingMinutes: 5, cancellationFee: 5, commissionRate: 0.15, additionalStopFee: 25, demandMultiplier: 1, avgSpeedKmh: 35 },
+  bicycle: { baseFare: 8, perKm: 3, perMinute: 0.5, minimumFare: 12, waitingPerMinute: 1, freeWaitingMinutes: 5, cancellationFee: 3, commissionRate: 0.1, additionalStopFee: 15, demandMultiplier: 1, avgSpeedKmh: 15 },
+  delivery: { baseFare: 12, perKm: 4, perMinute: 0.8, minimumFare: 18, waitingPerMinute: 1.5, freeWaitingMinutes: 5, cancellationFee: 5, commissionRate: 0.15, additionalStopFee: 30, demandMultiplier: 1, avgSpeedKmh: 35 },
+  delivery_moto: { baseFare: 12, perKm: 4, perMinute: 0.8, minimumFare: 18, waitingPerMinute: 1.5, freeWaitingMinutes: 5, cancellationFee: 5, commissionRate: 0.15, additionalStopFee: 30, demandMultiplier: 1, avgSpeedKmh: 35 },
+  delivery_bicycle: { baseFare: 8, perKm: 2.5, perMinute: 0.5, minimumFare: 12, waitingPerMinute: 1, freeWaitingMinutes: 5, cancellationFee: 3, commissionRate: 0.15, additionalStopFee: 20, demandMultiplier: 1, avgSpeedKmh: 15 },
 };
 
 const money = (n) => +Number(n || 0).toFixed(2);
@@ -24,16 +32,30 @@ export const haversineKm = (a, b) => {
 export const priceFor = (pricing, category) => ({ ...DEFAULT_PRICING[category], ...(pricing?.[category] || {}) });
 
 /**
- * Quote a trip. The distance is never below the straight line between the two
- * points and the time never implies more than 120 km/h, because the security
- * rules reject anything lower.
+ * Quote a trip from a calculated road route. The billable distance is the
+ * route's own road distance (automatic provider result or administrator-
+ * verified distance) — never the straight line between the pins. With no
+ * route there is no road distance to bill (km = 0); callers must refuse to
+ * quote in that case. The security rules independently require the quoted
+ * kilometres to be at least the straight-line distance, which a genuine
+ * road route satisfies.
  */
 export function quoteTrip(price, from, to, route, averageKmh = 30) {
-  const direct = haversineKm(from, to);
-  const km = money(Math.max(route?.distanceKm ?? direct, direct));
-  const mins = Math.max(5, Math.round(route?.durationMinutes ?? (km / averageKmh) * 60), Math.ceil(km * 0.5));
+  const km = Number.isFinite(Number(route?.distanceKm)) ? money(route.distanceKm) : 0;
+  const mins = Math.max(5, Math.round(Number(route?.durationMinutes) || (km / averageKmh) * 60), Math.ceil(km * 0.5));
   const amount = money(Math.max(price.minimumFare, price.baseFare + price.perKm * km + price.perMinute * mins));
-  return { km, mins, amount, commission: money(amount * price.commissionRate) };
+  const breakdown = {
+    baseFare: money(price.baseFare),
+    distanceKm: km,
+    perKm: money(price.perKm),
+    distanceCharge: money(price.perKm * km),
+    durationMinutes: mins,
+    perMinute: money(price.perMinute),
+    timeCharge: money(price.perMinute * mins),
+    minimumFare: money(price.minimumFare),
+    total: amount,
+  };
+  return { km, mins, amount, commission: money(amount * price.commissionRate), breakdown };
 }
 
 /** Charge terms copied onto a booking, so later price changes never alter an existing trip. */

@@ -5,7 +5,7 @@ import { useAuth } from "../context/AuthContext";
 import { clearSettingsCache, fmtZMW } from "../lib/domain";
 import { calculateRoute, ROUTE_UNAVAILABLE_MESSAGE } from "../lib/maps";
 import { aliasesFor, clearDirectoryCache, logRouteError, resolveRouteError, seedVerifiedDirectory } from "../lib/locations";
-import { PRICING_CONFIG_DEFAULTS, PRICING_CONFIG_IDS, ROUTE_IDS, VERIFIED_AREA } from "../lib/locationData";
+import { DEFAULT_DELIVERY_CHARGES, PRICING_CONFIG_DEFAULTS, PRICING_CONFIG_IDS, ROUTE_IDS, VERIFIED_AREA } from "../lib/locationData";
 import { buildPricingRuleDoc, INTER_TOWN_CATEGORIES, RIDE_CATEGORIES } from "../lib/pricing";
 import { uploadToCloudinary, FOLDERS } from "../lib/cloudinary";
 import { useFirestoreCollection } from "../lib/firestoreData";
@@ -16,7 +16,7 @@ import { ArrowRightLeft, BadgeCheck, CheckCircle2, Edit2, Eye, Map as MapIcon, M
 
 const TABS = [
   ["overview", "Service area & routes", MapPin],
-  ["routes", "Routes & Fare Management", RouteIcon],
+  ["routes", "Routes & Distance Management", RouteIcon],
   ["places", "Chama Boma places", BadgeCheck],
   ["aliases", "Aliases & local names", Tag],
   ["destinations", "Inter-town destinations", ArrowRightLeft],
@@ -44,6 +44,20 @@ function configForm(docData, configId) {
     freeWaitingMinutes: Number(meta.freeWaitingMinutes ?? defaults.freeWaitingMinutes),
     cancellationFee: Number(meta.cancellationFee ?? defaults.cancellationFee),
     commissionRate: Number(meta.commissionRate ?? defaults.commissionRate),
+    additionalStopFee: Number(meta.additionalStopFee ?? defaults.additionalStopFee ?? 40),
+    demandMultiplier: Number(meta.demandMultiplier ?? defaults.demandMultiplier ?? 1),
+    avgSpeedKmh: Number(meta.avgSpeedKmh ?? defaults.avgSpeedKmh ?? 40),
+    deliveryRates: {
+      moto: { baseFee: Number(meta.deliveryRates?.moto?.baseFee ?? defaults.deliveryRates?.moto?.baseFee ?? 12), perKm: Number(meta.deliveryRates?.moto?.perKm ?? defaults.deliveryRates?.moto?.perKm ?? 4), perMinute: Number(meta.deliveryRates?.moto?.perMinute ?? defaults.deliveryRates?.moto?.perMinute ?? 0.8), minimumFee: Number(meta.deliveryRates?.moto?.minimumFee ?? defaults.deliveryRates?.moto?.minimumFee ?? 18) },
+      bicycle: { baseFee: Number(meta.deliveryRates?.bicycle?.baseFee ?? defaults.deliveryRates?.bicycle?.baseFee ?? 8), perKm: Number(meta.deliveryRates?.bicycle?.perKm ?? defaults.deliveryRates?.bicycle?.perKm ?? 2.5), perMinute: Number(meta.deliveryRates?.bicycle?.perMinute ?? defaults.deliveryRates?.bicycle?.perMinute ?? 0.5), minimumFee: Number(meta.deliveryRates?.bicycle?.minimumFee ?? defaults.deliveryRates?.bicycle?.minimumFee ?? 12) },
+    },
+    deliveryCharges: {
+      weightFees: { ...DEFAULT_DELIVERY_CHARGES.weightFees, ...(meta.deliveryCharges?.weightFees || defaults.deliveryCharges?.weightFees || {}) },
+      sizeFees: { ...DEFAULT_DELIVERY_CHARGES.sizeFees, ...(meta.deliveryCharges?.sizeFees || defaults.deliveryCharges?.sizeFees || {}) },
+      additionalStopFee: Number(meta.deliveryCharges?.additionalStopFee ?? defaults.deliveryCharges?.additionalStopFee ?? DEFAULT_DELIVERY_CHARGES.additionalStopFee),
+      remoteAreaSurcharge: Number(meta.deliveryCharges?.remoteAreaSurcharge ?? defaults.deliveryCharges?.remoteAreaSurcharge ?? DEFAULT_DELIVERY_CHARGES.remoteAreaSurcharge),
+      specialHandlingFee: Number(meta.deliveryCharges?.specialHandlingFee ?? defaults.deliveryCharges?.specialHandlingFee ?? DEFAULT_DELIVERY_CHARGES.specialHandlingFee),
+    },
     promotions: {
       active: Boolean(docData?.promotions?.active),
       type: docData?.promotions?.type || "percent",
@@ -63,11 +77,14 @@ export default function AdminLocations() {
   const [fixedEdits, setFixedEdits] = useState({});
   const [suspendReason, setSuspendReason] = useState({});
   const [routeSearch, setRouteSearch] = useState("");
+  const [routeFilter, setRouteFilter] = useState("all");
   const [showRouteForm, setShowRouteForm] = useState(false);
   const [routeForm, setRouteForm] = useState({
     id: "", name: "", originName: "Chama Boma", originLat: VERIFIED_AREA.lat, originLng: VERIFIED_AREA.lng,
+    originPlaceId: "", destinationPlaceId: "",
     destinationName: "", destinationLat: "", destinationLng: "",
     routeCategory: "inter_town", pricingConfigId: PRICING_CONFIG_IDS.local, active: true,
+    verifiedDistanceKm: "", verifiedDurationMinutes: "", verificationStatus: "unverified", verifiedNote: "",
   });
   const [selectedRouteId, setSelectedRouteId] = useState("");
   const [routePanel, setRoutePanel] = useState(""); // "map" | "bookings" | "errors" | ""
@@ -126,16 +143,27 @@ export default function AdminLocations() {
       const result = await calculateRoute(from, to);
       if (result.routeUnavailable) {
         const message = result.error || ROUTE_UNAVAILABLE_MESSAGE;
-        await logRouteError(db, { routeId: route.id, direction, message }).catch(() => {});
+        await logRouteError(db, { routeId: route.id, direction, message, failure: result.failure }).catch(() => {});
         await setDoc(doc(db, "route_status", route.id), {
-          routeId: route.id, lastError: { direction, message, at: serverTimestamp() }, updatedAt: serverTimestamp(),
+          routeId: route.id,
+          lastError: {
+            direction, message, at: serverTimestamp(),
+            code: result.failure?.code || "", provider: result.failure?.provider || "",
+            detail: String(result.failure?.detail || "").slice(0, 300),
+          },
+          updatedAt: serverTimestamp(),
         }, { merge: true });
         setErr(`No road route could be calculated for ${route.name} (${direction}). The error has been logged for review. No distance or fare was estimated.`);
       } else {
         await setDoc(doc(db, "routes", route.id), {
           distanceKm: result.distanceKm,
+          distanceMetres: result.distanceMetres ?? null,
           durationMinutes: result.durationMinutes,
           routeSource: result.source,
+          provider: result.provider || null,
+          profile: result.profile || null,
+          distanceSource: "automatic",
+          points: result.points || [],
           calculatedDirection: direction,
           calculatedAt: serverTimestamp(),
           lastError: null,
@@ -307,13 +335,23 @@ export default function AdminLocations() {
 
   const filteredRoutes = useMemo(() => {
     const q = routeSearch.trim().toLowerCase();
-    if (!q) return activeRoutes;
-    return activeRoutes.filter((r) =>
-      [r.id, r.name, r.origin?.name, r.destination?.name, r.routeCategory, r.pricingConfigId]
-        .filter(Boolean)
-        .some((v) => String(v).toLowerCase().includes(q)),
-    );
-  }, [activeRoutes, routeSearch]);
+    return activeRoutes.filter((r) => {
+      if (q && ![r.id, r.name, r.origin?.name, r.destination?.name, r.routeCategory, r.pricingConfigId]
+        .filter(Boolean).some((v) => String(v).toLowerCase().includes(q))) return false;
+      const category = r.routeCategory || (r.pricingConfigId === PRICING_CONFIG_IDS.delivery ? "delivery" : "inter_town");
+      if (routeFilter === "local_chama_boma") return category === "local";
+      if (routeFilter === "inter_town") return category === "inter_town";
+      if (routeFilter === "motorcycle") return category === "motorcycle";
+      if (routeFilter === "bicycle") return category === "bicycle";
+      if (routeFilter === "delivery") return category === "delivery";
+      if (routeFilter === "unverified") return r.verificationStatus !== "approved";
+      if (routeFilter === "failed") {
+        const status = routeStatus.rows.find((st) => st.routeId === r.id);
+        return Boolean(status?.lastError) || errorLogs.rows.some((e) => e.routeId === r.id && !e.resolved);
+      }
+      return true;
+    });
+  }, [activeRoutes, routeSearch, routeFilter, routeStatus.rows, errorLogs.rows]);
 
   const selectedRoute = activeRoutes.find((r) => r.id === selectedRouteId) || null;
   const routeBookings = selectedRoute
@@ -335,6 +373,31 @@ export default function AdminLocations() {
     return matches.map((f) => `${f.category}: ${fmtZMW(f.amount)}`).join(", ");
   };
 
+  const routeDistanceSource = (route) => route.distanceSource
+    || (Number(route.verifiedDistanceKm) > 0 ? "admin_verified" : (Number.isFinite(Number(route.distanceKm)) ? "automatic" : null));
+  const routeVerificationLabel = (route) => (route.verificationStatus === "approved" ? "Approved"
+    : route.verificationStatus === "pending" ? "Pending verification" : "Unverified");
+
+  const verifyRouteDistance = async (route) => {
+    setBusy(route.id); setErr(""); setMsg("");
+    try {
+      await setDoc(doc(db, "routes", route.id), {
+        verificationStatus: "approved", distanceSource: "admin_verified",
+        verifiedBy: user.uid, verifiedAt: serverTimestamp(), updatedAt: serverTimestamp(), updatedBy: user.uid,
+      }, { merge: true });
+      await audit("route.distance_verified", "routes", route.id, { verifiedDistanceKm: route.verifiedDistanceKm });
+      clearDirectoryCache();
+      setMsg(`${route.name}: verified distance ${Number(route.verifiedDistanceKm).toFixed(2)} km approved for passenger use.`);
+    } catch (e) { setErr(userMessage(e)); } finally { setBusy(""); }
+  };
+
+  const selectRoutePlace = (side, placeId) => {
+    const place = places.rows.find((pl) => pl.id === placeId);
+    if (!place) return;
+    if (side === "origin") setRouteForm((prev) => ({ ...prev, originPlaceId: place.id, originName: place.name, originLat: place.lat, originLng: place.lng }));
+    else setRouteForm((prev) => ({ ...prev, destinationPlaceId: place.id, destinationName: place.name, destinationLat: place.lat, destinationLng: place.lng }));
+  };
+
   const openEditRoute = (route) => {
     setRouteForm({
       id: route.id,
@@ -348,6 +411,12 @@ export default function AdminLocations() {
       routeCategory: route.routeCategory || "inter_town",
       pricingConfigId: route.pricingConfigId || PRICING_CONFIG_IDS.local,
       active: route.active !== false,
+      originPlaceId: route.originPlaceId || "",
+      destinationPlaceId: route.destinationPlaceId || "",
+      verifiedDistanceKm: route.verifiedDistanceKm ?? "",
+      verifiedDurationMinutes: route.verifiedDurationMinutes ?? "",
+      verificationStatus: route.verificationStatus || "unverified",
+      verifiedNote: route.verifiedNote || "",
     });
     setShowRouteForm(true);
     setMapCaptureTarget(null);
@@ -368,15 +437,35 @@ export default function AdminLocations() {
     try {
       const id = routeForm.id.trim() || `route-${routeForm.originName.trim().toLowerCase().replaceAll(/\s+/g, "-")}-${routeForm.destinationName.trim().toLowerCase().replaceAll(/\s+/g, "-")}`;
       const name = routeForm.name.trim() || `${routeForm.originName.trim()} ↔ ${routeForm.destinationName.trim()}`;
+      const verifiedKm = routeForm.verifiedDistanceKm === "" || routeForm.verifiedDistanceKm == null ? null : Number(routeForm.verifiedDistanceKm);
+      if (verifiedKm != null && (!Number.isFinite(verifiedKm) || verifiedKm <= 0)) {
+        throw new Error("Enter a positive field-verified distance in kilometres, or leave it blank.");
+      }
+      const verifiedMins = routeForm.verifiedDurationMinutes === "" || routeForm.verifiedDurationMinutes == null ? null : Number(routeForm.verifiedDurationMinutes);
+      if (verifiedMins != null && (!Number.isFinite(verifiedMins) || verifiedMins <= 0)) {
+        throw new Error("Enter a positive verified journey time in minutes, or leave it blank.");
+      }
+      if (routeForm.verificationStatus === "approved" && !verifiedKm) {
+        throw new Error("An approved route needs a verified distance. Enter the measured kilometres first.");
+      }
       const payload = {
         id,
         name,
         origin: { name: routeForm.originName.trim(), lat: oLat, lng: oLng },
         destination: { name: routeForm.destinationName.trim(), lat: dLat, lng: dLng },
+        originPlaceId: routeForm.originPlaceId || null,
+        destinationPlaceId: routeForm.destinationPlaceId || null,
         routeCategory: routeForm.routeCategory,
         pricingConfigId: routeForm.pricingConfigId,
         bidirectional: true,
         active: routeForm.active,
+        verifiedDistanceKm: verifiedKm,
+        verifiedDurationMinutes: verifiedMins,
+        verificationStatus: routeForm.verificationStatus,
+        verifiedNote: routeForm.verifiedNote?.trim() || "",
+        distanceSource: verifiedKm ? "admin_verified" : null,
+        verifiedBy: routeForm.verificationStatus === "approved" ? user.uid : "",
+        verifiedAt: routeForm.verificationStatus === "approved" ? serverTimestamp() : null,
         updatedAt: serverTimestamp(),
         updatedBy: user.uid,
         ...(routeForm.id ? {} : { createdAt: serverTimestamp(), distanceKm: null, durationMinutes: null, routeSource: null }),
@@ -393,8 +482,10 @@ export default function AdminLocations() {
       setMapCaptureTarget(null);
       setRouteForm({
         id: "", name: "", originName: "Chama Boma", originLat: VERIFIED_AREA.lat, originLng: VERIFIED_AREA.lng,
+        originPlaceId: "", destinationPlaceId: "",
         destinationName: "", destinationLat: "", destinationLng: "",
         routeCategory: "inter_town", pricingConfigId: PRICING_CONFIG_IDS.local, active: true,
+        verifiedDistanceKm: "", verifiedDurationMinutes: "", verificationStatus: "unverified", verifiedNote: "",
       });
     } catch (e) { setErr(userMessage(e)); } finally { setBusy(""); }
   };
@@ -427,6 +518,7 @@ export default function AdminLocations() {
               <p className="muted">{route.origin.name} ↔ {route.destination.name} · bidirectional · pricing config <code>{route.pricingConfigId}</code></p>
               <p><b>Calculated road distance:</b> {Number.isFinite(Number(route.distanceKm)) ? `${Number(route.distanceKm).toFixed(1)} km` : "Not calculated yet"} · <b>Estimated travel time:</b> {Number.isFinite(Number(route.durationMinutes)) ? `~${Math.round(route.durationMinutes)} min` : "Not calculated yet"}</p>
               <p className="muted">Source: {route.routeSource || "—"} {route.calculatedAt ? `· Calculated ${fmtDate(route.calculatedAt)} (${route.calculatedDirection || "forward"})` : ""}</p>
+              {Number(route.verifiedDistanceKm) > 0 && <p className="muted">Administrator-verified distance: {Number(route.verifiedDistanceKm).toFixed(2)} km · {routeVerificationLabel(route)}{route.verifiedNote ? ` · ${route.verifiedNote}` : ""}</p>}
               {calc && <p className="muted">Latest status check ({calc.direction}): {Number(calc.distanceKm).toFixed(1)} km · ~{Math.round(calc.durationMinutes)} min · {calc.source} · {fmtDate(calc.calculatedAt)}</p>}
               {status?.lastError && <div className="alert warn">Last failed calculation ({status.lastError.direction}): {status.lastError.message} · {fmtDate(status.lastError.at)}</div>}
               <div className="row">
@@ -451,18 +543,32 @@ export default function AdminLocations() {
               <Search size={14} />
               <input placeholder="Search routes…" value={routeSearch} onChange={(e) => setRouteSearch(e.target.value)} style={{ maxWidth: 220 }} />
             </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 6, margin: 0 }}>Show
+              <select value={routeFilter} onChange={(e) => setRouteFilter(e.target.value)} style={{ maxWidth: 210 }}>
+                <option value="all">All routes</option>
+                <option value="local_chama_boma">Chama Boma local routes</option>
+                <option value="inter_town">Inter-town routes</option>
+                <option value="motorcycle">Motorcycle routes</option>
+                <option value="bicycle">Bicycle routes</option>
+                <option value="delivery">Delivery routes</option>
+                <option value="unverified">Unverified routes</option>
+                <option value="failed">Failed route calculations</option>
+              </select>
+            </label>
             <button className="btn primary sm" onClick={() => {
               setRouteForm({
                 id: "", name: "", originName: "Chama Boma", originLat: VERIFIED_AREA.lat, originLng: VERIFIED_AREA.lng,
+                originPlaceId: "", destinationPlaceId: "",
                 destinationName: "", destinationLat: "", destinationLng: "",
                 routeCategory: "inter_town", pricingConfigId: PRICING_CONFIG_IDS.local, active: true,
+                verifiedDistanceKm: "", verifiedDurationMinutes: "", verificationStatus: "unverified", verifiedNote: "",
               });
               setShowRouteForm((v) => !v);
               setMapCaptureTarget(null);
             }}><Plus size={14} /> Add route</button>
           </div>
         </div>
-        <p className="muted">View, search, add, edit, activate/suspend routes, configure fares, inspect bookings and route errors, or click on the map to capture verified coordinates.</p>
+        <p className="muted">Every configured route is listed here, with or without bookings. Distances are either calculated automatically from the road network or verified by an administrator from a real measurement — the source and verification status are shown on every row. Search for origin and destination places, or pick them on the map; no manual latitude/longitude entry is needed. When automatic routing cannot reach a rural road, enter its field-verified distance in kilometres and save it as pending or approved.</p>
 
         {showRouteForm && <div className="route-admin-card" style={{ marginBottom: 16 }}>
           <h3>{routeForm.id ? `Edit route: ${routeForm.id}` : "Add new route"}</h3>
@@ -472,12 +578,18 @@ export default function AdminLocations() {
               <label style={{ flex: "1 1 220px" }}>Display name<input value={routeForm.name} onChange={(e) => setRouteForm({ ...routeForm, name: e.target.value })} placeholder="e.g. Chama Boma ↔ Makeni" /></label>
               <label style={{ flex: "1 1 150px" }}>Category<select value={routeForm.routeCategory} onChange={(e) => setRouteForm({ ...routeForm, routeCategory: e.target.value })}>
                 <option value="inter_town">Inter-town</option>
-                <option value="local">Local</option>
+                <option value="local">Chama Boma local</option>
+                <option value="motorcycle">Motorcycle</option>
+                <option value="bicycle">Bicycle</option>
                 <option value="delivery">Delivery</option>
               </select></label>
               <label style={{ flex: "1 1 160px" }}>Pricing config<select value={routeForm.pricingConfigId} onChange={(e) => setRouteForm({ ...routeForm, pricingConfigId: e.target.value })}>
                 {Object.keys(PRICING_CONFIG_DEFAULTS).map((cid) => <option key={cid} value={cid}>{cid}</option>)}
               </select></label>
+            </div>
+            <div className="row">
+              <label style={{ flex: "1 1 220px" }}>Origin place (directory search)<select value={routeForm.originPlaceId || ""} onChange={(e) => selectRoutePlace("origin", e.target.value)}><option value="">Choose origin place…</option>{places.rows.map((pl) => <option key={`o-${pl.id}`} value={pl.id}>{pl.name} ({pl.scope})</option>)}</select></label>
+              <label style={{ flex: "1 1 220px" }}>Destination place (directory search)<select value={routeForm.destinationPlaceId || ""} onChange={(e) => selectRoutePlace("destination", e.target.value)}><option value="">Choose destination place…</option>{places.rows.map((pl) => <option key={`d-${pl.id}`} value={pl.id}>{pl.name} ({pl.scope})</option>)}</select></label>
             </div>
             <div className="row">
               <label style={{ flex: "1 1 180px" }}>Origin name<input value={routeForm.originName} onChange={(e) => setRouteForm({ ...routeForm, originName: e.target.value })} /></label>
@@ -491,6 +603,13 @@ export default function AdminLocations() {
               <label style={{ flex: "1 1 120px" }}>Dest. lng<input type="number" step="any" value={routeForm.destinationLng} onChange={(e) => setRouteForm({ ...routeForm, destinationLng: e.target.value })} /></label>
               <button type="button" className={mapCaptureTarget === "destination" ? "btn secondary sm" : "btn ghost sm"} onClick={() => setMapCaptureTarget(mapCaptureTarget === "destination" ? null : "destination")}><MapPin size={14} /> {mapCaptureTarget === "destination" ? "Click map for dest…" : "Pick on map"}</button>
             </div>
+            <div className="row">
+              <label style={{ flex: "1 1 180px" }}>Field-verified distance (km)<input type="number" min="0" step="0.01" placeholder="Only a measured road distance" value={routeForm.verifiedDistanceKm} onChange={(e) => setRouteForm({ ...routeForm, verifiedDistanceKm: e.target.value })} /></label>
+              <label style={{ flex: "1 1 160px" }}>Verified time (min, optional)<input type="number" min="0" step="1" value={routeForm.verifiedDurationMinutes} onChange={(e) => setRouteForm({ ...routeForm, verifiedDurationMinutes: e.target.value })} /></label>
+              <label style={{ flex: "1 1 170px" }}>Verification status<select value={routeForm.verificationStatus} onChange={(e) => setRouteForm({ ...routeForm, verificationStatus: e.target.value })}><option value="unverified">Unverified</option><option value="pending">Pending verification</option><option value="approved">Approved</option></select></label>
+              <label style={{ flex: "1 1 220px" }}>How it was measured<input placeholder="e.g. Odometer, Chama → Matumbo main road" value={routeForm.verifiedNote} onChange={(e) => setRouteForm({ ...routeForm, verifiedNote: e.target.value })} /></label>
+            </div>
+            <p className="muted">Pending distances are shown to administrators only. Passengers are quoted from a verified distance only after it is approved — unverified estimates are never presented as confirmed route distances. Saving a route also draws its calculated line on the map where the road network provides geometry.</p>
             {mapCaptureTarget && <div style={{ margin: "8px 0" }}>
               <p className="muted">Click anywhere on the map to set the <b>{mapCaptureTarget}</b> coordinates.</p>
               <MapView
@@ -518,9 +637,9 @@ export default function AdminLocations() {
 
         {filteredRoutes.length === 0 ? <Empty title="No matching routes" hint="Initialize the verified directory or add a route above." /> :
           <div className="table-wrap"><table><thead><tr>
-            <th>Route ID</th><th>Origin</th><th>Destination</th><th>Category</th>
-            <th>Distance</th><th>Est. time</th><th>Passenger fare</th><th>Delivery fare</th>
-            <th>Status</th><th>Date created</th><th>Actions</th>
+            <th>Route ID</th><th>Origin</th><th>Destination</th><th>Route category</th>
+            <th>Distance (km)</th><th>Distance source</th><th>Verification status</th>
+            <th>Passenger fare</th><th>Delivery fare</th><th>Active status</th><th>Last updated</th><th>Actions</th>
           </tr></thead><tbody>
             {filteredRoutes.map((route) => {
               const status = statusOf(route.id);
@@ -531,14 +650,16 @@ export default function AdminLocations() {
                 <td>{route.origin?.name || "—"}</td>
                 <td>{route.destination?.name || "—"}</td>
                 <td>{route.routeCategory || "inter_town"}</td>
-                <td>{Number.isFinite(Number(route.distanceKm)) ? `${Number(route.distanceKm).toFixed(1)} km` : "—"}</td>
-                <td>{Number.isFinite(Number(route.durationMinutes)) ? `~${Math.round(route.durationMinutes)} min` : "—"}</td>
+                <td>{Number(route.verifiedDistanceKm) > 0 ? `${Number(route.verifiedDistanceKm).toFixed(2)} km` : (Number.isFinite(Number(route.distanceKm)) ? `${Number(route.distanceKm).toFixed(2)} km` : "—")}{Number.isFinite(Number(route.durationMinutes)) && <small> · ~{Math.round(route.durationMinutes)} min</small>}</td>
+                <td>{routeDistanceSource(route) === "admin_verified" ? "Administrator-verified" : routeDistanceSource(route) === "automatic" ? "Automatically calculated" : "—"}</td>
+                <td><Badge tone={route.verificationStatus === "approved" ? "success" : route.verificationStatus === "pending" ? "info" : "warn"}>{routeVerificationLabel(route)}</Badge></td>
                 <td>{fareSummary(route.id, "passenger")}</td>
                 <td>{fareSummary(route.id, "delivery")}</td>
                 <td><Badge tone={suspended ? "danger" : "success"}>{suspended ? "suspended" : "active"}</Badge></td>
-                <td>{route.createdAt ? fmtDate(route.createdAt) : "—"}</td>
+                <td>{route.updatedAt ? fmtDate(route.updatedAt) : (route.calculatedAt ? fmtDate(route.calculatedAt) : "—")}</td>
                 <td><div className="row" style={{ flexWrap: "wrap", gap: 4 }}>
                   <button className="btn ghost sm" onClick={() => openEditRoute(route)} title="Edit route"><Edit2 size={13} /> Edit</button>
+                  {route.verificationStatus === "pending" && Number(route.verifiedDistanceKm) > 0 && <button className="btn secondary sm" disabled={!!busy} onClick={() => verifyRouteDistance(route)}>Verify distance</button>}
                   {suspended
                     ? <button className="btn primary sm" disabled={!!busy} onClick={() => toggleRoute(route, "active")}>Activate</button>
                     : <button className="btn danger-ghost sm" disabled={!!busy} onClick={() => toggleRoute(route, "suspended")}>Suspend</button>}
@@ -554,9 +675,18 @@ export default function AdminLocations() {
 
       {selectedRoute && routePanel === "map" && <div className="card">
         <div className="row-between"><h3>Map preview: {selectedRoute.name}</h3><button className="btn ghost sm" onClick={() => setRoutePanel("")}>Close</button></div>
+        <p className="muted">
+          Distance source: <b>{routeDistanceSource(selectedRoute) === "admin_verified" ? "Administrator-verified" : routeDistanceSource(selectedRoute) === "automatic" ? "Automatically calculated" : "None recorded yet"}</b> ·
+          Verification: <b>{routeVerificationLabel(selectedRoute)}</b> · Active: <b>{selectedRoute.active === false ? "No" : "Yes"}</b><br />
+          {Number(selectedRoute.verifiedDistanceKm) > 0 && <>Verified distance: <b>{Number(selectedRoute.verifiedDistanceKm).toFixed(2)} km</b>{selectedRoute.verifiedNote ? ` (${selectedRoute.verifiedNote})` : ""} · </>}
+          {Number.isFinite(Number(selectedRoute.distanceKm)) && <>Calculated road distance: <b>{Number(selectedRoute.distanceKm).toFixed(2)} km</b> · ~{Math.round(selectedRoute.durationMinutes)} min · {selectedRoute.routeSource || "—"} · {selectedRoute.calculatedAt ? fmtDate(selectedRoute.calculatedAt) : ""} · </>}
+          Passenger fare: {fareSummary(selectedRoute.id, "passenger")} · Delivery fare: {fareSummary(selectedRoute.id, "delivery")}
+        </p>
+        <p className="muted">{Array.isArray(selectedRoute.points) && selectedRoute.points.length > 1 ? "Saved route geometry is drawn on the map. The line follows the road network; it is never drawn straight between the pins." : "No saved route geometry for this route yet — calculate the road route from the Service area tab to draw the road line where the network provides it."}</p>
         <MapView
           height={320}
           center={selectedRoute.origin ? { lat: Number(selectedRoute.origin.lat), lng: Number(selectedRoute.origin.lng) } : { lat: VERIFIED_AREA.lat, lng: VERIFIED_AREA.lng }}
+          route={Array.isArray(selectedRoute.points) && selectedRoute.points.length > 1 ? selectedRoute.points : null}
           markers={[
             ...(selectedRoute.origin ? [{ lat: Number(selectedRoute.origin.lat), lng: Number(selectedRoute.origin.lng), label: selectedRoute.origin.name }] : []),
             ...(selectedRoute.destination ? [{ lat: Number(selectedRoute.destination.lat), lng: Number(selectedRoute.destination.lng), label: selectedRoute.destination.name }] : []),
@@ -671,6 +801,33 @@ export default function AdminLocations() {
             </div>
             <p className="group-label">Vehicle category rates (multiplier of the base rates)</p>
             <div className="row">{cats.map((category) => <label key={category} style={{ flex: "1 1 110px" }}>{category}<input type="number" min="0" step="0.05" value={cfg.vehicleCategoryRates[category] ?? 1} onChange={(e) => setConfig(configId, { vehicleCategoryRates: { ...cfg.vehicleCategoryRates, [category]: e.target.value } })} /></label>)}</div>
+            <p className="group-label">Extra charges</p>
+            <div className="row">
+              <label style={{ flex: "1 1 150px" }}>Additional stop fee (K)<input type="number" min="0" step="0.01" value={cfg.additionalStopFee} onChange={(e) => setConfig(configId, { additionalStopFee: e.target.value })} /></label>
+              <label style={{ flex: "1 1 150px" }}>Demand multiplier (1 = off)<input type="number" min="0" step="0.05" value={cfg.demandMultiplier} onChange={(e) => setConfig(configId, { demandMultiplier: e.target.value })} /></label>
+              <label style={{ flex: "1 1 170px" }}>Average speed for verified-time estimates (km/h)<input type="number" min="5" step="1" value={cfg.avgSpeedKmh} onChange={(e) => setConfig(configId, { avgSpeedKmh: e.target.value })} /></label>
+            </div>
+            <p className="muted">Demand applies only to metered fares — fixed route fares (such as Chama Boma ↔ Matumbo and Chama Boma ↔ Lundazi) are never changed by it. Average speed only labels an estimated time for administrator-verified distances that have no measured time; it never creates a distance.</p>
+            {configId === PRICING_CONFIG_IDS.delivery && <>
+              <p className="group-label">Courier rates by vehicle (separate from passenger prices)</p>
+              <div className="row">
+                <label style={{ flex: "1 1 130px" }}>Motorcycle base fee (K)<input type="number" min="0" step="0.01" value={cfg.deliveryRates.moto.baseFee} onChange={(e) => setConfig(configId, { deliveryRates: { ...cfg.deliveryRates, moto: { ...cfg.deliveryRates.moto, baseFee: e.target.value } } })} /></label>
+                <label style={{ flex: "1 1 130px" }}>Motorcycle per km (K)<input type="number" min="0" step="0.01" value={cfg.deliveryRates.moto.perKm} onChange={(e) => setConfig(configId, { deliveryRates: { ...cfg.deliveryRates, moto: { ...cfg.deliveryRates.moto, perKm: e.target.value } } })} /></label>
+                <label style={{ flex: "1 1 150px" }}>Motorcycle minimum fee (K)<input type="number" min="0" step="0.01" value={cfg.deliveryRates.moto.minimumFee} onChange={(e) => setConfig(configId, { deliveryRates: { ...cfg.deliveryRates, moto: { ...cfg.deliveryRates.moto, minimumFee: e.target.value } } })} /></label>
+                <label style={{ flex: "1 1 130px" }}>Bicycle base fee (K)<input type="number" min="0" step="0.01" value={cfg.deliveryRates.bicycle.baseFee} onChange={(e) => setConfig(configId, { deliveryRates: { ...cfg.deliveryRates, bicycle: { ...cfg.deliveryRates.bicycle, baseFee: e.target.value } } })} /></label>
+                <label style={{ flex: "1 1 130px" }}>Bicycle per km (K)<input type="number" min="0" step="0.01" value={cfg.deliveryRates.bicycle.perKm} onChange={(e) => setConfig(configId, { deliveryRates: { ...cfg.deliveryRates, bicycle: { ...cfg.deliveryRates.bicycle, perKm: e.target.value } } })} /></label>
+                <label style={{ flex: "1 1 150px" }}>Bicycle minimum fee (K)<input type="number" min="0" step="0.01" value={cfg.deliveryRates.bicycle.minimumFee} onChange={(e) => setConfig(configId, { deliveryRates: { ...cfg.deliveryRates, bicycle: { ...cfg.deliveryRates.bicycle, minimumFee: e.target.value } } })} /></label>
+              </div>
+              <p className="group-label">Parcel charges (added to the courier distance price)</p>
+              <div className="row">
+                <label style={{ flex: "1 1 130px" }}>Medium weight fee (K)<input type="number" min="0" step="0.01" value={cfg.deliveryCharges.weightFees.medium} onChange={(e) => setConfig(configId, { deliveryCharges: { ...cfg.deliveryCharges, weightFees: { ...cfg.deliveryCharges.weightFees, medium: e.target.value } } })} /></label>
+                <label style={{ flex: "1 1 130px" }}>Heavy weight fee (K)<input type="number" min="0" step="0.01" value={cfg.deliveryCharges.weightFees.heavy} onChange={(e) => setConfig(configId, { deliveryCharges: { ...cfg.deliveryCharges.weightFees || {}, heavy: e.target.value } })} /></label>
+                <label style={{ flex: "1 1 130px" }}>Large size fee (K)<input type="number" min="0" step="0.01" value={cfg.deliveryCharges.sizeFees.large} onChange={(e) => setConfig(configId, { deliveryCharges: { ...cfg.deliveryCharges, sizeFees: { ...cfg.deliveryCharges.sizeFees, large: e.target.value } } })} /></label>
+                <label style={{ flex: "1 1 140px" }}>Extra stop fee (K)<input type="number" min="0" step="0.01" value={cfg.deliveryCharges.additionalStopFee} onChange={(e) => setConfig(configId, { deliveryCharges: { ...cfg.deliveryCharges, additionalStopFee: e.target.value } })} /></label>
+                <label style={{ flex: "1 1 150px" }}>Remote-area surcharge (K)<input type="number" min="0" step="0.01" value={cfg.deliveryCharges.remoteAreaSurcharge} onChange={(e) => setConfig(configId, { deliveryCharges: { ...cfg.deliveryCharges, remoteAreaSurcharge: e.target.value } })} /></label>
+                <label style={{ flex: "1 1 160px" }}>Special handling fee (K)<input type="number" min="0" step="0.01" value={cfg.deliveryCharges.specialHandlingFee} onChange={(e) => setConfig(configId, { deliveryCharges: { ...cfg.deliveryCharges, specialHandlingFee: e.target.value } })} /></label>
+              </div>
+            </>}
             <p className="group-label">Promotional discount</p>
             <div className="row">
               <label className="check"><input type="checkbox" checked={cfg.promotions.active} onChange={(e) => setConfig(configId, { promotions: { ...cfg.promotions, active: e.target.checked } })} /> Active promotion</label>
