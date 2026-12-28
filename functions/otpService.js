@@ -97,7 +97,14 @@ async function issueOtp({ uid, email, purpose, name = "" }) {
 
   try {
     const result = await sendOtpEmail({ uid, email: normalizedEmail, purpose, code, name });
-    await ref.update({ deliveryStatus: "sent", deliveryId: result.deliveryId, updatedAt: FieldValue.serverTimestamp() });
+    // Brevo accepted the email. A Firestore logging outage after the send
+    // must not turn a successful send into a failed request (and a quota
+    // refund): the code was sent, so report success.
+    try {
+      await ref.update({ deliveryStatus: "sent", deliveryId: result.deliveryId, updatedAt: FieldValue.serverTimestamp() });
+    } catch (logError) {
+      console.error(`CMT OTP delivery-status update failed for ${ref.path}: ${safeError(logError)}`);
+    }
     return result;
   } catch (error) {
     // A failed delivery never reached the user, so refund the hourly send
