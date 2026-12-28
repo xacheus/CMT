@@ -29,6 +29,22 @@ const admin = require("firebase-admin");
 
 const orsApiKey = defineSecret("OPENROUTESERVICE_API_KEY");
 
+/**
+ * The primary provider key is OPTIONAL: the key-free OSRM fallback is what
+ * makes routing work on a deployment that has not bought a key yet. Reading a
+ * Secret Manager parameter that was never given a value throws, and that
+ * throw used to abort the whole callable before the fallback could run — the
+ * exact "road route could not be calculated" dead end. Read it defensively.
+ */
+function readOrsKey() {
+  const clean = (value) => String(value || "").trim().replace(/^["']|["']$/g, "");
+  try {
+    const fromSecret = clean(orsApiKey.value());
+    if (fromSecret) return fromSecret;
+  } catch { /* secret parameter unset on this deployment: fall through */ }
+  return clean(process.env.OPENROUTESERVICE_API_KEY);
+}
+
 const ORS_BASE = "https://api.openrouteservice.org/v2/directions";
 const DEFAULT_OSRM_BASE = "https://router.project-osrm.org";
 const MAX_POINTS = 120;
@@ -110,9 +126,11 @@ function classifyRouteFailure({ status = null, body = "", error = null, provider
   else if (/not configured|no api key|missing.*key|not set|failed-precondition/.test(combined)) code = "routing_not_configured";
   else if (status === 401 || status === 403 || /invalid.*key|api key.*invalid|unauthori[sz]ed|forbidden/.test(combined)) {
     code = /quota|limit|exceeded/.test(combined) ? "quota_exceeded" : "provider_auth_failed";
-  } else if (status === 429 || /quota|rate limit|exceeded/.test(combined)) code = "quota_exceeded";
-  else if (status === 404 || /no route|not found|could not find|6004|no path/.test(combined)) code = "no_road_route";
-  else if (/fetch|network|econn|enotfound|getaddrinfo|ssl|socket/.test(combined)) code = "network_error";
+  } else if (status === 429 || /quota|rate limit|too many requests|exceeded/.test(combined)) code = "quota_exceeded";
+  // "No road at these pins" is a real answer, not a service fault: ORS says
+  // "Could not find routable point" (2010/2011), OSRM says NoRoute/NoSegment.
+  else if (status === 404 || /no route|noroute|no segment|nosegment|nonsegment|no path|not found|could not find|routable point|out of bounds|6004|2010|2011/.test(combined)) code = "no_road_route";
+  else if (/fetch|network|econn|enotfound|getaddrinfo|ssl|socket|failed to parse url/.test(combined)) code = "network_error";
   const sanitize = (s) => String(s).replace(/[A-Za-z0-9_\-]{32,}/g, "[redacted]").replace(/\s+/g, " ").trim().slice(0, 200);
   return {
     code,
@@ -139,7 +157,7 @@ async function tryOrs(origin, destination, profile, apiKey) {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: apiKey },
       body: JSON.stringify(buildOrsRequest(origin, destination)),
-    }, 8000);
+    }, 6500);
     if (!response.ok) {
       const detail = await response.text().catch(() => "");
       return { failure: classifyRouteFailure({ status: response.status, body: detail, provider: "openrouteservice" }) };
@@ -157,13 +175,14 @@ async function tryOsrm(origin, destination, profile, base) {
     const osrmProfile = OSRM_PROFILE[normaliseProfile(profile)] || "driving";
     const coords = `${Number(origin.lng)},${Number(origin.lat)};${Number(destination.lng)},${Number(destination.lat)}`;
     const url = `${String(base).replace(/\/$/, "")}/route/v1/${osrmProfile}/${coords}?overview=simplified&geometries=geojson`;
-    const response = await fetchWithTimeout(url, { headers: { Accept: "application/json" } }, 6000);
+    const response = await fetchWithTimeout(url, { headers: { Accept: "application/json" } }, 4500);
     if (!response.ok) {
       const detail = await response.text().catch(() => "");
       return { failure: classifyRouteFailure({ status: response.status, body: detail, provider: "osrm" }) };
     }
-    const route = parseOsrmRoute(await response.json(), profile);
-    if (!route) return { failure: classifyRouteFailure({ status: 200, body: "no route in provider response", provider: "osrm" }) };
+    const data = await response.json();
+    const route = parseOsrmRoute(data, profile);
+    if (!route) return { failure: classifyRouteFailure({ status: 200, body: data?.code || "no route in provider response", provider: "osrm" }) };
     return { route };
   } catch (error) {
     return { failure: classifyRouteFailure({ error, provider: "osrm" }) };
@@ -256,7 +275,7 @@ exports.cmtCalculateRoute = onCall({ secrets: [orsApiKey] }, async (request) => 
     }));
   };
 
-  const apiKey = orsApiKey.value() || process.env.OPENROUTESERVICE_API_KEY || "";
+  const apiKey = readOrsKey();
   if (apiKey) {
     const { route, failure } = await tryOrs(origin, destination, profile, apiKey);
     if (route) {
@@ -295,7 +314,7 @@ exports.cmtCalculateRoute = onCall({ secrets: [orsApiKey] }, async (request) => 
       attempts,
       detail: attempts.map((a) => `${a.provider}: ${a.code}${a.status ? ` (${a.status})` : ""}`).join("; "),
     },
-    error: "The road route could not be calculated right now. Check your pins and try again.",
+    error: "The road route could not be calculated right now. Check your pins and try again, or contact CMT support — CMT never estimates road distances or journey times.",
   };
   try {
     await cacheRef.set({ ...unavailable, calculatedAtMs: Date.now(), createdAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
@@ -304,4 +323,4 @@ exports.cmtCalculateRoute = onCall({ secrets: [orsApiKey] }, async (request) => 
 });
 
 // Exported for functions/test/routing.test.js (pure helpers, no I/O).
-module.exports._test = { buildOrsRequest, parseOrsGeoJson, parseOsrmRoute, classifyRouteFailure, normaliseProfile };
+module.exports._test = { buildOrsRequest, parseOrsGeoJson, parseOsrmRoute, classifyRouteFailure, normaliseProfile, readOrsKey };

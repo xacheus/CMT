@@ -8,9 +8,12 @@
 # cmtCalculateRoute callable. For a Vercel deployment, set the same
 # unprefixed variable in Vercel -> Project -> Settings -> Environment
 # Variables (Production + Preview) and redeploy — the two hosts do not
-# share variables. Without the key the apps fall back to OSRM_BASE_URL
-# (default: the public demo server); set OSRM_BASE_URL server-side to a
-# self-hosted instance for production. Verify with:
+# share variables. The key is OPTIONAL: without it routing runs on
+# OSRM_BASE_URL (default: the public demo server) and, if that host cannot
+# route either, on a key-free OSRM request made by the device itself — so a
+# missing key never blocks a booking. Set OSRM_BASE_URL server-side to a
+# self-hosted instance for production. The key lifts the fallback's fair-use
+# limits and enables openrouteservice's cycling profile. Verify with:
 #   node scripts/probe-routing.mjs
 set -euo pipefail
 cd "$(dirname "$0")/.."

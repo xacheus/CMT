@@ -28,8 +28,16 @@ const ORS_BASE = "https://api.openrouteservice.org/v2/directions";
 const DEFAULT_OSRM_BASE = "https://router.project-osrm.org";
 const MAX_POINTS = 120;
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-const FAILURE_CACHE_TTL_MS = 2 * 60 * 1000;
+const FAILURE_CACHE_TTL_MS = 30 * 1000;
 const CACHE_MAX = 200;
+// Provider budgets. The whole chain (auth lookup + openrouteservice + OSRM)
+// must finish inside the serverless function's execution limit: the original
+// 8 s + 6 s pair plus auth could exceed the default 10 s Vercel ceiling, so
+// the function was killed before the fallback ran and the browser saw only a
+// generic failure. vercel.json raises maxDuration and these budgets fit it.
+const AUTH_TIMEOUT_MS = 5000;
+const ORS_TIMEOUT_MS = 6500;
+const OSRM_TIMEOUT_MS = 4500;
 const SUPPORTED_PROFILES = ["driving-car", "cycling-regular", "cycling-road", "foot-walking"];
 const OSRM_PROFILE = { "driving-car": "driving", "cycling-regular": "cycling", "cycling-road": "cycling", "foot-walking": "foot" };
 
@@ -134,9 +142,13 @@ export function classifyRouteFailure({ status = null, body = "", error = null, p
   else if (/not configured|no api key|missing.*key|not set|failed-precondition/.test(combined)) code = "routing_not_configured";
   else if (status === 401 || status === 403 || /invalid.*key|api key.*invalid|unauthori[sz]ed|forbidden/.test(combined)) {
     code = /quota|limit|exceeded/.test(combined) ? "quota_exceeded" : "provider_auth_failed";
-  } else if (status === 429 || /quota|rate limit|exceeded/.test(combined)) code = "quota_exceeded";
-  else if (status === 404 || /no route|not found|could not find|6004|no path/.test(combined)) code = "no_road_route";
-  else if (/fetch|network|econn|enotfound|getaddrinfo|ssl|socket/.test(combined)) code = "network_error";
+  } else if (status === 429 || /quota|rate limit|too many requests|exceeded/.test(combined)) code = "quota_exceeded";
+  // "No road at these pins" is a real answer, not a service fault: ORS says
+  // "Could not find routable point" (2010/2011), OSRM says NoRoute/NoSegment.
+  // Classifying it correctly lets the app tell the passenger to move the pin
+  // instead of showing a generic outage message.
+  else if (status === 404 || /no route|noroute|no segment|nosegment|nonsegment|no path|not found|could not find|routable point|out of bounds|6004|2010|2011/.test(combined)) code = "no_road_route";
+  else if (/fetch|network|econn|enotfound|getaddrinfo|ssl|socket|failed to parse url/.test(combined)) code = "network_error";
   const sanitize = (s) => String(s).replace(/[A-Za-z0-9_\-]{32,}/g, "[redacted]").replace(/\s+/g, " ").trim().slice(0, 200);
   return {
     code,
@@ -204,7 +216,7 @@ async function verifyFirebaseIdToken(token, env, origin = "") {
   const attempt = async (withReferer) => {
     const headers = { "Content-Type": "application/json" };
     if (withReferer && /^https?:\/\//i.test(origin)) headers.Referer = origin;
-    const response = await fetch(url, { method: "POST", headers, body: JSON.stringify({ idToken: token }) });
+    const response = await fetchWithTimeout(url, { method: "POST", headers, body: JSON.stringify({ idToken: token }) }, AUTH_TIMEOUT_MS);
     return response;
   };
   let response = await attempt(true);
@@ -243,7 +255,7 @@ async function tryOrs(origin, destination, profile, apiKey) {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: apiKey },
       body: JSON.stringify(buildOrsRequest(origin, destination)),
-    }, 8000);
+    }, ORS_TIMEOUT_MS);
     if (!response.ok) {
       const detail = await response.text().catch(() => "");
       return { failure: classifyRouteFailure({ status: response.status, body: detail, provider: "openrouteservice" }) };
@@ -260,13 +272,22 @@ async function tryOsrm(origin, destination, profile, base) {
   try {
     const response = await fetchWithTimeout(buildOsrmUrl(origin, destination, profile, base), {
       headers: { Accept: "application/json" },
-    }, 6000);
+    }, OSRM_TIMEOUT_MS);
     if (!response.ok) {
       const detail = await response.text().catch(() => "");
       return { failure: classifyRouteFailure({ status: response.status, body: detail, provider: "osrm" }) };
     }
-    const route = parseOsrmRoute(await response.json(), profile);
-    if (!route) return { failure: classifyRouteFailure({ status: 200, body: "no route in provider response", provider: "osrm" }) };
+    const data = await response.json();
+    const route = parseOsrmRoute(data, profile);
+    if (!route) {
+      return {
+        failure: classifyRouteFailure({
+          status: 200,
+          body: data?.code || "no route in provider response",
+          provider: "osrm",
+        }),
+      };
+    }
     return { route };
   } catch (error) {
     return { failure: classifyRouteFailure({ error, provider: "osrm" }) };
@@ -341,7 +362,7 @@ export default async function handler(req, res) {
     durationMinutes: null, durationSeconds: null, source: "unavailable", provider: null,
     distanceSource: "unavailable", profile, calculatedAt: new Date().toISOString(), alternatives: [],
     failure,
-    error: "The road route could not be calculated right now. Check your pins and try again.",
+    error: "The road route could not be calculated right now. Check your pins and try again, or contact CMT support — CMT never estimates road distances or journey times.",
   };
   cacheSet(failureCache, cacheKey, unavailable);
   return res.status(200).json(unavailable);
