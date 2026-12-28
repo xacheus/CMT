@@ -1,10 +1,18 @@
 import { getCurrentIdToken, getCurrentUser } from "./firebaseApp.js";
-import { isLowData } from "./network";
+import { connectionInfo, isLowData, isOnline } from "./network";
 import {
   cloudinaryUploadUrl,
   describeEndpoint,
   resolveCloudinaryConfig,
 } from "./cloudinaryConfig.js";
+import {
+  isRetryableUploadError,
+  retryEncodeSettings,
+  runUploadAttempts,
+  uploadTimeoutMs,
+  waitForOnline,
+  xhrUploadOnce,
+} from "./uploadTransport.js";
 
 // Cloudinary upload service — the ONLY file-storage path in CMT.
 // Sensitive uploads use signed uploads via a trusted signer; the API secret
@@ -36,8 +44,6 @@ export function cloudinaryConfig() {
 function logTechnical(context, detail) {
   try { console.warn(`CMT upload: ${context}`, detail); } catch { /* console unavailable */ }
 }
-const UPLOAD_FAILED = "Your file could not be uploaded. Please try again.";
-
 export const FOLDERS = { passengers: "cmt/passengers", drivers: "cmt/drivers", vehicles: "cmt/vehicles", verification: "cmt/verification", deliveries: "cmt/deliveries", banners: "cmt/banners", payments: "cmt/payments" };
 const MAX_MB = 10;
 
@@ -53,26 +59,25 @@ async function signedHeaders() {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-function xhrUpload(url, form, onProgress) {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", url);
-    xhr.upload.onprogress = (e) => { if (e.lengthComputable && onProgress) onProgress(Math.round((e.loaded / e.total) * 100)); };
-    xhr.onload = () => {
-      let d = null;
-      try { d = JSON.parse(xhr.responseText); } catch { /* non-JSON (e.g. a hosting error page) */ }
-      if (xhr.status >= 200 && xhr.status < 300 && d) resolve(d);
-      else {
-        logTechnical("upload rejected", { status: xhr.status, response: d });
-        reject(new Error(xhr.status === 401 || xhr.status === 403
-          ? "Your upload was not authorised. Sign out, sign in again and retry."
-          : UPLOAD_FAILED));
-      }
-    };
-    xhr.onerror = () => reject(new Error("The upload was interrupted. Please try again."));
-    xhr.send(form);
-  });
+// The XHR transport itself (progress, stall detection, timeout, typed
+// retryable errors) lives in ./uploadTransport.js; uploadToCloudinary
+// drives it through runUploadAttempts so a dropped connection retries
+// automatically instead of surfacing "The upload was interrupted" on the
+// first blip.
+
+/**
+ * A signer failure with the same user-safe wording as before, plus the
+ * machine-readable `retryable`/`status` the upload retry loop needs to
+ * tell a transient outage (worth another attempt in a few seconds) from
+ * a refusal or misconfiguration (retrying cannot help).
+ */
+function signerError(message, { status = 0, retryable = false } = {}) {
+  const error = new Error(message);
+  error.status = status;
+  error.retryable = retryable;
+  return error;
 }
+const SIGNER_UNAVAILABLE = "Uploads are temporarily unavailable. Please try again.";
 
 /**
  * Ask one signer for upload credentials. Provider/configuration wording is
@@ -87,18 +92,23 @@ async function fetchUploadSignature(endpoint, payload) {
       body: JSON.stringify(payload),
     });
   } catch (error) {
+    // A dropped connection to the signer is exactly what the retry loop
+    // exists for — mark it retryable instead of giving up immediately.
     logTechnical("upload service unreachable", { endpoint: describeEndpoint(endpoint), error });
-    throw new Error("Uploads are temporarily unavailable. Please try again.");
+    throw signerError(SIGNER_UNAVAILABLE, { retryable: true });
   }
   let data = null;
   try { data = await response.json(); } catch { /* e.g. the SPA fallback HTML on non-Vercel hosts */ }
   if (!response.ok) {
     logTechnical("upload service refused the request", { endpoint: describeEndpoint(endpoint), status: response.status, data });
-    throw new Error("Uploads are temporarily unavailable. Please try again.");
+    throw signerError(SIGNER_UNAVAILABLE, {
+      status: response.status,
+      retryable: response.status === 429 || response.status >= 500,
+    });
   }
   if (!data || data.timestamp === undefined || !data.signature || !data.apiKey) {
     logTechnical("upload service returned an unexpected response", { endpoint: describeEndpoint(endpoint), data });
-    throw new Error("Uploads are temporarily unavailable. Please try again.");
+    throw signerError(SIGNER_UNAVAILABLE, { status: response.status });
   }
   return data;
 }
@@ -106,15 +116,22 @@ async function fetchUploadSignature(endpoint, payload) {
 /** Try each configured signer in order until one returns a signature. */
 async function requestUploadSignature(payload) {
   const failures = [];
+  let lastError = null;
   for (const endpoint of SIGN_ENDPOINTS) {
     try {
       return await fetchUploadSignature(endpoint, payload);
     } catch (error) {
       failures.push(`${describeEndpoint(endpoint)}: ${error.message}`);
+      lastError = error;
     }
   }
   logTechnical("no upload service accepted the request", failures);
-  throw new Error("Uploads are temporarily unavailable. Please try again in a few minutes.");
+  // Preserve whether any signer failed in a way a retry may fix; the
+  // wording is the long-standing final signer message.
+  throw signerError("Uploads are temporarily unavailable. Please try again in a few minutes.", {
+    status: lastError?.status || 0,
+    retryable: Boolean(lastError?.retryable),
+  });
 }
 
 /**
@@ -123,8 +140,12 @@ async function requestUploadSignature(payload) {
  * Downscale on-device to a 1600px long edge and re-encode before upload —
  * typically a fraction of the original size, which matters on metered data.
  * Already-small files and anything the browser cannot process upload as-is.
+ *
+ * `settings` ({ maxEdge, quality }, from retryEncodeSettings) lets a retry
+ * re-encode the ORIGINAL file smaller instead of re-sending the same bytes
+ * into the connection that just dropped the upload.
  */
-async function prepareForUpload(file) {
+async function prepareForUpload(file, settings) {
   if (!file.type.startsWith("image/") || file.type === "image/gif" || typeof createImageBitmap !== "function") return file;
   let bitmap;
   try {
@@ -133,8 +154,7 @@ async function prepareForUpload(file) {
     try { bitmap = await createImageBitmap(file); } catch { return file; }
   }
   try {
-    const lowData = isLowData();
-    const MAX_EDGE = lowData ? 1200 : 1600;
+    const { maxEdge: MAX_EDGE, quality } = settings || retryEncodeSettings(1, isLowData());
     const scale = Math.min(1, MAX_EDGE / Math.max(bitmap.width, bitmap.height));
     if (scale === 1 && file.size < 600 * 1024) return file;
     const canvas = document.createElement("canvas");
@@ -144,7 +164,7 @@ async function prepareForUpload(file) {
     if (!context) return file;
     context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     const isPng = file.type === "image/png";
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, isPng ? "image/png" : "image/jpeg", lowData ? 0.72 : 0.82));
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, isPng ? "image/png" : "image/jpeg", quality));
     if (!blob) return file;
     const name = `${file.name.replace(/\.[^.]+$/, "")}${isPng ? ".png" : ".jpg"}`;
     return new File([blob], name, { type: blob.type || file.type });
@@ -158,32 +178,88 @@ async function prepareForUpload(file) {
 /** Upload a file to Cloudinary. Returns { url, publicId, secureUrl }. */
 export async function uploadToCloudinary(file, folder, { onProgress, resourceType = "image" } = {}) {
   const err = validateFile(file); if (err) throw new Error(err);
-  const uploadFile = resourceType === "image" ? await prepareForUpload(file) : file;
   const uid = (await getCurrentUser())?.uid;
   const targetFolder = uid && folder !== FOLDERS.banners ? `${folder}/${uid}` : folder;
-  const form = new FormData();
-  form.append("file", uploadFile); form.append("folder", targetFolder);
-  // NOTE: resource_type belongs in the upload URL path, not the form —
-  // sending it as an unsigned form field is at best ignored by Cloudinary.
-  try {
-    const { timestamp, signature, apiKey, uploadPreset } = await requestUploadSignature({
-      folder: targetFolder, resourceType, ownerId: uid,
-    });
-    form.append("timestamp", timestamp); form.append("signature", signature); form.append("api_key", apiKey);
-    // Signed presets (e.g. "CMT") must be sent back AND included in the
-    // signature — both signers do both. Older signers that return no
-    // preset simply upload without one.
-    if (uploadPreset) form.append("upload_preset", uploadPreset);
-  } catch (signedError) {
-    // Last resort only: a genuinely UNSIGNED preset configured on purpose.
-    // CONFIG.unsignedPreset is "" when VITE_CLOUDINARY_UPLOAD_PRESET=CMT
-    // (the signed preset), so that common Vercel mistake can never turn a
-    // diagnosable signer failure into a confusing Cloudinary rejection.
-    if (!PRESET) throw signedError;
-    form.append("upload_preset", PRESET);
-  }
-  const data = await xhrUpload(cloudinaryUploadUrl(CLOUD, resourceType), form, onProgress);
-  return { url: data.secure_url, publicId: data.public_id, secureUrl: data.secure_url };
+  const uploadUrl = cloudinaryUploadUrl(CLOUD, resourceType);
+
+  // One attempt, built from scratch: fresh FormData and a FRESH signature
+  // every time. A signature's timestamp goes stale while a retry waits
+  // out a blackout, and a FormData body that was already (partly) sent
+  // must never be resent — both were fine for a single attempt, neither
+  // survives a retry. Retries also re-encode smaller (retryEncodeSettings)
+  // so the payload shrinks towards what the connection can actually carry.
+  const attemptUpload = async (attempt) => {
+    const uploadFile = resourceType === "image"
+      ? await prepareForUpload(file, retryEncodeSettings(attempt, isLowData()))
+      : file;
+    const form = new FormData();
+    form.append("file", uploadFile); form.append("folder", targetFolder);
+    // NOTE: resource_type belongs in the upload URL path, not the form —
+    // sending it as an unsigned form field is at best ignored by Cloudinary.
+    try {
+      const { timestamp, signature, apiKey, uploadPreset } = await requestUploadSignature({
+        folder: targetFolder, resourceType, ownerId: uid,
+      });
+      form.append("timestamp", timestamp); form.append("signature", signature); form.append("api_key", apiKey);
+      // Signed presets (e.g. "CMT") must be sent back AND included in the
+      // signature — both signers do both. Older signers that return no
+      // preset simply upload without one.
+      if (uploadPreset) form.append("upload_preset", uploadPreset);
+    } catch (signedError) {
+      // Last resort only: a genuinely UNSIGNED preset configured on purpose.
+      // CONFIG.unsignedPreset is "" when VITE_CLOUDINARY_UPLOAD_PRESET=CMT
+      // (the signed preset), so that common Vercel mistake can never turn a
+      // diagnosable signer failure into a confusing Cloudinary rejection.
+      if (!PRESET) throw signedError;
+      form.append("upload_preset", PRESET);
+    }
+    // Progress restarts from zero on a retry — say so, rather than leaving
+    // the bar frozen near 100% for an upload that is starting over.
+    if (attempt > 1 && onProgress) onProgress(0);
+    let data;
+    try {
+      data = await xhrUploadOnce(uploadUrl, form, {
+        onProgress,
+        timeoutMs: uploadTimeoutMs(uploadFile.size),
+      });
+    } catch (error) {
+      if (error?.kind === "rejected") {
+        logTechnical("upload rejected", { status: error.status, response: error.response, attempt });
+      }
+      throw error;
+    }
+    return { url: data.secure_url, publicId: data.public_id, secureUrl: data.secure_url };
+  };
+
+  // Transient failures (dropped connection, stall, overall timeout,
+  // signer unreachable, Cloudinary 5xx/429) retry automatically with
+  // backoff; if the browser is offline we first wait for connectivity to
+  // return (bounded) so a brief blackout heals the upload by itself.
+  // Explicit refusals (401/403, bad signature) fail immediately, exactly
+  // as before — and after the retries are exhausted the user still sees
+  // the same "The upload was interrupted. Please try again." message,
+  // now meaning "we retried and it still could not get through".
+  return runUploadAttempts(attemptUpload, {
+    onRetry: ({ attempt: failedAttempt, nextAttempt, error, delayMs }) => {
+      logTechnical("upload interrupted; retrying", {
+        attempt: failedAttempt,
+        nextAttempt,
+        delayMs,
+        kind: error?.kind || null,
+        status: error?.status || 0,
+        retryable: isRetryableUploadError(error),
+        fileBytes: file.size,
+        connection: connectionInfo()?.effectiveType || null,
+        online: isOnline(),
+      });
+    },
+    beforeRetry: async () => {
+      if (!isOnline()) {
+        logTechnical("upload interrupted; waiting for connectivity", { fileBytes: file.size });
+        await waitForOnline({ checkOnline: isOnline });
+      }
+    },
+  });
 }
 
 export async function deleteFromCloudinary(publicId, resourceType = "image") {
