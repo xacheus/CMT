@@ -25,6 +25,17 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/drivers/$(uid)).data.verificationStatus == 'approved'
         && get(/databases/$(database)/documents/drivers/$(uid)).data.isOnline == true;
     }
+    // A recent, online GPS fix is required before a driver may be offered or
+    // accept a job. Older than three minutes is not a live position, so CMT
+    // never assigns a trip on a stale location.
+    function freshDriverFix(uid) {
+      let ref = /databases/$(database)/documents/driver_locations/$(uid);
+      return exists(ref)
+        && get(ref).data.isOnline == true
+        && get(ref).data.category is string
+        && get(ref).data.updatedAt is timestamp
+        && request.time < get(ref).data.updatedAt + duration.value(3, 'm');
+    }
     function paymentMethods() {
       return ['cash', 'mtn_momo', 'airtel_money', 'zamtel_money', 'bank_transfer', 'cmt_wallet'];
     }
@@ -324,9 +335,39 @@ service cloud.firestore {
             && ((resource.data.pin is string && request.resource.data.pinAttempt == resource.data.pin)
               || (exists(/databases/$(database)/documents/booking_pins/$(bookingId))
                 && get(/databases/$(database)/documents/booking_pins/$(bookingId)).data.pin == request.resource.data.pinAttempt))))
-          && ((resource.data.status == 'requested' && approvedOnlineDriver(request.auth.uid) && request.resource.data.driverId == request.auth.uid
+          && ((resource.data.status == 'requested' && approvedOnlineDriver(request.auth.uid) && freshDriverFix(request.auth.uid)
+               && request.resource.data.driverId == request.auth.uid
                && get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.category == resource.data.category)
               || (owns(resource.data.driverId) && request.resource.data.driverId == resource.data.driverId)));
+      allow delete: if isAdmin();
+    }
+
+    // A dispatch offer names the eligible nearby drivers a waiting booking was
+    // sent to. Only the passenger who created it, those drivers and
+    // administrators can read it — a driver never sees another driver's offer.
+    match /dispatch_offers/{bookingId} {
+      function ride() { return get(/databases/$(database)/documents/bookings/$(bookingId)); }
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['bookingId', 'passengerId', 'category', 'pickup', 'driverIds', 'candidates', 'radiusKm', 'createdAt', 'expiresAt'])
+        && request.resource.data.bookingId == bookingId
+        && request.resource.data.passengerId == request.auth.uid
+        && request.resource.data.driverIds is list
+        && request.resource.data.driverIds.size() <= 10
+        && request.resource.data.candidates is list
+        && request.resource.data.candidates.size() == request.resource.data.driverIds.size()
+        && request.resource.data.createdAt == request.time
+        && exists(/databases/$(database)/documents/bookings/$(bookingId))
+        && ride().data.passengerId == request.auth.uid
+        && ride().data.status == 'requested'
+        && request.resource.data.category == ride().data.category
+        && request.resource.data.pickup.lat == ride().data.pickup.lat
+        && request.resource.data.pickup.lng == ride().data.pickup.lng;
+      allow read: if signedIn() && (isAdmin()
+        || resource.data.passengerId == request.auth.uid
+        || (isDriver() && request.auth.uid in resource.data.driverIds));
+      allow update: if isAdmin()
+        || (signedIn() && resource.data.passengerId == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['expiresAt', 'driverIds', 'candidates', 'updatedAt']));
       allow delete: if isAdmin();
     }
 
@@ -425,7 +466,8 @@ service cloud.firestore {
             && ((resource.data.pin is string && request.resource.data.pinAttempt == resource.data.pin)
               || (exists(/databases/$(database)/documents/delivery_pins/$(deliveryId))
                 && get(/databases/$(database)/documents/delivery_pins/$(deliveryId)).data.pin == request.resource.data.pinAttempt))))
-          && ((resource.data.status == 'pending' && approvedOnlineDriver(request.auth.uid) && request.resource.data.driverId == request.auth.uid
+          && ((resource.data.status == 'pending' && approvedOnlineDriver(request.auth.uid) && freshDriverFix(request.auth.uid)
+               && request.resource.data.driverId == request.auth.uid
                && get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.category in ['delivery', 'moto', 'bicycle'])
               || (owns(resource.data.driverId) && request.resource.data.driverId == resource.data.driverId
                   && ((resource.data.status == 'accepted' && request.resource.data.status in ['arriving_at_pickup', 'arrived_at_pickup'])

@@ -57,7 +57,8 @@ CMT customers must never see an internal provider's name. Public-facing copy, la
 cp .env.example .env
 npm install
 npm run dev
-npm test          # 78 tests, including the white-label, bootstrap and config guards
+npm test          # 166 tests: money, map modes, live tracking, matching,
+                  # destinations and fixed fares, routing, white-label guards
 npm run check:env # configuration audit (names only)
 ```
 

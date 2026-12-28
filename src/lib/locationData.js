@@ -112,32 +112,45 @@ export const VERIFIED_PLACES = [
   {
     ...base,
     id: PLACE_IDS.matumbo,
-    name: "Matumbo",
+    name: "Matumbo Town — Great North Road",
+    // The CMT-approved Matumbo destination is the town area ON the Great North
+    // Road (T2), not the rural health centre and not the gazetteer village pin.
+    // OSM node 309726252 is a vertex of the T2 through Matumbo town; OSRM
+    // returns the road's own name ("Great North Road") for this point, and the
+    // mapped buildings/shops line that street. Owner confirmation of the exact
+    // pin (the Aaron Silomba MTN booth reference) is required in the admin map.
     category: "destination_town",
     scope: "inter_town",
     areaId: null,
     district: "Shiwa Ng'andu District",
     province: "Muchinga Province",
-    lat: -10.9606913,
-    lng: 32.0315301,
-    source: "OSM node 2450575383 (place=village); NGA gazetteer -10.966667, 32.016667",
-    sourceUrl: "https://www.openstreetmap.org/node/2450575383",
-    localNames: ["Matumbo Village", "Matumbo Junction"],
+    lat: -10.9561586,
+    lng: 32.0340567,
+    source: "OSM node 309726252, a vertex of the T2 Great North Road through Matumbo town; OSRM nearest-road check returns 'Great North Road' 7 m from -10.95678, 32.03384; mapped buildings along the same street",
+    sourceUrl: "https://www.openstreetmap.org/node/309726252",
+    pinConfirmedByOwner: false,
+    ownerConfirmationNote: "Owner reference: Matumbo town area around the Great North Road near the Aaron Silomba MTN booth (supplied screenshot). The booth is not in the public map data, so an administrator must confirm this pin visually (Admin → Map & operations → Confirm destination pin).",
+    localNames: ["Matumbo Town", "Matumbo", "Matumbo Trading Centre", "Matumbo Town — Great North Road"],
   },
   {
     ...base,
     id: PLACE_IDS.lundazi,
-    name: "Lundazi",
-    category: "destination_town",
+    name: "Lundazi Town — Main Bus Station",
+    // The official CMT Lundazi destination is the main bus station (OSM
+    // "Lundazi Bus Terminal", a mapped public-transport platform), not the
+    // town's arbitrary centre pin.
+    category: "bus_station",
     scope: "inter_town",
     areaId: null,
     district: "Lundazi District",
     province: "Eastern Province",
-    lat: -12.2926748,
-    lng: 33.1741743,
-    source: "OSM node 268995924 (place=town)",
-    sourceUrl: "https://www.openstreetmap.org/node/268995924",
-    localNames: ["Lundazi Town", "Lundazi Boma"],
+    lat: -12.2977454,
+    lng: 33.1693540,
+    source: "OSM node 6026621602 'Lundazi Bus Terminal' (highway=bus_stop, public_transport=platform)",
+    sourceUrl: "https://www.openstreetmap.org/node/6026621602",
+    pinConfirmedByOwner: false,
+    ownerConfirmationNote: "Mapped main bus terminal in Lundazi town. An administrator confirms the final pin visually in Admin → Map & operations → Confirm destination pin.",
+    localNames: ["Lundazi Bus Station", "Lundazi Main Bus Station", "Lundazi Town", "Lundazi"],
   },
   {
     ...base,
@@ -219,7 +232,7 @@ export const VERIFIED_ROUTES = [
     originPlaceId: PLACE_IDS.chamaBoma,
     destinationPlaceId: PLACE_IDS.matumbo,
     origin: { name: "Chama Boma Town Centre", lat: -11.2163888, lng: 33.1586173 },
-    destination: { name: "Matumbo", lat: -10.9606913, lng: 32.0315301 },
+    destination: { name: "Matumbo Town — Great North Road", lat: -10.9561586, lng: 32.0340567 },
     directions: ["chama_to_matumbo", "matumbo_to_chama"],
     bidirectional: true,
     pricingConfigId: "chama_matumbo",
@@ -229,7 +242,7 @@ export const VERIFIED_ROUTES = [
     routeSource: null,
     calculatedAt: null,
     lastError: null,
-    note: "Road conditions can be difficult, especially in the rainy season. Route calculation must succeed before a fare is shown.",
+    note: "Matumbo Town — Great North Road, the owner-approved destination area on the T2. Road conditions can be difficult, especially in the rainy season. The K400 fare is fixed in both directions.",
   },
   {
     id: ROUTE_IDS.lundazi,
@@ -237,7 +250,7 @@ export const VERIFIED_ROUTES = [
     originPlaceId: PLACE_IDS.chamaBoma,
     destinationPlaceId: PLACE_IDS.lundazi,
     origin: { name: "Chama Boma Town Centre", lat: -11.2163888, lng: 33.1586173 },
-    destination: { name: "Lundazi", lat: -12.2926748, lng: 33.1741743 },
+    destination: { name: "Lundazi Town — Main Bus Station", lat: -12.2977454, lng: 33.1693540 },
     directions: ["chama_to_lundazi", "lundazi_to_chama"],
     bidirectional: true,
     pricingConfigId: "chama_lundazi",
@@ -247,7 +260,7 @@ export const VERIFIED_ROUTES = [
     routeSource: null,
     calculatedAt: null,
     lastError: null,
-    note: "The Chama–Lundazi road can be impassable after heavy rain. Route calculation must succeed before a fare is shown.",
+    note: "Lundazi Town — Main Bus Station is the official CMT pickup and destination point. The Chama–Lundazi road can be impassable after heavy rain. The K350 fare is fixed in both directions.",
   },
   {
     id: ROUTE_IDS.makeni,

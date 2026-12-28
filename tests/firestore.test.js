@@ -43,7 +43,12 @@ beforeEach(async () => {
   await seed(async (db) => {
     const user = (uid, role) => setDoc(doc(db, "users", uid), { uid, role, status: "active", fullName: uid, email: `${uid}@x.zm` });
     const drv = (uid, verificationStatus, category = "car") => setDoc(doc(db, "drivers", uid), { uid, verificationStatus, isOnline: verificationStatus === "approved", category, fullName: uid, phone: "095", nationalId: "123", emergencyContact: "", paymentMethod: "mtn_momo", paymentAccount: "" });
-    await Promise.all([user("pat", "user"), user("eve", "user"), user("dan", "driver"), user("new", "driver"), user("cyd", "driver"), user("adm", "admin"), drv("dan", "approved"), drv("new", "pending"), drv("cyd", "approved", "moto")]);
+    // An approved driver with a *current* GPS fix is required to accept a job;
+    // these records represent the driver app's live location document.
+    const fix = (uid, category = "car") => setDoc(doc(db, "driver_locations", uid), {
+      uid, lat: A.lat, lng: A.lng, category, isOnline: true, verificationStatus: "approved", updatedAt: Timestamp.now(),
+    });
+    await Promise.all([user("pat", "user"), user("eve", "user"), user("dan", "driver"), user("new", "driver"), user("cyd", "driver"), user("adm", "admin"), drv("dan", "approved"), drv("new", "pending"), drv("cyd", "approved", "moto"), fix("dan"), fix("cyd", "moto")]);
   });
 });
 
@@ -471,4 +476,47 @@ test("GPS traces record only during a live trip and actual distance never change
   assert.equal(saved.actualDistanceKm, 9.25);
   assert.equal(saved.fare, quote().amount, "the quoted fare is preserved");
   await assertSucceeds(getDoc(doc(as("pat"), "gps_traces", ride1.id)));
+});
+
+test("a driver without a recent location cannot be assigned a ride", async () => {
+  const booked = await bookRide();
+  // A stale fix (older than the three-minute window) is refused by the rules.
+  await seed(async (db) => {
+    await setDoc(doc(db, "driver_locations", "dan"), {
+      uid: "dan", lat: A.lat, lng: A.lng, category: "car", isOnline: true, verificationStatus: "approved",
+      updatedAt: Timestamp.fromMillis(Date.now() - 10 * 60 * 1000),
+    });
+  });
+  await assertFails(accept(booked.id));
+  assert.equal((await read(`bookings/${booked.id}`)).status, "requested");
+  // With a current fix the same driver can accept it.
+  await seed(async (db) => {
+    await setDoc(doc(db, "driver_locations", "dan"), {
+      uid: "dan", lat: A.lat, lng: A.lng, category: "car", isOnline: true, verificationStatus: "approved",
+      updatedAt: Timestamp.now(),
+    });
+  });
+  await assertSucceeds(accept(booked.id));
+});
+
+test("a dispatch offer is private to its passenger, its matched drivers and admins", async () => {
+  const booked = await bookRide();
+  const offer = {
+    bookingId: booked.id, passengerId: "pat", category: "car",
+    pickup: A, driverIds: ["dan"], candidates: [{ driverId: "dan", straightKm: 1.2 }],
+    radiusKm: 8, createdAt: serverTimestamp(),
+  };
+  await assertSucceeds(setDoc(doc(as("pat"), "dispatch_offers", booked.id), offer));
+  await assertSucceeds(getDoc(doc(as("dan"), "dispatch_offers", booked.id)));
+  await assertSucceeds(getDoc(doc(as("adm"), "dispatch_offers", booked.id)));
+  // Another driver must not see who else was offered the booking.
+  await assertFails(getDoc(doc(as("cyd"), "dispatch_offers", booked.id)));
+  await assertFails(getDoc(doc(as("eve"), "dispatch_offers", booked.id)));
+  // Only the passenger who owns the booking can create the offer, and only for
+  // the booking's own pickup and category.
+  const other = await bookRide({ processing: false }).catch(() => null);
+  if (other) {
+    await assertFails(setDoc(doc(as("eve"), "dispatch_offers", other.id), { ...offer, bookingId: other.id, passengerId: "eve" }));
+  }
+  await assertFails(setDoc(doc(as("pat"), "dispatch_offers", `${booked.id}-wrong`), { ...offer, bookingId: `${booked.id}-wrong` }));
 });

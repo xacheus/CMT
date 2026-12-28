@@ -24,7 +24,21 @@
 //   OSRM_BASE_URL              (optional, default https://router.project-osrm.org)
 // The Firebase callable cmtCalculateRoute mirrors this for Firebase hosts.
 
-const ORS_BASE = "https://api.openrouteservice.org/v2/directions";
+// openrouteservice moved its public API to HeiGIT (api.heigit.org). The legacy
+// host still answers but with a reduced quota, and the provider has announced
+// its retirement. Both are tried, in order, so a key keeps working through the
+// migration; ORS_BASE_URL overrides the list entirely (self-hosted, staging).
+const ORS_BASES = [
+  "https://api.openrouteservice.org/v2/directions",
+  "https://api.heigit.org/openrouteservice/v2/directions",
+];
+
+/** The openrouteservice bases this deployment will try, in order. */
+export function orsBaseUrls(env = {}) {
+  const configured = clean(env.ORS_BASE_URL);
+  const bases = configured ? [configured] : ORS_BASES;
+  return bases.map((base) => String(base).replace(/\/$/, ""));
+}
 const DEFAULT_OSRM_BASE = "https://router.project-osrm.org";
 const MAX_POINTS = 120;
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
@@ -51,8 +65,8 @@ const normaliseProfile = (profile) => (SUPPORTED_PROFILES.includes(profile) ? pr
 const money2 = (n) => +Number(n || 0).toFixed(2);
 
 /** openrouteservice v2 directions URL — the profile belongs in the path. */
-export function orsDirectionsUrl(profile = "driving-car") {
-  return `${ORS_BASE}/${normaliseProfile(profile)}/geojson`;
+export function orsDirectionsUrl(profile = "driving-car", base = ORS_BASES[0]) {
+  return `${String(base).replace(/\/$/, "")}/${normaliseProfile(profile)}/geojson`;
 }
 
 /** Build the openrouteservice v2 directions request body for two points.
@@ -249,9 +263,9 @@ async function fetchWithTimeout(url, options, timeoutMs) {
 const pointKey = (p) => `${Number(p.lat).toFixed(5)},${Number(p.lng).toFixed(5)}`;
 
 /** One provider attempt. Returns { route } or { failure } — never throws. */
-async function tryOrs(origin, destination, profile, apiKey) {
+async function tryOrs(origin, destination, profile, apiKey, base = ORS_BASES[0]) {
   try {
-    const response = await fetchWithTimeout(orsDirectionsUrl(profile), {
+    const response = await fetchWithTimeout(orsDirectionsUrl(profile, base), {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: apiKey },
       body: JSON.stringify(buildOrsRequest(origin, destination)),
@@ -337,9 +351,14 @@ export default async function handler(req, res) {
 
   const apiKey = clean(env.OPENROUTESERVICE_API_KEY);
   if (apiKey) {
-    const { route, failure } = await tryOrs(origin, destination, profile, apiKey);
-    if (route) { cacheSet(routeCache, cacheKey, route); return res.status(200).json(route); }
-    logFailure(failure);
+    for (const base of orsBaseUrls(env)) {
+      const { route, failure } = await tryOrs(origin, destination, profile, apiKey, base);
+      if (route) { cacheSet(routeCache, cacheKey, route); return res.status(200).json(route); }
+      logFailure(failure);
+      // A bad key or a dead host on one base says nothing about the other, but
+      // "no road here" is the same answer everywhere — stop early on that.
+      if (failure.code === "no_road_route") break;
+    }
   } else {
     logFailure(classifyRouteFailure({
       provider: "openrouteservice",

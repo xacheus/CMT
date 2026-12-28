@@ -197,8 +197,13 @@ export async function seedVerifiedDirectory(database = db, adminUid = "") {
     // is active, so the price is independent of distance. Both directions of
     // each route are seeded so the fare applies in either direction.
     ...[
+      // The owner sets one published price per route, so every passenger
+      // vehicle on that route carries it: a motorcycle must not fall back to
+      // the per-kilometre formula just because only the car row exists.
       { routeId: ROUTE_IDS.matumbo, category: "car", amount: 400, currency: "ZMW", note: "Approved fixed passenger fare, Chama Boma ↔ Matumbo (both directions)." },
+      { routeId: ROUTE_IDS.matumbo, category: "moto", amount: 400, currency: "ZMW", note: "Approved fixed motorcycle fare, Chama Boma ↔ Matumbo (both directions)." },
       { routeId: ROUTE_IDS.lundazi, category: "car", amount: 350, currency: "ZMW", note: "Approved fixed passenger fare, Chama Boma ↔ Lundazi (both directions)." },
+      { routeId: ROUTE_IDS.lundazi, category: "moto", amount: 350, currency: "ZMW", note: "Approved fixed motorcycle fare, Chama Boma ↔ Lundazi (both directions)." },
     ].map((f) => {
       const id = `${f.routeId}__${f.category}`;
       return setDoc(doc(database, "fixed_route_fares", id), { ...f, active: true, ...stamp }, { merge: true });

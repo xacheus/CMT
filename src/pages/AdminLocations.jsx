@@ -10,12 +10,14 @@ import { buildPricingRuleDoc, INTER_TOWN_CATEGORIES, RIDE_CATEGORIES } from "../
 import { uploadToCloudinary, FOLDERS } from "../lib/cloudinary";
 import { useFirestoreCollection } from "../lib/firestoreData";
 import MapView from "../components/MapView";
+import AdminOperationsMap from "../components/AdminOperationsMap";
 import { Badge, Empty, ErrorBox, Spinner, SuccessBox, fmtDate, statusTone, DataTable } from "../components/ui";
 import { userMessage } from "../lib/errors.js";
 import { ArrowRightLeft, BadgeCheck, CheckCircle2, Edit2, Eye, Map as MapIcon, MapPin, Plus, RefreshCw, Route as RouteIcon, Search, Tag, XCircle } from "lucide-react";
 
 const TABS = [
-  ["overview", "Service area & routes", MapPin],
+  ["map", "Map & operations", MapPin],
+  ["overview", "Service area & routes", RouteIcon],
   ["routes", "Routes & Distance Management", RouteIcon],
   ["places", "Chama Boma places", BadgeCheck],
   ["aliases", "Aliases & local names", Tag],
@@ -593,14 +595,14 @@ export default function AdminLocations() {
             </div>
             <div className="row">
               <label style={{ flex: "1 1 180px" }}>Origin name<input value={routeForm.originName} onChange={(e) => setRouteForm({ ...routeForm, originName: e.target.value })} /></label>
-              <label style={{ flex: "1 1 120px" }}>Origin lat<input type="number" step="any" value={routeForm.originLat} onChange={(e) => setRouteForm({ ...routeForm, originLat: e.target.value })} /></label>
-              <label style={{ flex: "1 1 120px" }}>Origin lng<input type="number" step="any" value={routeForm.originLng} onChange={(e) => setRouteForm({ ...routeForm, originLng: e.target.value })} /></label>
+              <label style={{ flex: "1 1 120px" }}>Origin lat<input readOnly value={routeForm.originLat} /></label>
+              <label style={{ flex: "1 1 120px" }}>Origin lng<input readOnly value={routeForm.originLng} /></label>
               <button type="button" className={mapCaptureTarget === "origin" ? "btn secondary sm" : "btn ghost sm"} onClick={() => setMapCaptureTarget(mapCaptureTarget === "origin" ? null : "origin")}><MapPin size={14} /> {mapCaptureTarget === "origin" ? "Click map for origin…" : "Pick on map"}</button>
             </div>
             <div className="row">
               <label style={{ flex: "1 1 180px" }}>Destination name<input value={routeForm.destinationName} onChange={(e) => setRouteForm({ ...routeForm, destinationName: e.target.value })} /></label>
-              <label style={{ flex: "1 1 120px" }}>Dest. lat<input type="number" step="any" value={routeForm.destinationLat} onChange={(e) => setRouteForm({ ...routeForm, destinationLat: e.target.value })} /></label>
-              <label style={{ flex: "1 1 120px" }}>Dest. lng<input type="number" step="any" value={routeForm.destinationLng} onChange={(e) => setRouteForm({ ...routeForm, destinationLng: e.target.value })} /></label>
+              <label style={{ flex: "1 1 120px" }}>Dest. lat<input readOnly value={routeForm.destinationLat} placeholder="Pick on map" /></label>
+              <label style={{ flex: "1 1 120px" }}>Dest. lng<input readOnly value={routeForm.destinationLng} placeholder="Pick on map" /></label>
               <button type="button" className={mapCaptureTarget === "destination" ? "btn secondary sm" : "btn ghost sm"} onClick={() => setMapCaptureTarget(mapCaptureTarget === "destination" ? null : "destination")}><MapPin size={14} /> {mapCaptureTarget === "destination" ? "Click map for dest…" : "Pick on map"}</button>
             </div>
             <div className="row">
@@ -713,14 +715,20 @@ export default function AdminLocations() {
       </div>}
     </>}
 
+    {tab === "map" && <AdminOperationsMap
+      places={places.rows} landmarks={landmarks.rows} routes={routes.rows}
+      fixedFares={fixedFares.rows}
+      onChanged={() => { retryData(); clearDirectoryCache(); }}
+    />}
+
     {tab === "places" && <>
       <div className="card"><h2>Add or edit a verified Chama Boma place / landmark</h2>
         <p className="muted">Only add coordinates from a real map source (Google Maps or OpenStreetMap). Record the source and verify the landmark before activating it in passenger search.</p>
         <div className="form">
           <div className="row"><label style={{ flex: "1 1 220px" }}>Verified name<input value={placeForm.name} onChange={(e) => setPlaceForm({ ...placeForm, name: e.target.value })} /></label>
             <label style={{ flex: "1 1 160px" }}>Category<select value={placeForm.category} onChange={(e) => setPlaceForm({ ...placeForm, category: e.target.value })}>{["landmark", "market", "hospital", "clinic", "council", "school", "business", "public_service", "residential", "town_centre"].map((c) => <option key={c} value={c}>{c.replaceAll("_", " ")}</option>)}</select></label></div>
-          <div className="row"><label style={{ flex: "1 1 140px" }}>Latitude<input type="number" step="any" value={placeForm.lat} onChange={(e) => setPlaceForm({ ...placeForm, lat: e.target.value })} /></label>
-            <label style={{ flex: "1 1 140px" }}>Longitude<input type="number" step="any" value={placeForm.lng} onChange={(e) => setPlaceForm({ ...placeForm, lng: e.target.value })} /></label>
+          <div className="row"><label style={{ flex: "1 1 140px" }}>Latitude (from map)<input readOnly value={placeForm.lat} placeholder="Pick on map" /></label>
+            <label style={{ flex: "1 1 140px" }}>Longitude (from map)<input readOnly value={placeForm.lng} placeholder="Pick on map" /></label>
             <button type="button" className={mapCaptureTarget === "place" ? "btn secondary sm" : "btn ghost sm"} onClick={() => setMapCaptureTarget(mapCaptureTarget === "place" ? null : "place")}><MapPin size={14} /> {mapCaptureTarget === "place" ? "Click map to capture…" : "Pick on map"}</button></div>
           {mapCaptureTarget === "place" && <div style={{ margin: "8px 0" }}>
             <p className="muted">Click anywhere on the map to capture the place coordinates.</p>
