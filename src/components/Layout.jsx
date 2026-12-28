@@ -58,7 +58,7 @@ export function Header() {
       <div className="header-actions">
         {user ? <>
           <Link to="/notifications" className="icon-btn" aria-label="Notifications"><Bell size={19} />{unread > 0 && <span className="dot">{unread}</span>}</Link>
-          {notificationsRequest.error && <span className="nav-alert" role="alert">Alerts unavailable <button className="link" onClick={notificationsRequest.retry}>Retry</button></span>}
+          {notificationsRequest.error && <span className="nav-alert" role="alert">Can't load notifications <button className="link" onClick={notificationsRequest.retry}>Retry</button></span>}
           <Link to="/account" className="user-chip" aria-label="Your account">{profile?.fullName || user.email}<small>{role}</small></Link>
           <button className="btn ghost sm" onClick={async () => { await logout(); navigate("/login"); }}><LogOut size={15} /> <span className="logout-label">Logout</span></button>
         </> : <>

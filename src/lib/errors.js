@@ -56,6 +56,24 @@ export function userMessage(error, fallback = GENERIC) {
   if (code === "permission-denied" || /permission[_ -]?denied|insufficient permissions/i.test(raw)) return ACCESS;
   if (["unavailable", "deadline-exceeded", "network-request-failed", "aborted", "cancelled", "canceled"].includes(code)
     || /network|offline|connection|timed out|timeout|failed to fetch|load failed/i.test(raw)) return NETWORK;
+  // Firestore missing index or query configuration errors.
+  if (code === "failed-precondition" || /requires an index/i.test(raw)) {
+    if (typeof console !== "undefined" && import.meta.env?.DEV) console.warn("CMT data service index or query error", error);
+    return "CMT is updating its data service. Please try again in a moment.";
+  }
+  // Firestore resource limits (too many reads, document too large, etc.).
+  if (code === "resource-exhausted") {
+    return "CMT is experiencing high demand. Please try again in a few seconds.";
+  }
+  // Firestore not-found (document or collection doesn't exist).
+  if (code === "not-found") {
+    return "The requested data could not be found.";
+  }
+  // Firestore internal errors.
+  if (code === "internal") {
+    if (typeof console !== "undefined" && import.meta.env?.DEV) console.warn("CMT data service internal error", error);
+    return fallback;
+  }
 
   // Anything that looks like SDK/provider text is not shown verbatim.
   if (/^firebase:/i.test(raw) || /firestore|firebase|cloudinary|brevo|google maps|nominatim|openstreetmap|vercel/i.test(raw)) {
@@ -68,13 +86,13 @@ export function userMessage(error, fallback = GENERIC) {
 
 /**
  * Whether an operation is worth retrying automatically (connection type
- * failures only). Used for bounded, jittered retries; a permission error is
- * never retried in a loop.
+ * failures and temporary server-side issues). Used for bounded, jittered
+ * retries; a permission error is never retried in a loop.
  */
 export function isTransient(errorOrMessage) {
   const text = typeof errorOrMessage === "string" ? errorOrMessage : String(errorOrMessage?.message || "");
   const code = String(errorOrMessage?.code || "").toLowerCase();
-  if (["unavailable", "deadline-exceeded", "aborted", "network-request-failed", "cancelled", "canceled"].includes(code)) return true;
+  if (["unavailable", "deadline-exceeded", "aborted", "network-request-failed", "cancelled", "canceled", "resource-exhausted", "internal", "failed-precondition"].includes(code)) return true;
   return /network|offline|connection|timed out|timeout|taking longer|failed to fetch|load failed|unavailable/i.test(text);
 }
 
