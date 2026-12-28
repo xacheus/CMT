@@ -34,36 +34,54 @@ function useVisible(pauseWhenHidden) {
 /**
  * Shared live-channel lifecycle: a short wait for the on-device cache when
  * service is down, a longer timeout when it is up, and explicit cleanup.
+ *
+ * `options.document` marks a single-document subscription. A document has no
+ * honest "saved empty" answer the way a collection does: "no snapshot
+ * received" and "the document does not exist" are different states. Serving
+ * the latter whenever a dropped connection cuts a document read short would
+ * report profiles and records that exist on CMT as missing, so a document
+ * subscription only settles offline when it already holds a saved value.
+ * `options.getState` reads the channel's current state for that check.
  */
-function attachListener(emit, attach) {
+function attachListener(emit, attach, { document = false, getState } = {}) {
   let active = true, unsubscribe = null, gotSnapshot = false;
   let slowTimer = null, offlineTimer = null;
+  let lastState = getState?.() ?? null;
   const clearTimers = () => {
     clearTimeout(slowTimer);
     clearTimeout(offlineTimer);
+  };
+  const trackedEmit = (update) => {
+    const next = emit(update);
+    lastState = next;
+    return next;
   };
   const onNext = (update) => {
     if (!active) return;
     gotSnapshot = true;
     clearTimers();
-    emit(update);
+    trackedEmit(update);
   };
   const onError = (error) => {
     if (!active) return;
     gotSnapshot = true;
     clearTimers();
-    emit((prev) => ({ ...prev, error: messageFor(error), loading: false }));
+    trackedEmit((prev) => ({ ...prev, error: messageFor(error), loading: false }));
   };
   offlineTimer = setTimeout(() => {
     if (active && !gotSnapshot && !isOnline()) {
-      // The saved-empty view is a settled result: mark it so the request
-      // timeout scheduled below cannot later turn it into a false error.
+      // The saved view is a settled result for a collection. For a document,
+      // a missing saved value means the document's state is simply unknown:
+      // never claim it does not exist off a dropped connection, or a profile
+      // that exists on CMT would be reported as not found. The request
+      // timeout below then shows the honest "taking longer" message.
+      if (document && !lastState?.data && !lastState?.exists) return;
       gotSnapshot = true;
-      emit((prev) => ({ ...prev, error: "", loading: false, fromCache: true }));
+      trackedEmit((prev) => ({ ...prev, error: "", loading: false, fromCache: true }));
     }
   }, OFFLINE_CACHE_WAIT_MS);
   slowTimer = setTimeout(() => {
-    if (active && !gotSnapshot) emit((prev) => ({ ...prev, error: timeoutMessage, loading: false }));
+    if (active && !gotSnapshot) trackedEmit((prev) => ({ ...prev, error: timeoutMessage, loading: false }));
   }, FIRESTORE_REQUEST_TIMEOUT_MS);
 
   import("./firestore.js").then((fs) => {
@@ -75,7 +93,7 @@ function attachListener(emit, attach) {
 }
 
 /** Subscribe to a collection query; the records SDK loads on demand. */
-function subscribeCollection(emit, name, filters, orderBy, limitTo) {
+function subscribeCollection(chan, emit, name, filters, orderBy, limitTo) {
   return attachListener(emit, (fs, onNext, onError) => {
     let q;
     try {
@@ -96,11 +114,11 @@ function subscribeCollection(emit, name, filters, orderBy, limitTo) {
         onNext((prev) => ({ ...prev, rows: snap.docs.map((d) => ({ id: d.id, ...d.data() })), error: "", loading: false, fromCache }));
       }
     }, onError);
-  });
+  }, { getState: () => chan.state });
 }
 
 /** Subscribe to one document; the records SDK loads on demand. */
-function subscribeDocument(emit, path) {
+function subscribeDocument(chan, emit, path) {
   return attachListener(emit, (fs, onNext, onError) => fs.onSnapshot(fs.doc(fs.db, path), { includeMetadataChanges: true }, (snap) => {
     const fromCache = Boolean(snap.metadata?.fromCache);
     onNext((prev) => ({
@@ -111,7 +129,7 @@ function subscribeDocument(emit, path) {
       loading: false,
       fromCache,
     }));
-  }, onError));
+  }, onError), { document: true, getState: () => chan.state });
 }
 
 /**
@@ -167,7 +185,7 @@ export function useFirestoreCollection(name, filters = [], options = {}) {
       }
       return undefined;
     }
-    const channel = subscriptions.acquire(queryKey, (emit) => subscribeCollection(emit, name, JSON.parse(filterKey), options.orderBy, limitTo));
+    const channel = subscriptions.acquire(queryKey, (chan, emit) => subscribeCollection(chan, emit, name, JSON.parse(filterKey), options.orderBy, limitTo));
     let active = true;
     const listener = (next) => { if (active) setState({ rows: next.rows, error: next.error, loading: next.loading, fromCache: Boolean(next.fromCache) }); };
     channel.listeners.add(listener);
@@ -201,7 +219,7 @@ export function useFirestoreDocument(path, options = {}) {
       }
       return undefined;
     }
-    const channel = subscriptions.acquire(key, (emit) => subscribeDocument(emit, path));
+    const channel = subscriptions.acquire(key, (chan, emit) => subscribeDocument(chan, emit, path));
     let active = true;
     const listener = (next) => { if (active) setState({ data: next.data, exists: next.exists, error: next.error, loading: next.loading, fromCache: Boolean(next.fromCache) }); };
     channel.listeners.add(listener);
