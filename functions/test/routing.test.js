@@ -50,3 +50,21 @@ test("profiles are allowlisted and failures classify the real reason", () => {
   assert.equal(classifyRouteFailure({ status: 429, body: "quota" }).code, "quota_exceeded");
   assert.equal(classifyRouteFailure({ body: "OPENROUTESERVICE_API_KEY is not set" }).code, "routing_not_configured");
 });
+
+test("a missing primary-provider secret never aborts the callable", () => {
+  // defineSecret(...).value() throws when the secret was never given a value.
+  // That throw used to kill the whole callable before the key-free OSRM
+  // fallback could run, which is the "road route could not be calculated"
+  // dead end on a deployment without a provider key.
+  const { readOrsKey } = _test;
+  const original = process.env.OPENROUTESERVICE_API_KEY;
+  try {
+    delete process.env.OPENROUTESERVICE_API_KEY;
+    assert.equal(readOrsKey(), "", "an unset secret degrades to an empty key instead of throwing");
+    process.env.OPENROUTESERVICE_API_KEY = "  env-key  ";
+    assert.equal(readOrsKey(), "env-key", "the plain environment variable is still honoured");
+  } finally {
+    if (original === undefined) delete process.env.OPENROUTESERVICE_API_KEY;
+    else process.env.OPENROUTESERVICE_API_KEY = original;
+  }
+});

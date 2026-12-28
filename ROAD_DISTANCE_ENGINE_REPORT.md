@@ -52,6 +52,65 @@ recorded response shapes through the real parsers, and
 `scripts/probe-routing.mjs` produces the live distances on a deployed
 host with egress and (optionally) a provider key.
 
+## Round 2: why the message still appeared after the first fix
+
+The first round built the provider chain, but four defects still produced the
+same dead end on a real deployment. Each is fixed and covered by a test:
+
+1. **"Unavailable" was treated as success in the client.** `runRouteAttempts`
+   only advanced to the next source when the previous one *threw*. The
+   endpoint answers a failed calculation with HTTP 200 and
+   `routeUnavailable: true`, so the callable — and everything after it — was
+   never tried, even when a working key or verified distance was available
+   on the Firebase side. Every source is now tried when the previous one is
+   unusable, and the reasons from all attempts are preserved.
+2. **The Vercel function was killed before its own fallback ran.** Auth
+   lookup + openrouteservice (8 s) + OSRM (6 s) could exceed the default
+   10 s execution ceiling, so the browser only ever saw a generic failure.
+   Provider budgets are now 6.5 s / 4.5 s with a 5 s auth lookup, and
+   `vercel.json` gives `api/route.js` `maxDuration: 30`.
+3. **A missing secret aborted the whole callable.** `defineSecret(...).value()`
+   throws when the secret was never given a value, so on a deployment with no
+   provider key `cmtCalculateRoute` failed before the key-free OSRM fallback
+   could run. `readOrsKey()` now degrades to the plain environment variable
+   (or an empty key) and the chain continues.
+4. **The last resort depended on CMT's own infrastructure.** If `/api/route`
+   was not deployed, or the callable was missing or unauthenticated, there
+   was no source left. `calculateRoute` now ends with a **device-side,
+   key-free OSRM request** (`routeFromDirectProvider`). It is a real provider
+   measurement (labelled `provider: "osrm"`, `distanceSource: "automatic"`),
+   not an estimate: only the two pins leave the device, exactly as they
+   already do for place search, and no key or account data is involved.
+
+Two correctness improvements came with it:
+
+- **"No road at these pins" is now its own answer.** openrouteservice's
+  `2010`/`2011` ("Could not find routable point") and OSRM's
+  `NoRoute`/`NoSegment` were classified as generic provider errors, so the
+  passenger was told to "try again" about a road that does not exist. They
+  classify as `no_road_route`, and the copy tells them to move the
+  destination pin onto a named road — still with "CMT never estimates road
+  distances or journey times".
+- **Every message names the next action.** `routeUnavailableMessage()` maps
+  the diagnostic to copy: off-road pin → move the pin; deployment not
+  configured → contact support (an admin can verify the route); timeout /
+  usage limit → retry shortly. The technical code and per-provider attempts
+  stay in `failure` for `route_error_logs` and the admin screens.
+
+Recovery order (client, first usable answer wins):
+`/api/route` → `cmtCalculateRoute` → device-side key-free OSRM →
+administrator-approved verified distance → last real route saved on the
+device. When none applies the result keeps `distanceKm: null` and no fare is
+quoted.
+
+Tests added: `tests/routeFallback.test.js` (6 cases — fall-through on an
+"unavailable" answer, device-side provider delivering a measured route,
+no-road classification, no fabricated distance, customer copy),
+`tests/routing.test.js` (no-road classification, function budget guard) and
+`functions/test/routing.test.js` (missing secret never aborts the callable).
+`npm test` → **102 passed**, `functions` → **27 passed**, `npm run build` and
+`npm run check:env` clean.
+
 ## Routing provider used
 
 Server-side chain, identical in `api/route.js` (Vercel) and

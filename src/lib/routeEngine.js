@@ -35,6 +35,21 @@ export const profileForCategory = (category) => PROFILE_BY_CATEGORY[category] ||
 export const SUPPORTED_PROFILES = ["driving-car", "cycling-regular", "cycling-road", "foot-walking"];
 export const normaliseProfile = (profile) => (SUPPORTED_PROFILES.includes(profile) ? profile : "driving-car");
 
+/** Public, key-free OSRM endpoints used when CMT's own serverless routing is
+ *  unreachable (not deployed, misconfigured, out of quota, or blocked). The
+ *  device asks the provider directly — no key and no secret is involved, so
+ *  the "no provider key in the browser" rule still holds. */
+export const PUBLIC_OSRM_BASE = "https://router.project-osrm.org";
+export const OSRM_PROFILE = { "driving-car": "driving", "cycling-regular": "cycling", "cycling-road": "cycling", "foot-walking": "foot" };
+
+/** OSRM route URL: `lng,lat;lng,lat` in the path (the order OSRM expects),
+ *  simplified GeoJSON geometry so a low-data device is not sent a full trace. */
+export function osrmRouteUrl(origin, destination, profile = "driving-car", base = PUBLIC_OSRM_BASE) {
+  const osrmProfile = OSRM_PROFILE[normaliseProfile(profile)] || "driving";
+  const coords = `${Number(origin.lng)},${Number(origin.lat)};${Number(destination.lng)},${Number(destination.lat)}`;
+  return `${String(base || PUBLIC_OSRM_BASE).replace(/\/$/, "")}/route/v1/${osrmProfile}/${coords}?overview=simplified&geometries=geojson`;
+}
+
 const money2 = (n) => +Number(n || 0).toFixed(2);
 
 /** 5,250 metres is 5.25 km. Metres are the provider's unit; kilometres are
@@ -137,9 +152,14 @@ export function classifyRouteFailure({ status = null, body = "", error = null, p
   else if (/not configured|no api key|missing.*key|not set|failed-precondition/.test(combined)) code = "routing_not_configured";
   else if (status === 401 || status === 403 || /invalid.*key|api key.*invalid|unauthori[sz]ed|forbidden/.test(combined)) {
     code = /quota|limit|exceeded/.test(combined) ? "quota_exceeded" : "provider_auth_failed";
-  } else if (status === 429 || /quota|rate limit|exceeded/.test(combined)) code = "quota_exceeded";
-  else if (status === 404 || /no route|not found|could not find|6004|no path/.test(combined)) code = "no_road_route";
-  else if (/fetch|network|econn|enotfound|getaddrinfo|ssl|socket/.test(combined)) code = "network_error";
+  } else if (status === 429 || /quota|rate limit|too many requests|exceeded/.test(combined)) code = "quota_exceeded";
+  // A provider that has data but no way to reach the pins is the common
+  // rural-Chama case (a pin dropped off-road, or a road missing from
+  // OpenStreetMap): openrouteservice answers "Could not find routable point"
+  // (code 2010/2011), OSRM answers "NoRoute"/"NoSegment". Reporting it as a
+  // generic provider error hid the one thing the passenger can fix — the pin.
+  else if (status === 404 || /no route|noroute|no segment|nosegment|nonsegment|no path|not found|could not find|routable point|out of bounds|6004|2010|2011/.test(combined)) code = "no_road_route";
+  else if (/fetch|network|econn|enotfound|getaddrinfo|ssl|socket|failed to parse url/.test(combined)) code = "network_error";
   const detail = text.replace(/[A-Za-z0-9_\-]{32,}/g, "[redacted]").replace(/\s+/g, " ").trim().slice(0, 200);
   return {
     code,
@@ -148,6 +168,57 @@ export function classifyRouteFailure({ status = null, body = "", error = null, p
     retryable: ["timeout", "network_error", "provider_error", "quota_exceeded"].includes(code),
     detail: detail || message.replace(/[A-Za-z0-9_\-]{32,}/g, "[redacted]").slice(0, 200),
   };
+}
+
+/**
+ * Collapse every failed routing attempt into one diagnostic the caller can
+ * act on: the last attempt's code (the closest to the real network path),
+ * a one-line summary naming each provider, and the full attempt list. An
+ * attempt's `retryable` flag is honoured so a dead-end (no road at all) is
+ * never presented as "try again".
+ */
+export function summariseRouteFailures(failures = []) {
+  const attempts = (Array.isArray(failures) ? failures : []).filter(Boolean).map((failure) => ({
+    code: failure.code || "provider_error",
+    provider: failure.provider || null,
+    status: Number.isFinite(Number(failure.status)) && failure.status !== null ? Number(failure.status) : null,
+    detail: failure.detail ? String(failure.detail).slice(0, 200) : null,
+  }));
+  const last = attempts[attempts.length - 1] || null;
+  return {
+    code: last?.code || "provider_error",
+    provider: last?.provider || null,
+    status: last?.status ?? null,
+    detail: attempts.map((a) => `${a.provider || "provider"}: ${a.code}${a.status ? ` (${a.status})` : ""}`).join("; ") || null,
+    retryable: ["timeout", "network_error", "provider_error", "quota_exceeded"].includes(last?.code || "provider_error"),
+    attempts,
+  };
+}
+
+/**
+ * The honest, reason-aware copy shown when no road distance could be
+ * calculated. It never invents a distance or a journey time and it names the
+ * thing the person can actually do: fix the pin, retry, or ask support to
+ * verify the route. The technical code stays in the diagnostic for admins.
+ */
+export const ROUTE_UNAVAILABLE_COPY = {
+  no_road_route: "No road route connects these two pins — a pin may be off the road network or that road may be missing from the map data. Move the destination pin onto a named road or place and try again.",
+  offline: "CMT cannot calculate a road distance while this device is offline, and no saved or verified distance is stored for these pins. Try again once CMT is reachable.",
+  auth_failed: "Your session expired, so the road distance could not be calculated. Sign in again and retry.",
+  routing_not_configured: "Road routing is not set up on this CMT deployment, so no road distance can be calculated. Contact CMT support so an administrator can verify this route.",
+  timeout: "CMT's road-distance service did not answer in time. Check your pins and try again in a moment.",
+  network_error: "CMT's road-distance service could not be reached just now. Check your pins and try again in a moment.",
+  quota_exceeded: "CMT's road-distance service is at its usage limit right now. Try again shortly, or contact CMT support so an administrator can verify this route.",
+  provider_error: "The road-distance service is temporarily unavailable. Check your pins and try again, or contact CMT support — an administrator can verify this route for you.",
+};
+
+export function routeUnavailableMessage(failure = null) {
+  const codes = [failure?.code, ...(Array.isArray(failure?.attempts) ? failure.attempts.map((a) => a?.code) : [])].filter(Boolean);
+  // The first specific cause wins: a pin that cannot reach any road is more
+  // actionable than a later provider timeout, so it outranks the network ones.
+  const order = ["no_road_route", "offline", "auth_failed", "routing_not_configured", "quota_exceeded", "timeout", "network_error"];
+  const key = order.find((code) => codes.includes(code)) || "provider_error";
+  return `${ROUTE_UNAVAILABLE_COPY[key]} CMT never estimates road distances or journey times.`;
 }
 
 /** Normalised cache/directory key for a pin pair. Rounding to 5 decimal

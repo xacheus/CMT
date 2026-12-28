@@ -51,3 +51,21 @@ test("a missing or malformed openrouteservice response yields no fabricated rout
   assert.equal(parseOrsGeoJson({ features: [] }), null);
   assert.equal(parseOrsGeoJson({ features: [{ properties: { summary: {} }, geometry: { coordinates: [] } }] }), null);
 });
+
+test("a provider that cannot join the pins to a road is classified as 'no road', not an outage", () => {
+  // The rural-Chama failure mode: the pin is off the road network (or the
+  // road is missing from OpenStreetMap) and the provider says so.
+  assert.equal(classifyRouteFailure({ status: 404, body: '{"error":{"code":2010,"message":"Could not find routable point within a radius of 350.0 meters"}}' }).code, "no_road_route");
+  assert.equal(classifyRouteFailure({ status: 200, body: "NoRoute" }).code, "no_road_route");
+  assert.equal(classifyRouteFailure({ status: 200, body: "NoSegment" }).code, "no_road_route");
+  // A busy or broken service is still a service problem.
+  assert.equal(classifyRouteFailure({ status: 429, body: "Too Many Requests" }).code, "quota_exceeded");
+  assert.equal(classifyRouteFailure({ status: 503, body: "Service Unavailable" }).code, "provider_error");
+});
+
+test("the Vercel function is given a budget long enough for the whole provider chain", async () => {
+  const fs = await import("node:fs");
+  const config = JSON.parse(fs.readFileSync(new URL("../vercel.json", import.meta.url), "utf8"));
+  assert.ok(config.functions?.["api/route.js"]?.maxDuration >= 15,
+    "auth lookup + openrouteservice + OSRM must fit inside the function's execution limit");
+});

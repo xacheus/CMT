@@ -4,12 +4,16 @@ import { searchDirectory } from "./locations.js";
 import { createCachedRequest } from "./cache.js";
 import { readCachedRoute, saveCachedRoute, searchLocalPlaces } from "./offlinePlaces.js";
 import { isLowData, isOnline } from "./network.js";
-import { findVerifiedRoute, profileForCategory, routeCacheKey, verifiedRouteResult } from "./routeEngine.js";
+import {
+  findVerifiedRoute, osrmRouteUrl, parseOsrmRoute, profileForCategory, routeCacheKey,
+  routeUnavailableMessage, summariseRouteFailures, verifiedRouteResult,
+} from "./routeEngine.js";
 
 const placeRequest = createCachedRequest(10 * 60 * 1000, 40);
 const routeRequest = createCachedRequest(6 * 60 * 60 * 1000, 40);
 
-export const ROUTE_UNAVAILABLE_MESSAGE = "The road route could not be calculated right now. Move a pin onto a named road or place and try again, or contact CMT support — an administrator can verify this route for you. CMT never guesses a road distance.";
+/** Accepted when no reason-specific copy applies (see routeUnavailableMessage). */
+export const ROUTE_UNAVAILABLE_MESSAGE = routeUnavailableMessage({ code: "provider_error" });
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -107,7 +111,10 @@ export function normaliseRoute(route) {
       durationMinutes: null, durationSeconds: null,
       source: "unavailable", provider: route.provider || null, profile: route.profile || null,
       distanceSource: "unavailable", calculatedAt: route.calculatedAt || null,
-      failure: route.failure || null, alternatives: [], error: route.error || ROUTE_UNAVAILABLE_MESSAGE,
+      failure: route.failure || null, alternatives: [],
+      // Reason-aware copy from the diagnostic; the server's own sentence is
+      // only a fallback so passengers always learn what they can do next.
+      error: route.failure ? routeUnavailableMessage(route.failure) : (route.error || ROUTE_UNAVAILABLE_MESSAGE),
     };
   }
   const points = Array.isArray(route.points) ? route.points : [];
@@ -130,16 +137,26 @@ export function normaliseRoute(route) {
   };
 }
 
-const diagnosticFromError = (error, fallbackCode) => ({
+const diagnosticFromError = (error, fallbackCode, provider = null) => ({
   code: error?.failureCode || error?.code || fallbackCode || "provider_error",
+  provider,
   status: Number.isFinite(Number(error?.status)) ? Number(error.status) : null,
   detail: String(error?.diagnostic?.detail || error?.message || "").slice(0, 200) || null,
 });
 
+/** How long the CMT endpoint may take before the next route source is tried.
+ *  The server's own provider budget is ~11 s, so a 15 s client budget lets a
+ *  slow-but-successful provider answer instead of being cut off locally. */
+const ENDPOINT_TIMEOUT_MS = 15000;
+/** Firebase callables default to a 60 s ceiling — far longer than anyone will
+ *  wait for a fare. Bound every attempt so the chain always finishes. */
+const CALLABLE_TIMEOUT_MS = 12000;
+/** Key-free provider asked by the device as the last automatic resort. */
+const DIRECT_PROVIDER_TIMEOUT_MS = 9000;
+
 /** Ask the secure server-side routing endpoint for a real road route. Every
  *  HTTP failure carries its status + server diagnostic so the caller can
- *  fall through to the second endpoint instead of dead-ending (the original
- *  bug: only 404/405 fell through, so a 503/401 never tried the callable). */
+ *  fall through to the next source instead of dead-ending. */
 export async function routeFromEndpoint(origin, destination, token, profile = "driving-car") {
   if (token == null) {
     const { getCurrentIdToken } = await import("./firebaseApp.js");
@@ -147,7 +164,7 @@ export async function routeFromEndpoint(origin, destination, token, profile = "d
   }
   if (!token) throw Object.assign(new Error("Sign in is required to calculate a road route."), { failureCode: "auth_failed" });
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20000);
+  const timer = setTimeout(() => controller.abort(), ENDPOINT_TIMEOUT_MS);
   try {
     const response = await fetch(ROUTING_ENDPOINT, {
       method: "POST",
@@ -185,16 +202,67 @@ export async function routeFromEndpoint(origin, destination, token, profile = "d
 
 /** Fallback for Firebase-only deployments: the cmtCalculateRoute callable. */
 async function routeFromCallable(origin, destination, profile, routeId = null) {
-  const [{ getFunctions }, { app }] = await Promise.all([import("firebase/functions"), import("./firebaseApp.js")]);
+  const [{ getFunctions, httpsCallable }, { app }] = await Promise.all([import("firebase/functions"), import("./firebaseApp.js")]);
   const functions = getFunctions(app);
-  const { httpsCallable } = await import("firebase/functions");
-  const result = await httpsCallable(functions, "cmtCalculateRoute")({
+  const callable = httpsCallable(functions, "cmtCalculateRoute", { timeout: CALLABLE_TIMEOUT_MS });
+  const result = await callable({
     origin: { lat: Number(origin.lat), lng: Number(origin.lng) },
     destination: { lat: Number(destination.lat), lng: Number(destination.lng) },
     profile,
     ...(routeId ? { routeId } : {}),
   });
   return normaliseRoute(result?.data || result);
+}
+
+/**
+ * Last automatic resort: the device asks a key-free OSRM server directly.
+ *
+ * Why this exists: every earlier attempt depends on CMT's own infrastructure
+ * (the /api/route function, the cmtCalculateRoute callable, the Firebase
+ * session token check, the deployment's provider quota). If any of that is
+ * missing or broken the passenger could not get a distance at all — the
+ * "road route could not be calculated" dead end. OSRM is key-free and
+ * CORS-enabled, so the same real OpenStreetMap road route can still be
+ * calculated. It is still a *measured* road route from a provider, never an
+ * estimate or a straight line, and the provider is labelled on the result.
+ * Only the two pins leave the device, exactly as they already do for place
+ * search — no credentials, keys or account data are involved.
+ */
+export async function routeFromDirectProvider(origin, destination, profile = "driving-car") {
+  if (!isOnline()) throw Object.assign(new Error("Device is offline"), { failureCode: "offline" });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), DIRECT_PROVIDER_TIMEOUT_MS);
+  try {
+    const response = await fetch(osrmRouteUrl(origin, destination, profile), {
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      throw Object.assign(new Error(`Road routing returned ${response.status}`), {
+        status: response.status,
+        failureCode: response.status === 429 ? "quota_exceeded" : "provider_error",
+        diagnostic: { code: response.status === 429 ? "quota_exceeded" : "provider_error" },
+      });
+    }
+    const data = await response.json();
+    const route = parseOsrmRoute(data, profile);
+    if (!route) {
+      // OSRM reports NoRoute/NoSegment when the pins cannot join its road
+      // network — a real answer ("no road here"), not a service failure.
+      throw Object.assign(new Error("No road route between these pins"), {
+        failureCode: "no_road_route",
+        diagnostic: { code: "no_road_route", detail: String(data?.code || "") },
+      });
+    }
+    return route;
+  } catch (error) {
+    if (error?.name === "AbortError") {
+      throw Object.assign(new Error("Road routing timed out"), { failureCode: "timeout", diagnostic: { code: "timeout" } });
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const unavailableRoute = (failure) => ({
@@ -212,7 +280,7 @@ const unavailableRoute = (failure) => ({
   calculatedAt: null,
   failure: failure || null,
   alternatives: [],
-  error: ROUTE_UNAVAILABLE_MESSAGE,
+  error: routeUnavailableMessage(failure),
 });
 
 const usableRoute = (route) => Boolean(route && !route.routeUnavailable
@@ -220,16 +288,48 @@ const usableRoute = (route) => Boolean(route && !route.routeUnavailable
   && (route.distanceSource === "admin_verified" || Number.isFinite(route.durationMinutes)));
 
 /**
+ * Try each route source in order and return the first usable route.
+ *
+ * A source that throws AND a source that answers "unavailable" both fall
+ * through to the next one. That is the fix for the original dead end: the
+ * endpoint's own "routeUnavailable" answer counted as a success, so the
+ * callable (and any other source) was never tried even when it could route.
+ *
+ * `attempts` is `[{ provider, load }]`; the return value is
+ * `{ route, failures }` where `failures` is the ordered diagnostic list.
+ */
+export async function runRouteAttempts(attempts = []) {
+  const failures = [];
+  for (const attempt of attempts) {
+    let result = null;
+    try {
+      result = await attempt.load();
+    } catch (error) {
+      failures.push(diagnosticFromError(error, "provider_error", attempt.provider));
+      continue;
+    }
+    if (usableRoute(result)) return { route: result, failures };
+    failures.push(result?.failure
+      ? { ...result.failure, provider: result.failure.provider || attempt.provider }
+      : { code: "provider_error", provider: attempt.provider, status: null, detail: "no usable road route in the response" });
+  }
+  return { route: null, failures };
+}
+
+/**
  * Road distance, geometry and estimated time for a journey.
  *
- * Order of truth:
- *   1. the secure backend provider chain (automatic road route),
- *   2. an administrator-approved verified route for these places/directions
- *      (rural Chama roads missing from provider data),
- *   3. the last real route this device calculated for the same pins.
- * If none applies the result is `routeUnavailable` with a null distance and
- * the failure diagnostic preserved — no fare can be quoted from it, and the
- * straight-line distance between the pins is never substituted.
+ * Sources, in order:
+ *   1. the secure CMT endpoint (/api/route) — server-side provider chain,
+ *   2. the Firebase callable cmtCalculateRoute — same chain, other host,
+ *   3. a key-free OSRM server queried by the device — works even when CMT's
+ *      own servers are missing, misconfigured or out of quota,
+ *   4. an administrator-approved verified distance for these places/pins,
+ *   5. the last real road route this device calculated for the same pins.
+ * Every *automatic* source is a measured road route from a provider; nothing
+ * here estimates, straight-lines or interpolates a distance or a journey
+ * time. If no source applies the result is `routeUnavailable` with a null
+ * distance, the full failure diagnostic, and reason-aware copy.
  *
  * Options: { category, profile, verifiedRoutes, routeId, originPlaceId,
  * destinationPlaceId } — verifiedRoutes is the loaded directory `routes`.
@@ -253,41 +353,33 @@ export async function calculateRoute(origin, destination, options = {}) {
     if (saved) return { ...saved, points: saved.points || [], provider: saved.provider || "saved_route" };
     return unavailableRoute({ code: "offline", status: null, detail: "Device is offline and no verified or saved route exists" });
   }
-  let failure = null;
   try {
     const route = await routeRequest(key, async () => {
-      let endpointRoute = null;
-      try {
-        endpointRoute = await routeFromEndpoint(origin, destination, undefined, profile);
-      } catch (endpointError) {
-        failure = diagnosticFromError(endpointError, "provider_error");
-        // ANY endpoint failure (absent, unauthenticated, unconfigured,
-        // timed out, unreachable) tries the callable before giving up.
-        endpointRoute = await routeFromCallable(origin, destination, profile, routeId);
+      const { route: usable, failures } = await runRouteAttempts([
+        { provider: "cmt_routing_endpoint", load: () => routeFromEndpoint(origin, destination, undefined, profile) },
+        { provider: "cmt_routing_callable", load: () => routeFromCallable(origin, destination, profile, routeId) },
+        { provider: "osrm_public", load: () => routeFromDirectProvider(origin, destination, profile) },
+      ]);
+      if (!usable) {
+        throw Object.assign(new Error("No road route could be calculated"), {
+          failure: summariseRouteFailures(failures),
+        });
       }
-      if (!usableRoute(endpointRoute)) {
-        const diagnostic = endpointRoute?.failure
-          || Object.assign(new Error("Incomplete road route"), { route: endpointRoute });
-        if (endpointRoute?.failure) failure = endpointRoute.failure;
-        throw diagnostic;
-      }
-      return endpointRoute;
+      return usable;
     });
     saveCachedRoute(origin, destination, route);
     return route;
   } catch (error) {
-    if (!failure && error?.route?.failure) failure = error.route.failure;
-    if (!failure) failure = diagnosticFromError(error, "provider_error");
+    const failure = error?.failure || diagnosticFromError(error, "provider_error");
     // Provider chain failed: an approved verified distance is the truthful
     // fallback for roads missing from provider databases.
     const approved = verified();
     if (approved) return approved;
-    // Routing can be unreachable even while the browser still reports a
-    // connection. The last real road route this device calculated for the
-    // same pins is a truthful answer; without one the honest answer remains
-    // "unavailable" — never a fabricated distance.
+    // The last real road route this device calculated for the same pins is a
+    // truthful answer; without one the honest answer remains "unavailable".
     const saved = readCachedRoute(origin, destination);
     if (saved) return { ...saved, points: saved.points || [], provider: saved.provider || "saved_route" };
     return unavailableRoute(failure);
   }
 }
+
