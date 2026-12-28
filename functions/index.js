@@ -322,6 +322,10 @@ exports.onRatingCreated = onDocumentCreated("ratings/{ratingId}", async (event) 
 // so email failures never interrupt the existing booking/payment workflows.
 Object.assign(exports, require("./emailFunctions"));
 
+// Secure road-routing callable (openrouteservice), registered separately so a
+// routing-provider outage never interrupts booking/payment workflows.
+Object.assign(exports, require("./routing"));
+
 exports.onNotificationCreated = onDocumentCreated("notifications/{notificationId}", async (event) => {
   const notification = event.data.data();
   const user = await db.doc(`users/${notification.userId}`).get();

@@ -21,6 +21,8 @@ const point = (p) => ({ lat: p.lat, lng: p.lng });
 const CHAMA = point(place(PLACE_IDS.chamaBoma));
 const MATUMBO = point(place(PLACE_IDS.matumbo));
 const LUNDAZI = point(place(PLACE_IDS.lundazi));
+const MAKENI = point(place(PLACE_IDS.makeni));
+const KALINKU = point(place(PLACE_IDS.kalinku));
 
 test("the operating area is Chama Boma Town Centre, not the district's 24 wards", () => {
   assert.equal(VERIFIED_AREA.name, "Chama Boma Town Centre");
@@ -46,8 +48,8 @@ test("every verified place has a name, category, coordinates, active status and 
   }
 });
 
-test("the two inter-town routes are bidirectional and carry no invented distance or time", () => {
-  assert.deepEqual(VERIFIED_ROUTES.map((r) => r.id), [ROUTE_IDS.matumbo, ROUTE_IDS.lundazi]);
+test("the four inter-town routes are bidirectional and carry no invented distance or time", () => {
+  assert.deepEqual(VERIFIED_ROUTES.map((r) => r.id), [ROUTE_IDS.matumbo, ROUTE_IDS.lundazi, ROUTE_IDS.makeni, ROUTE_IDS.kalinku]);
   for (const r of VERIFIED_ROUTES) {
     assert.equal(r.bidirectional, true);
     assert.equal(r.distanceKm, null);
@@ -87,6 +89,10 @@ test("all four inter-town directions resolve to the correct route and pricing co
     [MATUMBO, CHAMA, ROUTE_IDS.matumbo, "matumbo_to_chama", PRICING_CONFIG_IDS.matumbo],
     [CHAMA, LUNDAZI, ROUTE_IDS.lundazi, "chama_to_lundazi", PRICING_CONFIG_IDS.lundazi],
     [LUNDAZI, CHAMA, ROUTE_IDS.lundazi, "lundazi_to_chama", PRICING_CONFIG_IDS.lundazi],
+    [CHAMA, MAKENI, ROUTE_IDS.makeni, "chama_to_makeni", PRICING_CONFIG_IDS.makeni],
+    [MAKENI, CHAMA, ROUTE_IDS.makeni, "makeni_to_chama", PRICING_CONFIG_IDS.makeni],
+    [CHAMA, KALINKU, ROUTE_IDS.kalinku, "chama_to_kalinku", PRICING_CONFIG_IDS.kalinku],
+    [KALINKU, CHAMA, ROUTE_IDS.kalinku, "kalinku_to_chama", PRICING_CONFIG_IDS.kalinku],
   ];
   for (const [from, to, routeId, direction, pricingConfigId] of cases) {
     const j = classifyJourney(from, to, directory);
@@ -109,7 +115,7 @@ test("suspended routes and unsupported journeys are clearly rejected", () => {
   assert.equal(j.suspensionReason, "Flooding on the road");
   const cross = classifyJourney(MATUMBO, LUNDAZI, directory);
   assert.equal(cross.kind, "unsupported");
-  assert.match(cross.reason, /Matumbo and Lundazi/);
+  assert.match(cross.reason, /Matumbo.*Lundazi/);
   const far = classifyJourney(CHAMA, { lat: -15.4, lng: 28.3 }, directory);
   assert.equal(far.kind, "unsupported");
 });

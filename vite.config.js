@@ -21,9 +21,9 @@ export default defineConfig({
           if (id.includes('node_modules/@firebase/auth') || id.includes('node_modules/firebase/auth')) return 'firebase-auth';
           if (id.includes('node_modules/@firebase/messaging') || id.includes('node_modules/firebase/messaging')) return 'firebase-messaging';
           if (id.includes('node_modules/@firebase') || id.includes('node_modules/firebase')) return 'firebase-core';
-          // Leaflet changes rarely; its own chunk stays cached across app deploys
+          // MapLibre changes rarely; its own chunk stays cached across app deploys
           // that only touch MapView code.
-          if (id.includes('node_modules/leaflet')) return 'map-vendor';
+          if (id.includes('node_modules/maplibre-gl')) return 'map-vendor';
           if (id.includes('node_modules/react') || id.includes('node_modules/scheduler')) return 'react-vendor';
         },
       },

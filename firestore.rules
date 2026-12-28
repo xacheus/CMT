@@ -526,6 +526,17 @@ service cloud.firestore {
       allow read: if signedIn();
       allow write: if isAdmin();
     }
+    // Cached road-route calculations, written only by the trusted routing
+    // backend and read by signed-in users for offline/booking reuse.
+    match /route_cache/{cacheId} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+    // Separate, administrator-configurable goods/parcel delivery pricing rules.
+    match /delivery_pricing_rules/{ruleId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
     match /route_error_logs/{logId} {
       allow read: if isAdmin();
       allow create: if signedIn()

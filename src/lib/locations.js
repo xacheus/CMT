@@ -146,7 +146,7 @@ export function classifyJourney(pickup, dest, directory) {
       kind: "inter_town",
       routeId: route.id,
       direction: toTown ? `chama_to_${town.id}` : `${town.id}_to_chama`,
-      pricingConfigId: route.pricingConfigId || (town.id === PLACE_IDS.matumbo ? PRICING_CONFIG_IDS.matumbo : PRICING_CONFIG_IDS.lundazi),
+      pricingConfigId: route.pricingConfigId || PRICING_CONFIG_IDS[town.id] || PRICING_CONFIG_IDS.local,
       routeName: route.name,
       townPlace: town,
       suspended: isRouteSuspended(directory, route.id),
@@ -157,11 +157,11 @@ export function classifyJourney(pickup, dest, directory) {
     };
   }
   if (fromTown && toTown) {
-    return { kind: "unsupported", reason: "CMT operates Chama Boma ↔ Matumbo and Chama Boma ↔ Lundazi. Travel between Matumbo and Lundazi is not configured yet." };
+    return { kind: "unsupported", reason: "CMT operates Chama Boma ↔ Matumbo, Chama Boma ↔ Lundazi, Chama Boma ↔ Makeni and Chama Boma ↔ Kalinku. Travel between two inter-town destinations is not configured yet." };
   }
   return {
     kind: "unsupported",
-    reason: "CMT currently serves Chama Boma Town Centre for local rides and inter-town routes to Matumbo and Lundazi. Select a verified destination or drop a pin inside Chama Boma.",
+    reason: "CMT currently serves Chama Boma Town Centre for local rides and inter-town routes to Matumbo, Lundazi, Makeni and Kalinku. Select a verified destination or drop a pin inside Chama Boma.",
   };
 }
 
@@ -192,6 +192,17 @@ export async function seedVerifiedDirectory(database = db, adminUid = "") {
       setDoc(doc(database, "route_status", r.id), { routeId: r.id, active: true, status: "active", ...stamp }, { merge: true })),
     ...Object.entries(PRICING_CONFIG_DEFAULTS).filter(([id]) => !has(pricing, id)).map(([id, cfg]) =>
       setDoc(doc(database, "pricing_rules", id), { ...buildPricingRuleDoc(cfg), ...stamp }, { merge: true })),
+    // Administrator-approved fixed route fares. These are bypassed by the
+    // per-km formula entirely — quoteJourney uses the fixed amount when a row
+    // is active, so the price is independent of distance. Both directions of
+    // each route are seeded so the fare applies in either direction.
+    ...[
+      { routeId: ROUTE_IDS.matumbo, category: "car", amount: 400, currency: "ZMW", note: "Approved fixed passenger fare, Chama Boma ↔ Matumbo (both directions)." },
+      { routeId: ROUTE_IDS.lundazi, category: "car", amount: 350, currency: "ZMW", note: "Approved fixed passenger fare, Chama Boma ↔ Lundazi (both directions)." },
+    ].map((f) => {
+      const id = `${f.routeId}__${f.category}`;
+      return setDoc(doc(database, "fixed_route_fares", id), { ...f, active: true, ...stamp }, { merge: true });
+    }),
   ];
   await Promise.all(batches);
   if (adminUid) {

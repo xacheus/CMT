@@ -81,7 +81,7 @@ for (const name of documented) {
 
 // Secrets must never be public.
 const SECRET_HINTS = /(SECRET|API_KEY|PEPPER|PASSWORD|TOKEN|PRIVATE)/i;
-const KNOWN_PUBLIC = /^VITE_(FIREBASE|CLOUDINARY_CLOUD_NAME|CLOUDINARY_SIGN_ENDPOINT|CLOUDINARY_UPLOAD_PRESET|GOOGLE_MAPS_API_KEY|FCM_VAPID_KEY|CONTACT_)/;
+const KNOWN_PUBLIC = /^VITE_(FIREBASE|CLOUDINARY_CLOUD_NAME|CLOUDINARY_SIGN_ENDPOINT|CLOUDINARY_UPLOAD_PRESET|ROUTING_ENDPOINT|FCM_VAPID_KEY|CONTACT_)/;
 for (const name of publicVars) {
   if (!KNOWN_PUBLIC.test(name) && SECRET_HINTS.test(name)) {
     problems.push(`${name} looks like a secret but is exposed to the browser`);
