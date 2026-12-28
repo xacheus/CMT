@@ -22,6 +22,22 @@ function toHttpsError(error) {
   if (error instanceof HttpsError) return error;
   const allowed = new Set(["invalid-argument", "unauthenticated", "permission-denied", "not-found", "resource-exhausted", "failed-precondition", "unavailable", "internal"]);
   if (allowed.has(error?.code)) return new HttpsError(error.code, error.message || "Email request failed");
+  // Firebase Admin Auth errors (auth/user-not-found, auth/invalid-email, etc.)
+  // and Firestore/gRPC errors must not collapse to a bare INTERNAL. Map them
+  // to actionable callable codes so the user gets a useful message.
+  if (typeof error?.code === "string" && error.code.startsWith("auth/")) {
+    switch (error.code) {
+      case "auth/user-not-found":
+      case "auth/invalid-uid":
+        return new HttpsError("not-found", "CMT could not find this account. Please sign in again or contact CMT support.");
+      case "auth/invalid-email":
+        return new HttpsError("invalid-argument", "Enter a valid email address");
+      case "auth/too-many-requests":
+        return new HttpsError("resource-exhausted", "Too many requests. Please try again in a few minutes.");
+      default:
+        return new HttpsError("failed-precondition", "CMT could not verify the account. Please sign in again or contact CMT support.");
+    }
+  }
   switch (error?.code) {
     case "brevo_not_configured":
       return new HttpsError("failed-precondition", "CMT email service is not configured yet, so no code was sent. Please contact CMT support.");
@@ -58,7 +74,11 @@ async function activeProfile(uid) {
 }
 async function userByEmail(email) {
   try { return await admin.auth().getUserByEmail(email); } catch (error) {
-    if (error.code === "auth/user-not-found") return null;
+    // auth/user-not-found means no account — return null so callers can treat
+    // it as "unknown email". Other auth errors (invalid-email, too-many-
+    // requests) are re-thrown so toHttpsError can map them to a typed code
+    // instead of collapsing to a bare INTERNAL.
+    if (error?.code === "auth/user-not-found") return null;
     throw error;
   }
 }
@@ -83,6 +103,9 @@ async function requestEmailVerification(request) {
   const uid = requireAuth(request);
   const profile = await activeProfile(uid);
   if (profile.emailVerified) return { ok: true, alreadyVerified: true };
+  // admin.auth().getUser() can throw auth/* errors (user deleted, invalid
+  // UID, transient failures). The callable wrapper's catch + toHttpsError
+  // maps them to actionable codes instead of a bare INTERNAL.
   const authUser = await admin.auth().getUser(uid);
   const email = normalizeEmail(authUser.email);
   if (!validEmail(email)) throw new HttpsError("invalid-argument", "This account has no email address to verify");
@@ -103,6 +126,8 @@ async function requestEmailVerification(request) {
 async function verifyEmail(request) {
   const uid = requireAuth(request);
   await activeProfile(uid);
+  // admin.auth().getUser() can throw auth/* errors; toHttpsError maps them
+  // to actionable codes (see the callable wrapper).
   const authUser = await admin.auth().getUser(uid);
   const email = normalizeEmail(authUser.email);
   if (!validEmail(email)) throw new HttpsError("invalid-argument", "This account has no email address to verify");

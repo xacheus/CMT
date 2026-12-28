@@ -516,6 +516,58 @@ test("Brevo configuration failures surface as actionable errors, never bare INTE
   }
 });
 
+test("Firebase Auth errors surface as actionable errors, never bare INTERNAL", async () => {
+  const database = new FakeFirestore();
+  database.documents.set("users/u1", { uid: "u1", email: "user@example.com", status: "active", fullName: "Test User" });
+  // Simulate admin.auth().getUser() throwing a Firebase Auth error.
+  const authError = new Error("No user found for the given UID");
+  authError.code = "auth/user-not-found";
+  const { functions, authState } = loadEmailFunctions(database, {
+    issueOtp: async () => { throw authError; },
+  });
+  authState.users.set("u1", { uid: "u1", email: "user@example.com" });
+  await assert.rejects(
+    functions.requestEmailVerificationOtp({ auth: { uid: "u1" }, data: {} }),
+    (error) => error.code === "not-found" && /could not find this account/.test(error.message),
+    "auth/user-not-found should map to not-found, not internal");
+  // Ensure it's never a bare internal.
+  await assert.rejects(
+    functions.requestEmailVerificationOtp({ auth: { uid: "u1" }, data: {} }),
+    (error) => error.code !== "internal",
+    "auth errors must never collapse to bare INTERNAL");
+});
+
+test("auth/invalid-email maps to invalid-argument, not internal", async () => {
+  const database = new FakeFirestore();
+  database.documents.set("users/u1", { uid: "u1", email: "user@example.com", status: "active" });
+  const authError = new Error("Invalid email");
+  authError.code = "auth/invalid-email";
+  const { functions, authState } = loadEmailFunctions(database, {
+    issueOtp: async () => { throw authError; },
+  });
+  authState.users.set("u1", { uid: "u1", email: "user@example.com" });
+  // The auth error from issueOtp should be mapped to invalid-argument.
+  await assert.rejects(
+    functions.requestEmailVerificationOtp({ auth: { uid: "u1" }, data: {} }),
+    (error) => error.code === "invalid-argument" && /valid email/.test(error.message),
+    "auth/invalid-email should map to invalid-argument");
+});
+
+test("auth/too-many-requests maps to resource-exhausted, not internal", async () => {
+  const database = new FakeFirestore();
+  database.documents.set("users/u1", { uid: "u1", email: "user@example.com", status: "active" });
+  const authError = new Error("Too many requests");
+  authError.code = "auth/too-many-requests";
+  const { functions, authState } = loadEmailFunctions(database, {
+    issueOtp: async () => { throw authError; },
+  });
+  authState.users.set("u1", { uid: "u1", email: "user@example.com" });
+  await assert.rejects(
+    functions.requestEmailVerificationOtp({ auth: { uid: "u1" }, data: {} }),
+    (error) => error.code === "resource-exhausted" && /Too many requests/.test(error.message),
+    "auth/too-many-requests should map to resource-exhausted");
+});
+
 test("brevoConfigStatus is admin-only and reports presence without secret values", async () => {
   const database = new FakeFirestore();
   database.documents.set("users/admin1", { uid: "admin1", email: "admin@example.com", status: "active", role: "admin" });
