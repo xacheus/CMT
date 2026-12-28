@@ -1,5 +1,5 @@
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { Home, History, Wallet, User, LayoutDashboard, Car, ShieldCheck, LogOut, X, Bell, Package, CreditCard, BarChart3, Users, FileCheck, Tag, Megaphone, ScrollText, LifeBuoy, Navigation, Map as MapIcon, MoreHorizontal, ClipboardList } from "lucide-react";
+import { Home, History, Wallet, User, LayoutDashboard, Car, ShieldCheck, LogOut, X, Bell, Package, CreditCard, BarChart3, Users, FileCheck, Tag, Megaphone, ScrollText, LifeBuoy, Navigation, MapPin, Map as MapIcon, MoreHorizontal, ClipboardList } from "lucide-react";
 import { Suspense, useEffect, useState } from "react";
 import { AuthLoading, useAuth } from "../context/AuthContext";
 import { useFirestoreCollection, useFirestoreDocument } from "../lib/firestoreData";

@@ -1,0 +1,79 @@
+[
+  {
+    "name": "01-landing",
+    "file": "/home/user/CMT/store/capture/raw/01-landing.png",
+    "title": "CMT — Chama Mobility Transport | Every Ride. One Platform.",
+    "h": 1848,
+    "text": "Sign in Get started Every Ride. One Platform. Cars & taxis, motorbikes, bicycles and parcel delivery across Chama, Zamb"
+  },
+  {
+    "name": "02-login",
+    "file": "/home/user/CMT/store/capture/raw/02-login.png",
+    "title": "CMT — Chama Mobility Transport | Every Ride. One Platform.",
+    "h": 955,
+    "text": "2 Welcome back Sign in to CMT — your role is detected securely from your account. Email Password Sign in Forgot passwo"
+  },
+  {
+    "name": "03-passenger-booking",
+    "file": "/home/user/CMT/store/capture/raw/03-passenger-booking.png",
+    "title": "CMT — Chama Mobility Transport | Every Ride. One Platform.",
+    "h": 3937,
+    "text": "2 Book your ride Chama Boma Town Centre local rides · Inter-town routes to Matumbo and Lundazi. Every Ride. One Platfor"
+  },
+  {
+    "name": "04-passenger-ride",
+    "file": "/home/user/CMT/store/capture/raw/04-passenger-ride.png",
+    "title": "CMT — Chama Mobility Transport | Every Ride. One Platform.",
+    "h": 3653,
+    "text": "2 Book your ride Chama Boma Town Centre local rides · Inter-town routes to Matumbo and Lundazi. Every Ride. One Platfor"
+  },
+  {
+    "name": "05-deliveries",
+    "file": "/home/user/CMT/store/capture/raw/05-deliveries.png",
+    "title": "CMT — Chama Mobility Transport | Every Ride. One Platform.",
+    "h": 3224,
+    "text": "2 CMT Delivery Book a motorcycle or bicycle courier for parcels and goods in Chama. Parcel details Collection place Co"
+  },
+  {
+    "name": "06-wallet",
+    "file": "/home/user/CMT/store/capture/raw/06-wallet.png",
+    "title": "CMT — Chama Mobility Transport | Every Ride. One Platform.",
+    "h": 1931,
+    "text": "2 Wallet & payments CMT wallet balance K 245.50 Approved manual payments K 565.00 Manual wallet top-up Pay using the ad"
+  },
+  {
+    "name": "07-history",
+    "file": "/home/user/CMT/store/capture/raw/07-history.png",
+    "title": "CMT — Chama Mobility Transport | Every Ride. One Platform.",
+    "h": 1030,
+    "text": "2 Ride history REF SERVICE ROUTE CHARGE STATUS PAYMENT DATE CMT-8104 car Chama District Hospital K 85.00 Completed appro"
+  },
+  {
+    "name": "08-driver",
+    "file": "/home/user/CMT/store/capture/raw/08-driver.png",
+    "title": "CMT — Chama Mobility Transport | Every Ride. One Platform.",
+    "h": 1942,
+    "text": "1 Driver dashboard Welcome, Chanda Mwale · car Approved Availability Online Go offline Today's gross K 270.00 4 comple"
+  },
+  {
+    "name": "09-driver-requests",
+    "file": "/home/user/CMT/store/capture/raw/09-driver-requests.png",
+    "title": "CMT — Chama Mobility Transport | Every Ride. One Platform.",
+    "h": 1037,
+    "text": "1 Requests New work near you. Accept to start; rejected rides stay available to other drivers. CMT-5120 · car Requeste"
+  },
+  {
+    "name": "10-admin",
+    "file": "/home/user/CMT/store/capture/raw/10-admin.png",
+    "title": "CMT — Chama Mobility Transport | Every Ride. One Platform.",
+    "h": 1953,
+    "text": "Administrator overview Live operational and financial totals. Admin Only Total users 13 Total drivers 6 Approved drive"
+  },
+  {
+    "name": "11-admin-fleet",
+    "file": "/home/user/CMT/store/capture/raw/11-admin-fleet.png",
+    "title": "CMT — Chama Mobility Transport | Every Ride. One Platform.",
+    "h": 1324,
+    "text": "Live fleet map Approved drivers sharing live GPS while online. Exact positions are visible to administrators only. + −"
+  }
+]
