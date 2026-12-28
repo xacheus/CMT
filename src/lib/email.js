@@ -1,4 +1,4 @@
-import { app } from "./firebaseApp.js";
+import { app, getCurrentIdToken } from "./firebaseApp.js";
 
 let functionsModulePromise;
 
@@ -102,33 +102,61 @@ async function callDeploymentEmailOtp(payload) {
     body: JSON.stringify(payload),
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok || data?.ok === false) {
-    throw new Error(String(data?.error || "CMT email service is unavailable right now and no code was sent. Please try again in a few minutes."));
+  // Success must be confirmed by the endpoint itself: a rewritten/HTML answer
+  // (or any body without ok:true) must never be reported as "code sent".
+  if (!response.ok || data?.ok !== true) {
+    const failure = new Error(String(data?.error || "CMT email service is unavailable right now and no code was sent. Please try again in a few minutes."));
+    failure.code = String(data?.code || (response.ok ? "unconfirmed" : `http_${response.status}`));
+    throw failure;
   }
   return data;
 }
 
+/** The endpoint's own wording is preferred when it knows something the
+ *  primary backend did not — except for a missing session, which is not a
+ *  re-send problem the person in front of the screen can act on. */
+const usableFallbackMessage = (fallbackError) => (fallbackError?.code === "unauthenticated" ? "" : String(fallbackError?.message || "").trim());
+
 export async function requestEmailVerificationOtp() {
   try {
-    return await callEmailFunctionRaw("requestEmailVerificationOtp");
+    const result = await callEmailFunctionRaw("requestEmailVerificationOtp");
+    // A code issued by the primary backend must be verified there, so a token
+    // left over from an earlier same-host issue must not answer for it.
+    clearOtpToken();
+    return result;
   } catch (error) {
     if (!isFallbackEligible(error)) throw new Error(friendlyEmailError(error));
     try {
       const result = await callDeploymentEmailOtp({ action: "request", purpose: "email_verification" });
       if (result?.otpToken) storeOtpToken(result.otpToken);
       return result;
-    } catch {
-      throw new Error(friendlyEmailError(error));
+    } catch (fallbackError) {
+      // The same-host endpoint sends with this deployment's own configuration,
+      // so it knows why nothing was sent (not configured, sender rejected,
+      // provider outage) and only ever answers with safe CMT wording. Prefer
+      // that actionable message over the generic primary-backend one.
+      throw new Error(usableFallbackMessage(fallbackError) || friendlyEmailError(error));
     }
   }
 }
 
+/** Codes that mean "this backend does not know this code" rather than "back
+ *  off": a code issued by the same-host endpoint lands here when the primary
+ *  callable is reachable again, so the endpoint that issued it must get a
+ *  chance to answer before the user is told the code is invalid. Attempt
+ *  limits and account problems are deliberately excluded. */
+const CODE_REJECTED_CODES = new Set(["functions/invalid-argument", "invalid-argument", "functions/failed-precondition", "failed-precondition"]);
+
 export async function verifyEmailOtp(code) {
   try {
-    return await callEmailFunctionRaw("verifyEmailOtp", { code });
+    const result = await callEmailFunctionRaw("verifyEmailOtp", { code });
+    clearOtpToken();
+    return result;
   } catch (error) {
-    if (!isFallbackEligible(error)) throw new Error(friendlyEmailError(error));
     const otpToken = readOtpToken();
+    if (!isFallbackEligible(error) && !(otpToken && CODE_REJECTED_CODES.has(String(error?.code || "")))) {
+      throw new Error(friendlyEmailError(error));
+    }
     if (!otpToken) throw new Error(friendlyEmailError(error));
     try {
       const result = await callDeploymentEmailOtp({ action: "verify", purpose: "email_verification", code, otpToken });
@@ -137,7 +165,7 @@ export async function verifyEmailOtp(code) {
     } catch (fallbackError) {
       // A wrong/expired code answer from the fallback is the real answer;
       // the fallback only ever returns safe CMT wording.
-      throw new Error(String(fallbackError?.message || "").trim() || friendlyEmailError(error));
+      throw new Error(usableFallbackMessage(fallbackError) || friendlyEmailError(error));
     }
   }
 }
