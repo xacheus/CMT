@@ -157,7 +157,17 @@ td small { display: block; color: var(--muted); font-size: .7rem; margin-top: .2
 .map-card { padding: .7rem; }
 .map-card .muted { padding: .5rem .25rem 0; margin: 0; display: flex; align-items: center; gap: .3rem; }
 .map-note { margin: .4rem .25rem 0; font-size: .75rem; }
-.leaflet-container { font: inherit; }
+/* MapLibre GL map shell: keep the map filling its slot and the brand markers
+   legible at every zoom. The attribution control carries the OSM credit. */
+.maplibregl-map, .maplibregl-canvas { font: inherit; }
+.cmt-map-marker {
+  display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50% 50% 50% 0;
+  transform: rotate(-45deg); color: #fff; font-weight: 700; font-size: .8rem; line-height: 1;
+  box-shadow: 0 2px 8px rgba(0,0,0,.35); border: 2px solid #fff; cursor: pointer;
+}
+.cmt-map-marker > * { transform: rotate(45deg); }
+.maplibregl-ctrl-attrib { font-size: 10px; }
+.maplibregl-ctrl-bottom-right { flex-direction: column-reverse; }
 .tracking { border-top: 4px solid var(--accent); }
 .pin { color: var(--accent); font-size: 1.2rem; letter-spacing: .12em; }
 .pay-box { border-top: 1px solid var(--border); margin-top: 1rem; padding-top: 1rem; }

@@ -11,10 +11,10 @@ test("public configuration resolves with safe defaults", async () => {
   for (const key of ["apiKey", "authDomain", "projectId", "messagingSenderId", "appId"]) {
     assert.ok(env.firebaseConfig[key], `${key} must resolve (variable or documented fallback)`);
   }
-  assert.equal(typeof env.GOOGLE_MAPS_KEY, "string");
+  assert.equal(typeof env.ROUTING_ENDPOINT, "string");
   assert.equal(typeof env.FCM_VAPID_KEY, "string");
   const status = env.publicConfigStatus();
-  assert.deepEqual(Object.keys(status).sort(), ["contact", "maps", "push"]);
+  assert.deepEqual(Object.keys(status).sort(), ["contact", "push", "routing"]);
   for (const value of Object.values(status)) assert.equal(typeof value, "boolean");
 });
 
@@ -33,7 +33,7 @@ test("environment audit finds no naming or documentation problems", () => {
     "VITE_FIREBASE_APP_ID",
     "VITE_CLOUDINARY_CLOUD_NAME",
     "VITE_CLOUDINARY_SIGN_ENDPOINT",
-    "VITE_GOOGLE_MAPS_API_KEY",
+    "VITE_ROUTING_ENDPOINT",
     "VITE_FCM_VAPID_KEY",
   ]) {
     assert.ok(report.publicVariables.includes(required), `${required} is not read by the app`);

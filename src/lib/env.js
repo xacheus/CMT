@@ -26,9 +26,6 @@ export const firebaseConfig = {
   appId: env.VITE_FIREBASE_APP_ID || "1:395336450736:web:545efd727ee90842a2f175",
 };
 
-/** Optional: enables richer map data, place search and traffic-aware routes. */
-export const GOOGLE_MAPS_KEY = env.VITE_GOOGLE_MAPS_API_KEY || "";
-
 /** Optional: enables web push notifications. */
 export const FCM_VAPID_KEY = env.VITE_FCM_VAPID_KEY || "";
 
@@ -37,13 +34,22 @@ export const CONTACT_EMAIL = env.VITE_CONTACT_EMAIL || "";
 export const CONTACT_PHONE = env.VITE_CONTACT_PHONE || "";
 
 /**
+ * Secure road-routing endpoint. The browser never calls the routing provider
+ * directly and never holds its API key: it posts pickup/destination to this
+ * server-side endpoint, which holds the openrouteservice key and returns the
+ * calculated road route. A relative path works on the deployed site; the
+ * Firebase callable is used as a fallback when the endpoint is absent.
+ */
+export const ROUTING_ENDPOINT = env.VITE_ROUTING_ENDPOINT || "/api/route";
+
+/**
  * Presence-only diagnostics for the internal admin panel. Values are never
  * exposed — only whether the public configuration exists, which is the usual
  * cause of "maps do nothing" or "push cannot be enabled" after a deploy.
  */
 export function publicConfigStatus() {
   return {
-    maps: Boolean(GOOGLE_MAPS_KEY),
+    routing: Boolean(ROUTING_ENDPOINT),
     push: Boolean(FCM_VAPID_KEY),
     contact: Boolean(CONTACT_EMAIL || CONTACT_PHONE),
   };

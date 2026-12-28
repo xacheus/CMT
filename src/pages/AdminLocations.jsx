@@ -9,15 +9,17 @@ import { PRICING_CONFIG_DEFAULTS, PRICING_CONFIG_IDS, ROUTE_IDS, VERIFIED_AREA }
 import { buildPricingRuleDoc, INTER_TOWN_CATEGORIES, RIDE_CATEGORIES } from "../lib/pricing";
 import { uploadToCloudinary, FOLDERS } from "../lib/cloudinary";
 import { useFirestoreCollection } from "../lib/firestoreData";
+import MapView from "../components/MapView";
 import { Badge, Empty, ErrorBox, Spinner, SuccessBox, fmtDate, statusTone } from "../components/ui";
 import { userMessage } from "../lib/errors.js";
-import { ArrowRightLeft, BadgeCheck, CheckCircle2, MapPin, Plus, RefreshCw, Route as RouteIcon, Tag, XCircle } from "lucide-react";
+import { ArrowRightLeft, BadgeCheck, CheckCircle2, Edit2, Eye, Map as MapIcon, MapPin, Plus, RefreshCw, Route as RouteIcon, Search, Tag, XCircle } from "lucide-react";
 
 const TABS = [
   ["overview", "Service area & routes", MapPin],
+  ["routes", "Routes & Fare Management", RouteIcon],
   ["places", "Chama Boma places", BadgeCheck],
   ["aliases", "Aliases & local names", Tag],
-  ["destinations", "Matumbo & Lundazi", ArrowRightLeft],
+  ["destinations", "Inter-town destinations", ArrowRightLeft],
   ["pricing", "Pricing & fixed fares", Tag],
   ["errors", "Unavailable route errors", XCircle],
 ];
@@ -60,6 +62,16 @@ export default function AdminLocations() {
   const [configEdits, setConfigEdits] = useState({});
   const [fixedEdits, setFixedEdits] = useState({});
   const [suspendReason, setSuspendReason] = useState({});
+  const [routeSearch, setRouteSearch] = useState("");
+  const [showRouteForm, setShowRouteForm] = useState(false);
+  const [routeForm, setRouteForm] = useState({
+    id: "", name: "", originName: "Chama Boma", originLat: VERIFIED_AREA.lat, originLng: VERIFIED_AREA.lng,
+    destinationName: "", destinationLat: "", destinationLng: "",
+    routeCategory: "inter_town", pricingConfigId: PRICING_CONFIG_IDS.local, active: true,
+  });
+  const [selectedRouteId, setSelectedRouteId] = useState("");
+  const [routePanel, setRoutePanel] = useState(""); // "map" | "bookings" | "errors" | ""
+  const [mapCaptureTarget, setMapCaptureTarget] = useState(null); // "origin" | "destination" | "place" | null
 
   const areas = useFirestoreCollection("service_areas", [], { limitTo: 100 });
   const places = useFirestoreCollection("places", [], { limitTo: 100 });
@@ -70,6 +82,8 @@ export default function AdminLocations() {
   const pricingRules = useFirestoreCollection("pricing_rules", [], { limitTo: 100 });
   const fixedFares = useFirestoreCollection("fixed_route_fares", [], { limitTo: 100 });
   const errorLogs = useFirestoreCollection("route_error_logs", [], { limitTo: 100 });
+  const bookings = useFirestoreCollection("bookings", [], { limitTo: 100 });
+  const deliveries = useFirestoreCollection("deliveries", [], { limitTo: 100 });
 
   const dataError = [areas, places, landmarks, placeAliases, routes, routeStatus, pricingRules, fixedFares, errorLogs].map((r) => r.error).find(Boolean) || "";
   const dataLoading = [areas, places, landmarks, placeAliases, routes, routeStatus, pricingRules, fixedFares, errorLogs].some((r) => r.loading);
@@ -291,8 +305,102 @@ export default function AdminLocations() {
 
   const categoriesFor = (configId) => (configId === PRICING_CONFIG_IDS.delivery ? ["delivery"] : [...RIDE_CATEGORIES]);
 
+  const filteredRoutes = useMemo(() => {
+    const q = routeSearch.trim().toLowerCase();
+    if (!q) return activeRoutes;
+    return activeRoutes.filter((r) =>
+      [r.id, r.name, r.origin?.name, r.destination?.name, r.routeCategory, r.pricingConfigId]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q)),
+    );
+  }, [activeRoutes, routeSearch]);
+
+  const selectedRoute = activeRoutes.find((r) => r.id === selectedRouteId) || null;
+  const routeBookings = selectedRoute
+    ? bookings.rows.filter((b) => b.routeId === selectedRoute.id)
+    : [];
+  const routeDeliveries = selectedRoute
+    ? deliveries.rows.filter((d) => d.routeId === selectedRoute.id)
+    : [];
+  const routeErrors = selectedRoute
+    ? errorLogs.rows.filter((e) => e.routeId === selectedRoute.id)
+    : [];
+
+  const fareSummary = (routeId, type) => {
+    const rows = fixedFares.rows.filter((f) => f.routeId === routeId && f.active !== false && Number(f.amount) > 0);
+    const matches = type === "delivery"
+      ? rows.filter((f) => f.category === "delivery")
+      : rows.filter((f) => f.category !== "delivery");
+    if (!matches.length) return "Metered";
+    return matches.map((f) => `${f.category}: ${fmtZMW(f.amount)}`).join(", ");
+  };
+
+  const openEditRoute = (route) => {
+    setRouteForm({
+      id: route.id,
+      name: route.name || "",
+      originName: route.origin?.name || "",
+      originLat: route.origin?.lat ?? "",
+      originLng: route.origin?.lng ?? "",
+      destinationName: route.destination?.name || "",
+      destinationLat: route.destination?.lat ?? "",
+      destinationLng: route.destination?.lng ?? "",
+      routeCategory: route.routeCategory || "inter_town",
+      pricingConfigId: route.pricingConfigId || PRICING_CONFIG_IDS.local,
+      active: route.active !== false,
+    });
+    setShowRouteForm(true);
+    setMapCaptureTarget(null);
+    setErr(""); setMsg("");
+  };
+
+  const saveRoute = async () => {
+    setErr(""); setMsg("");
+    const oLat = Number(routeForm.originLat), oLng = Number(routeForm.originLng);
+    const dLat = Number(routeForm.destinationLat), dLng = Number(routeForm.destinationLng);
+    if (!routeForm.originName.trim() || !routeForm.destinationName.trim()) {
+      return setErr("Enter both origin and destination names.");
+    }
+    if (![oLat, oLng, dLat, dLng].every(Number.isFinite)) {
+      return setErr("Enter valid latitude and longitude for both origin and destination (or click on the map to capture them).");
+    }
+    setBusy("saveRoute");
+    try {
+      const id = routeForm.id.trim() || `route-${routeForm.originName.trim().toLowerCase().replaceAll(/\s+/g, "-")}-${routeForm.destinationName.trim().toLowerCase().replaceAll(/\s+/g, "-")}`;
+      const name = routeForm.name.trim() || `${routeForm.originName.trim()} ↔ ${routeForm.destinationName.trim()}`;
+      const payload = {
+        id,
+        name,
+        origin: { name: routeForm.originName.trim(), lat: oLat, lng: oLng },
+        destination: { name: routeForm.destinationName.trim(), lat: dLat, lng: dLng },
+        routeCategory: routeForm.routeCategory,
+        pricingConfigId: routeForm.pricingConfigId,
+        bidirectional: true,
+        active: routeForm.active,
+        updatedAt: serverTimestamp(),
+        updatedBy: user.uid,
+        ...(routeForm.id ? {} : { createdAt: serverTimestamp(), distanceKm: null, durationMinutes: null, routeSource: null }),
+      };
+      await setDoc(doc(db, "routes", id), payload, { merge: true });
+      await setDoc(doc(db, "route_status", id), {
+        routeId: id, active: routeForm.active, status: routeForm.active ? "active" : "suspended",
+        updatedAt: serverTimestamp(), updatedBy: user.uid,
+      }, { merge: true });
+      await audit(routeForm.id ? "route.updated" : "route.created", "routes", id, { name, origin: payload.origin.name, destination: payload.destination.name });
+      clearDirectoryCache();
+      setMsg(`${name} saved.`);
+      setShowRouteForm(false);
+      setMapCaptureTarget(null);
+      setRouteForm({
+        id: "", name: "", originName: "Chama Boma", originLat: VERIFIED_AREA.lat, originLng: VERIFIED_AREA.lng,
+        destinationName: "", destinationLat: "", destinationLng: "",
+        routeCategory: "inter_town", pricingConfigId: PRICING_CONFIG_IDS.local, active: true,
+      });
+    } catch (e) { setErr(userMessage(e)); } finally { setBusy(""); }
+  };
+
   return <div className="page">
-    <div className="row-between"><div><h1><MapPin size={25} /> Locations &amp; routes</h1><p className="muted">Chama Boma Town Centre local directory · Chama Boma ↔ Matumbo · Chama Boma ↔ Lundazi</p></div><button className="btn secondary sm" onClick={initializeDirectory} disabled={!!busy}>{busy === "seed" ? <Spinner /> : <RefreshCw size={14} />} Initialize verified directory</button></div>
+    <div className="row-between"><div><h1><MapPin size={25} /> Locations &amp; routes</h1><p className="muted">Chama Boma Town Centre local directory · Chama Boma ↔ Matumbo, Lundazi, Makeni, Kalinku</p></div><button className="btn secondary sm" onClick={initializeDirectory} disabled={!!busy}>{busy === "seed" ? <Spinner /> : <RefreshCw size={14} />} Initialize verified directory</button></div>
     <ErrorBox msg={dataError} onRetry={retryData} /><ErrorBox msg={err} /><SuccessBox msg={msg} />
     {dataLoading && <p className="muted" role="status">Loading location and route records…</p>}
     <div className="admin-tabs" role="tablist">{TABS.map(([id, label, Icon]) => <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? "admin-tab active" : "admin-tab"} onClick={() => setTab(id)}><Icon size={15} /> {label}</button>)}</div>
@@ -334,6 +442,147 @@ export default function AdminLocations() {
       </div>
     </>}
 
+    {tab === "routes" && <>
+      <div className="card">
+        <div className="row-between">
+          <h2><RouteIcon size={18} /> Routes &amp; Fare Management ({filteredRoutes.length})</h2>
+          <div className="row">
+            <label style={{ display: "flex", alignItems: "center", gap: 6, margin: 0 }}>
+              <Search size={14} />
+              <input placeholder="Search routes…" value={routeSearch} onChange={(e) => setRouteSearch(e.target.value)} style={{ maxWidth: 220 }} />
+            </label>
+            <button className="btn primary sm" onClick={() => {
+              setRouteForm({
+                id: "", name: "", originName: "Chama Boma", originLat: VERIFIED_AREA.lat, originLng: VERIFIED_AREA.lng,
+                destinationName: "", destinationLat: "", destinationLng: "",
+                routeCategory: "inter_town", pricingConfigId: PRICING_CONFIG_IDS.local, active: true,
+              });
+              setShowRouteForm((v) => !v);
+              setMapCaptureTarget(null);
+            }}><Plus size={14} /> Add route</button>
+          </div>
+        </div>
+        <p className="muted">View, search, add, edit, activate/suspend routes, configure fares, inspect bookings and route errors, or click on the map to capture verified coordinates.</p>
+
+        {showRouteForm && <div className="route-admin-card" style={{ marginBottom: 16 }}>
+          <h3>{routeForm.id ? `Edit route: ${routeForm.id}` : "Add new route"}</h3>
+          <div className="form">
+            <div className="row">
+              <label style={{ flex: "1 1 180px" }}>Route ID (auto if blank)<input value={routeForm.id} onChange={(e) => setRouteForm({ ...routeForm, id: e.target.value })} placeholder="e.g. chama-makeni" /></label>
+              <label style={{ flex: "1 1 220px" }}>Display name<input value={routeForm.name} onChange={(e) => setRouteForm({ ...routeForm, name: e.target.value })} placeholder="e.g. Chama Boma ↔ Makeni" /></label>
+              <label style={{ flex: "1 1 150px" }}>Category<select value={routeForm.routeCategory} onChange={(e) => setRouteForm({ ...routeForm, routeCategory: e.target.value })}>
+                <option value="inter_town">Inter-town</option>
+                <option value="local">Local</option>
+                <option value="delivery">Delivery</option>
+              </select></label>
+              <label style={{ flex: "1 1 160px" }}>Pricing config<select value={routeForm.pricingConfigId} onChange={(e) => setRouteForm({ ...routeForm, pricingConfigId: e.target.value })}>
+                {Object.keys(PRICING_CONFIG_DEFAULTS).map((cid) => <option key={cid} value={cid}>{cid}</option>)}
+              </select></label>
+            </div>
+            <div className="row">
+              <label style={{ flex: "1 1 180px" }}>Origin name<input value={routeForm.originName} onChange={(e) => setRouteForm({ ...routeForm, originName: e.target.value })} /></label>
+              <label style={{ flex: "1 1 120px" }}>Origin lat<input type="number" step="any" value={routeForm.originLat} onChange={(e) => setRouteForm({ ...routeForm, originLat: e.target.value })} /></label>
+              <label style={{ flex: "1 1 120px" }}>Origin lng<input type="number" step="any" value={routeForm.originLng} onChange={(e) => setRouteForm({ ...routeForm, originLng: e.target.value })} /></label>
+              <button type="button" className={mapCaptureTarget === "origin" ? "btn secondary sm" : "btn ghost sm"} onClick={() => setMapCaptureTarget(mapCaptureTarget === "origin" ? null : "origin")}><MapPin size={14} /> {mapCaptureTarget === "origin" ? "Click map for origin…" : "Pick on map"}</button>
+            </div>
+            <div className="row">
+              <label style={{ flex: "1 1 180px" }}>Destination name<input value={routeForm.destinationName} onChange={(e) => setRouteForm({ ...routeForm, destinationName: e.target.value })} /></label>
+              <label style={{ flex: "1 1 120px" }}>Dest. lat<input type="number" step="any" value={routeForm.destinationLat} onChange={(e) => setRouteForm({ ...routeForm, destinationLat: e.target.value })} /></label>
+              <label style={{ flex: "1 1 120px" }}>Dest. lng<input type="number" step="any" value={routeForm.destinationLng} onChange={(e) => setRouteForm({ ...routeForm, destinationLng: e.target.value })} /></label>
+              <button type="button" className={mapCaptureTarget === "destination" ? "btn secondary sm" : "btn ghost sm"} onClick={() => setMapCaptureTarget(mapCaptureTarget === "destination" ? null : "destination")}><MapPin size={14} /> {mapCaptureTarget === "destination" ? "Click map for dest…" : "Pick on map"}</button>
+            </div>
+            {mapCaptureTarget && <div style={{ margin: "8px 0" }}>
+              <p className="muted">Click anywhere on the map to set the <b>{mapCaptureTarget}</b> coordinates.</p>
+              <MapView
+                height={260}
+                center={{ lat: VERIFIED_AREA.lat, lng: VERIFIED_AREA.lng }}
+                markers={[
+                  ...(Number.isFinite(Number(routeForm.originLat)) && Number.isFinite(Number(routeForm.originLng)) ? [{ lat: Number(routeForm.originLat), lng: Number(routeForm.originLng), label: routeForm.originName || "Origin" }] : []),
+                  ...(Number.isFinite(Number(routeForm.destinationLat)) && Number.isFinite(Number(routeForm.destinationLng)) ? [{ lat: Number(routeForm.destinationLat), lng: Number(routeForm.destinationLng), label: routeForm.destinationName || "Destination" }] : []),
+                ]}
+                onMapClick={({ lat, lng }) => {
+                  const rLat = Number(lat.toFixed(6)), rLng = Number(lng.toFixed(6));
+                  if (mapCaptureTarget === "origin") setRouteForm((prev) => ({ ...prev, originLat: rLat, originLng: rLng }));
+                  if (mapCaptureTarget === "destination") setRouteForm((prev) => ({ ...prev, destinationLat: rLat, destinationLng: rLng }));
+                  setMapCaptureTarget(null);
+                }}
+              />
+            </div>}
+            <div className="row">
+              <label className="check"><input type="checkbox" checked={routeForm.active} onChange={(e) => setRouteForm({ ...routeForm, active: e.target.checked })} /> Active route</label>
+              <button className="btn primary sm" onClick={saveRoute} disabled={busy === "saveRoute"}>{busy === "saveRoute" ? <Spinner /> : "Save route & audit"}</button>
+              <button className="btn ghost sm" onClick={() => { setShowRouteForm(false); setMapCaptureTarget(null); }}>Cancel</button>
+            </div>
+          </div>
+        </div>}
+
+        {filteredRoutes.length === 0 ? <Empty title="No matching routes" hint="Initialize the verified directory or add a route above." /> :
+          <div className="table-wrap"><table><thead><tr>
+            <th>Route ID</th><th>Origin</th><th>Destination</th><th>Category</th>
+            <th>Distance</th><th>Est. time</th><th>Passenger fare</th><th>Delivery fare</th>
+            <th>Status</th><th>Date created</th><th>Actions</th>
+          </tr></thead><tbody>
+            {filteredRoutes.map((route) => {
+              const status = statusOf(route.id);
+              const suspended = status ? status.active === false || status.status === "suspended" : route.active === false;
+              const errCount = errorLogs.rows.filter((e) => e.routeId === route.id && !e.resolved).length;
+              return <tr key={route.id}>
+                <td><code>{route.id}</code></td>
+                <td>{route.origin?.name || "—"}</td>
+                <td>{route.destination?.name || "—"}</td>
+                <td>{route.routeCategory || "inter_town"}</td>
+                <td>{Number.isFinite(Number(route.distanceKm)) ? `${Number(route.distanceKm).toFixed(1)} km` : "—"}</td>
+                <td>{Number.isFinite(Number(route.durationMinutes)) ? `~${Math.round(route.durationMinutes)} min` : "—"}</td>
+                <td>{fareSummary(route.id, "passenger")}</td>
+                <td>{fareSummary(route.id, "delivery")}</td>
+                <td><Badge tone={suspended ? "danger" : "success"}>{suspended ? "suspended" : "active"}</Badge></td>
+                <td>{route.createdAt ? fmtDate(route.createdAt) : "—"}</td>
+                <td><div className="row" style={{ flexWrap: "wrap", gap: 4 }}>
+                  <button className="btn ghost sm" onClick={() => openEditRoute(route)} title="Edit route"><Edit2 size={13} /> Edit</button>
+                  {suspended
+                    ? <button className="btn primary sm" disabled={!!busy} onClick={() => toggleRoute(route, "active")}>Activate</button>
+                    : <button className="btn danger-ghost sm" disabled={!!busy} onClick={() => toggleRoute(route, "suspended")}>Suspend</button>}
+                  <button className="btn ghost sm" onClick={() => setTab("pricing")}>Fares</button>
+                  <button className="btn ghost sm" onClick={() => { setSelectedRouteId(route.id); setRoutePanel("map"); }}><MapIcon size={13} /> Map</button>
+                  <button className="btn ghost sm" onClick={() => { setSelectedRouteId(route.id); setRoutePanel("bookings"); }}><Eye size={13} /> Bookings</button>
+                  <button className="btn ghost sm" onClick={() => { setSelectedRouteId(route.id); setRoutePanel("errors"); }}>Errors{errCount ? ` (${errCount})` : ""}</button>
+                </div></td>
+              </tr>;
+            })}
+          </tbody></table></div>}
+      </div>
+
+      {selectedRoute && routePanel === "map" && <div className="card">
+        <div className="row-between"><h3>Map preview: {selectedRoute.name}</h3><button className="btn ghost sm" onClick={() => setRoutePanel("")}>Close</button></div>
+        <MapView
+          height={320}
+          center={selectedRoute.origin ? { lat: Number(selectedRoute.origin.lat), lng: Number(selectedRoute.origin.lng) } : { lat: VERIFIED_AREA.lat, lng: VERIFIED_AREA.lng }}
+          markers={[
+            ...(selectedRoute.origin ? [{ lat: Number(selectedRoute.origin.lat), lng: Number(selectedRoute.origin.lng), label: selectedRoute.origin.name }] : []),
+            ...(selectedRoute.destination ? [{ lat: Number(selectedRoute.destination.lat), lng: Number(selectedRoute.destination.lng), label: selectedRoute.destination.name }] : []),
+          ]}
+        />
+      </div>}
+
+      {selectedRoute && routePanel === "bookings" && <div className="card">
+        <div className="row-between"><h3>Actual booking journeys: {selectedRoute.name}</h3><button className="btn ghost sm" onClick={() => setRoutePanel("")}>Close</button></div>
+        <p className="muted">Passenger bookings: {routeBookings.length} · Deliveries: {routeDeliveries.length}</p>
+        {routeBookings.length === 0 && routeDeliveries.length === 0 ? <Empty title="No bookings recorded for this route yet" /> :
+          <div className="table-wrap"><table><thead><tr><th>Type</th><th>ID</th><th>Direction</th><th>Status</th><th>Fare</th><th>Date</th></tr></thead><tbody>
+            {routeBookings.map((b) => <tr key={`b-${b.id}`}><td>Booking</td><td><code>{b.id.slice(0, 8)}</code></td><td>{b.routeDirection || "—"}</td><td><Badge tone={statusTone(b.status)}>{b.status || "—"}</Badge></td><td>{b.fare != null ? fmtZMW(b.fare) : "—"}</td><td>{fmtDate(b.createdAt)}</td></tr>)}
+            {routeDeliveries.map((d) => <tr key={`d-${d.id}`}><td>Delivery</td><td><code>{d.id.slice(0, 8)}</code></td><td>{d.routeDirection || "—"}</td><td><Badge tone={statusTone(d.status)}>{d.status || "—"}</Badge></td><td>{d.fare != null ? fmtZMW(d.fare) : "—"}</td><td>{fmtDate(d.createdAt)}</td></tr>)}
+          </tbody></table></div>}
+      </div>}
+
+      {selectedRoute && routePanel === "errors" && <div className="card">
+        <div className="row-between"><h3>Route errors: {selectedRoute.name}</h3><button className="btn ghost sm" onClick={() => setRoutePanel("")}>Close</button></div>
+        {routeErrors.length === 0 ? <Empty title="No errors logged for this route" /> :
+          <div className="table-wrap"><table><thead><tr><th>Direction</th><th>Message</th><th>Date</th><th>Status</th></tr></thead><tbody>
+            {routeErrors.map((e) => <tr key={e.id}><td>{e.direction || "—"}</td><td>{e.message}</td><td>{fmtDate(e.createdAt)}</td><td><Badge tone={e.resolved ? "success" : "danger"}>{e.resolved ? "resolved" : "open"}</Badge></td></tr>)}
+          </tbody></table></div>}
+      </div>}
+    </>}
+
     {tab === "places" && <>
       <div className="card"><h2>Add or edit a verified Chama Boma place / landmark</h2>
         <p className="muted">Only add coordinates from a real map source (Google Maps or OpenStreetMap). Record the source and verify the landmark before activating it in passenger search.</p>
@@ -341,7 +590,20 @@ export default function AdminLocations() {
           <div className="row"><label style={{ flex: "1 1 220px" }}>Verified name<input value={placeForm.name} onChange={(e) => setPlaceForm({ ...placeForm, name: e.target.value })} /></label>
             <label style={{ flex: "1 1 160px" }}>Category<select value={placeForm.category} onChange={(e) => setPlaceForm({ ...placeForm, category: e.target.value })}>{["landmark", "market", "hospital", "clinic", "council", "school", "business", "public_service", "residential", "town_centre"].map((c) => <option key={c} value={c}>{c.replaceAll("_", " ")}</option>)}</select></label></div>
           <div className="row"><label style={{ flex: "1 1 140px" }}>Latitude<input type="number" step="any" value={placeForm.lat} onChange={(e) => setPlaceForm({ ...placeForm, lat: e.target.value })} /></label>
-            <label style={{ flex: "1 1 140px" }}>Longitude<input type="number" step="any" value={placeForm.lng} onChange={(e) => setPlaceForm({ ...placeForm, lng: e.target.value })} /></label></div>
+            <label style={{ flex: "1 1 140px" }}>Longitude<input type="number" step="any" value={placeForm.lng} onChange={(e) => setPlaceForm({ ...placeForm, lng: e.target.value })} /></label>
+            <button type="button" className={mapCaptureTarget === "place" ? "btn secondary sm" : "btn ghost sm"} onClick={() => setMapCaptureTarget(mapCaptureTarget === "place" ? null : "place")}><MapPin size={14} /> {mapCaptureTarget === "place" ? "Click map to capture…" : "Pick on map"}</button></div>
+          {mapCaptureTarget === "place" && <div style={{ margin: "8px 0" }}>
+            <p className="muted">Click anywhere on the map to capture the place coordinates.</p>
+            <MapView
+              height={260}
+              center={{ lat: Number(placeForm.lat) || VERIFIED_AREA.lat, lng: Number(placeForm.lng) || VERIFIED_AREA.lng }}
+              markers={Number.isFinite(Number(placeForm.lat)) && Number.isFinite(Number(placeForm.lng)) && placeForm.lat !== "" && placeForm.lng !== "" ? [{ lat: Number(placeForm.lat), lng: Number(placeForm.lng), label: placeForm.name || "Selected place" }] : []}
+              onMapClick={({ lat, lng }) => {
+                setPlaceForm((prev) => ({ ...prev, lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) }));
+                setMapCaptureTarget(null);
+              }}
+            />
+          </div>}
           <label>Aliases &amp; local place names (comma separated)<input value={placeForm.aliases} onChange={(e) => setPlaceForm({ ...placeForm, aliases: e.target.value })} placeholder="e.g. Hospital, Chama Hospital" /></label>
           <div className="row"><label style={{ flex: "1 1 240px" }}>Source (Google Maps / OSM / field survey)<input value={placeForm.source} onChange={(e) => setPlaceForm({ ...placeForm, source: e.target.value })} /></label>
             <label style={{ flex: "1 1 220px" }}>Source URL (optional)<input value={placeForm.sourceUrl} onChange={(e) => setPlaceForm({ ...placeForm, sourceUrl: e.target.value })} /></label></div>

@@ -1,22 +1,52 @@
 import { useEffect, useRef, useState } from "react";
-import L from "leaflet";
-import "leaflet/dist/leaflet.css";
-import { GOOGLE_MAPS_KEY } from "../lib/env.js";
-import { loadGoogleMaps } from "../lib/maps";
-import { isLowData, useOnline, watchDataSaver } from "../lib/network";
+import maplibregl from "maplibre-gl";
+import "maplibre-gl/dist/maplibre-gl.css";
+import { isOnline, useOnline, watchDataSaver } from "../lib/network";
 
-// Google Maps when configured; OpenStreetMap/Leaflet otherwise. Data-saver mode
-// pauses tile downloads. While service is down the Leaflet view keeps location
-// selection, markers and route lines, and previously viewed tiles are served
-// from the device cache by the app cache worker.
+// OpenFreeMap serves the OpenMapTiles vector style built from OpenStreetMap
+// data. The map data and required attribution are: © OpenStreetMap contributors.
+// The attribution control renders this credit on the map itself.
+const OPENFREEMAP_STYLE = "https://tiles.openfreemap.org/styles/liberty";
+
+// Distinct, brand-consistent marker colours so pickup, destination and the
+// driver are never confused on a busy map.
+const MARKER_STYLES = {
+  pickup: { colour: "#102D46", label: "P" },
+  destination: { colour: "#F47A20", label: "D" },
+  driver: { colour: "#0E8A5F", label: "»" },
+  place: { colour: "#4A5A6A", label: "•" },
+};
+
+function markerStyleFor(marker, index) {
+  const key = marker.kind || (index === 0 ? "pickup" : "destination");
+  return MARKER_STYLES[key] || MARKER_STYLES.place;
+}
+
+function makeMarkerElement(style) {
+  const el = document.createElement("div");
+  el.className = "cmt-map-marker";
+  el.style.background = style.colour;
+  el.textContent = style.label;
+  return el;
+}
+
+/**
+ * Interactive MapLibre GL map on OpenFreeMap vector tiles (OpenStreetMap data).
+ *
+ * Renders real vector tiles with road and place labels, pickup / destination /
+ * driver markers, the calculated road-route line, zoom and locate-me controls,
+ * smooth pan/zoom and a route-fit-to-screen action. Tiles are always loaded
+ * (low-data mode optimises loading rather than pausing the map), and map clicks
+ * set a location pin for manual selection.
+ */
 export default function MapView({ center, markers = [], route = null, onMapClick, height = 340 }) {
-  const element = useRef(null), mapRef = useRef(null), layerRef = useRef(null), googleOverlays = useRef([]);
-  const clickRef = useRef(onMapClick), centerRef = useRef(center), markersRef = useRef(markers), routeRef = useRef(route);
-  const [error, setError] = useState(""), [mapReady, setMapReady] = useState(false), [lowData, setLowData] = useState(isLowData);
+  const element = useRef(null), mapRef = useRef(null);
+  const routeSourceRef = useRef(null);
+  const markerRefs = useRef([]);
+  const clickRef = useRef(onMapClick), centerRef = useRef(center);
+  const markersRef = useRef(markers), routeRef = useRef(route);
+  const [error, setError] = useState(""), [mapReady, setMapReady] = useState(false);
   const online = useOnline();
-  // Only data-saver pauses tiles outright; an unavailable connection falls
-  // back to Leaflet, whose previously viewed tiles come from the device cache.
-  const tilesPaused = lowData;
 
   useEffect(() => {
     centerRef.current = center;
@@ -24,80 +54,139 @@ export default function MapView({ center, markers = [], route = null, onMapClick
     routeRef.current = route;
     clickRef.current = onMapClick;
   }, [center, markers, route, onMapClick]);
-  useEffect(() => watchDataSaver(() => setLowData(isLowData())), []);
 
-  const markerKey = JSON.stringify(markers), routeKey = JSON.stringify(route);
+  // The map is created once and survives overlay/centre changes; only the
+  // overlays and view are updated by the effects below.
+  useEffect(() => {
+    if (!centerRef.current || !element.current) return undefined;
+    let cancelled = false;
+    let map = null;
+    setError("");
+    setMapReady(false);
+    try {
+      map = new maplibregl.Map({
+        container: element.current,
+        style: OPENFREEMAP_STYLE,
+        center: [centerRef.current.lng, centerRef.current.lat],
+        zoom: 14,
+        attributionControl: true,
+        antialias: true,
+        // Vector tiles stay crisp at any zoom and load only the visible
+        // viewport, which keeps mobile data use low without pausing the map.
+        maxZoom: 19,
+        minZoom: 3,
+      });
+    } catch (e) {
+      setError("The map could not load. You can still search for a place or tap the map to set the location.");
+      return undefined;
+    }
+    mapRef.current = map;
+    map.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), "top-right");
+    map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: false }), "top-right");
+    map.on("click", (e) => clickRef.current?.({ lat: e.lngLat.lat, lng: e.lngLat.lng }));
+    map.on("load", () => {
+      if (cancelled) return;
+      // Route line source, created once the style is ready.
+      map.addSource("cmt-route", {
+        type: "geojson",
+        data: { type: "FeatureCollection", features: [] },
+      });
+      routeSourceRef.current = "cmt-route";
+      map.addLayer({
+        id: "cmt-route-line",
+        type: "line",
+        source: "cmt-route",
+        paint: { "line-color": "#F47A20", "line-width": 5, "line-opacity": 0.95 },
+        layout: { "line-cap": "round", "line-join": "round" },
+      });
+      setMapReady(true);
+      draw();
+    });
+    map.on("error", (e) => {
+      // A tile or style load error is surfaced as a CMT message; the map
+      // shell remains interactive so a pin can still be set.
+      if (e?.error?.message && !cancelled) setError("The map is having trouble loading right now. You can still search for a place or tap the map to set the location.");
+    });
+    // Keep the map sized to its container (responsive layouts resize it).
+    const resize = () => map.resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(element.current);
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+      markerRefs.current.forEach((m) => m?.remove());
+      markerRefs.current = [];
+      if (map) { map.remove(); map = null; }
+      mapRef.current = null;
+      routeSourceRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [online]);
+
   const draw = () => {
-    const current = mapRef.current;
-    if (!current) return;
-    const currentMarkers = markersRef.current || [], currentRoute = routeRef.current;
-    if (current.type === "leaflet") {
-      if (!layerRef.current) layerRef.current = L.layerGroup().addTo(current.map);
-      const group = layerRef.current;
-      group.clearLayers();
-      currentMarkers.forEach((m) => L.marker([m.lat, m.lng]).addTo(group).bindPopup(m.label || ""));
-      if (currentRoute?.length > 1) L.polyline(currentRoute.map((p) => [p.lat, p.lng]), { color: "#F47A20", weight: 4 }).addTo(group);
-    } else {
-      googleOverlays.current.forEach((overlay) => overlay.setMap(null));
-      googleOverlays.current = [];
-      currentMarkers.forEach((m) => googleOverlays.current.push(new current.maps.Marker({ position: m, map: current.map, title: m.label })));
-      if (currentRoute?.length > 1) googleOverlays.current.push(new current.maps.Polyline({ path: currentRoute, map: current.map, strokeColor: "#F47A20", strokeWeight: 4 }));
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    // Markers.
+    markerRefs.current.forEach((m) => m?.remove());
+    markerRefs.current = [];
+    (markersRef.current || []).forEach((m, index) => {
+      if (!Number.isFinite(Number(m.lat)) || !Number.isFinite(Number(m.lng))) return;
+      const el = makeMarkerElement(markerStyleFor(m, index));
+      const marker = new maplibregl.Marker({ element: el, anchor: "center" })
+        .setLngLat([Number(m.lng), Number(m.lat)])
+        .addTo(map);
+      if (m.label) el.title = m.label;
+      markerRefs.current.push(marker);
+    });
+    // Route line.
+    const currentRoute = routeRef.current;
+    if (map.getSource("cmt-route") && currentRoute && currentRoute.length > 1) {
+      map.getSource("cmt-route").setData({
+        type: "FeatureCollection",
+        features: [{
+          type: "Feature",
+          properties: {},
+          geometry: { type: "LineString", coordinates: currentRoute.map((p) => [Number(p.lng), Number(p.lat)]) },
+        }],
+      });
+    } else if (map.getSource("cmt-route")) {
+      map.getSource("cmt-route").setData({ type: "FeatureCollection", features: [] });
     }
   };
 
-  useEffect(() => {
-    if (!centerRef.current || !element.current) return;
-    let cancelled = false, leafletMap = null;
-    setError("");
-    setMapReady(false);
-    const initialCenter = centerRef.current;
-    if (GOOGLE_MAPS_KEY && online && !tilesPaused) {
-      loadGoogleMaps().then((maps) => {
-        if (cancelled || !element.current) return;
-        const map = new maps.Map(element.current, { center: initialCenter, zoom: 14, mapTypeControl: false, streetViewControl: false, fullscreenControl: false });
-        mapRef.current = { type: "google", map, maps };
-        map.addListener("click", (e) => clickRef.current?.({ lat: e.latLng.lat(), lng: e.latLng.lng() }));
-        setMapReady(true);
-        draw();
-      }).catch(() => { if (!cancelled) setError("The map could not load. You can still search for a place or tap the map to set the location."); });
-    } else {
-      leafletMap = L.map(element.current, { preferCanvas: true }).setView([initialCenter.lat, initialCenter.lng], 14);
-      if (!tilesPaused) {
-        // crossOrigin lets the app cache worker keep viewed tiles on the
-        // device (public imagery only), so this area stays mapped offline.
-        L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-          attribution: "© OpenStreetMap contributors",
-          crossOrigin: true,
-          updateWhenIdle: true,
-          keepBuffer: 2,
-          maxZoom: 19,
-        }).addTo(leafletMap);
-      }
-      mapRef.current = { type: "leaflet", map: leafletMap };
-      layerRef.current = L.layerGroup().addTo(leafletMap);
-      leafletMap.on("click", (e) => clickRef.current?.({ lat: e.latlng.lat, lng: e.latlng.lng }));
-      setMapReady(true);
-      draw();
-    }
-    return () => {
-      cancelled = true;
-      if (leafletMap) leafletMap.remove();
-      mapRef.current = null;
-      layerRef.current = null;
-      googleOverlays.current = [];
-    };
-    // Center and overlay changes are handled by the effects below.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lowData, online]);
-
-  useEffect(() => {
-    if (!mapReady || !center || !mapRef.current) return;
-    const current = mapRef.current;
-    if (current.type === "leaflet") current.map.setView([center.lat, center.lng], current.map.getZoom(), { animate: false });
-    else current.map.panTo(center);
-  }, [center?.lat, center?.lng, mapReady]);
-
+  // Overlay changes (markers / route) redraw without recreating the map.
+  const markerKey = JSON.stringify(markers), routeKey = JSON.stringify(route);
   useEffect(() => { draw(); }, [markerKey, routeKey, mapReady]);
 
-  return <div className="map-shell"><div key={tilesPaused ? "paused" : "standard"} ref={element} style={{ height, width: "100%", borderRadius: 12, overflow: "hidden", zIndex: 0 }} data-testid="map" />{(tilesPaused || !online) && <p className="map-note muted">{tilesPaused ? "Low-data mode: map tiles are paused. Tap the map to set a location." : "Saved places and route lines are shown. Map imagery may be unavailable right now."}</p>}{error && <p className="alert error">{error}</p>}</div>;
+  // Centre and fit-route effects.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    if (center?.lat != null && center?.lng != null) {
+      map.panTo([center.lng, center.lat], { animate: false });
+    }
+  }, [center?.lat, center?.lng, mapReady]);
+
+  // Fit the route (and its markers) to the screen when it changes.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    const points = [...(route || []), ...(markers || [])];
+    const valid = points.filter((p) => Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng)));
+    if (valid.length >= 2) {
+      const bounds = valid.reduce((b, p) => b.extend([Number(p.lng), Number(p.lat)]), new maplibregl.LngLatBounds());
+      map.fitBounds(bounds, { padding: 90, maxZoom: 16, duration: 600 });
+    }
+  }, [routeKey, markerKey, mapReady]);
+
+  // Low-data mode never pauses tiles; it only avoids extra requests the page
+  // controls separately. Re-evaluate so a manual data-saver change keeps the
+  // map responsive without a remount.
+  useEffect(() => watchDataSaver(() => { /* tiles stay loaded; nothing to pause */ }), []);
+
+  return <div className="map-shell">
+    <div ref={element} style={{ height, width: "100%", borderRadius: 12, overflow: "hidden", zIndex: 0 }} data-testid="map" />
+    {!online && <p className="map-note muted">Saved places and route lines are shown. Map imagery may be unavailable right now.</p>}
+    {error && <p className="alert error">{error}</p>}
+  </div>;
 }

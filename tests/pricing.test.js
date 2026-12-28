@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { PLACE_IDS, PRICING_CONFIG_DEFAULTS, PRICING_CONFIG_IDS, ROUTE_IDS, VERIFIED_PLACES } from "../src/lib/locationData.js";
 import { activeFixedFare, applyPromotion, buildPricingRuleDoc, configCategoryPrice, quoteJourney } from "../src/lib/pricing.js";
-import { decodePolyline, googleRoutesApi } from "../src/lib/maps.js";
+import { normaliseRoute, routeFromEndpoint } from "../src/lib/maps.js";
 
 const place = (id) => VERIFIED_PLACES.find((p) => p.id === id);
 const CHAMA = { lat: place(PLACE_IDS.chamaBoma).lat, lng: place(PLACE_IDS.chamaBoma).lng };
@@ -70,50 +70,51 @@ test("local and inter-town quotes use their separate configurations", () => {
   assert.notEqual(local.amount, interTown.amount);
 });
 
-test("Google encoded polyline decoding produces real coordinates", () => {
-  // "_p~iF~ps|U_ulLnnqC_mqNvxq`@" decodes to the standard Google example points.
-  const points = decodePolyline("_p~iF~ps|U_ulLnnqC_mqNvxq`@");
-  assert.equal(points.length, 3);
-  assert.deepEqual(points[0], { lat: 38.5, lng: -120.2 });
-  assert.deepEqual(points[1], { lat: 40.7, lng: -120.95 });
-  assert.deepEqual(points[2], { lat: 43.252, lng: -126.453 });
-  assert.deepEqual(decodePolyline(""), []);
+test("backend route responses are normalised without fabricating a distance", () => {
+  const route = normaliseRoute({
+    points: [{ lat: -11.2, lng: 33.1 }, { lat: -11.3, lng: 33.2 }],
+    distanceKm: 14.5, durationMinutes: 22.3, source: "CMT road route", provider: "openrouteservice",
+  });
+  assert.equal(route.distanceKm, 14.5);
+  assert.equal(route.durationMinutes, 22.3);
+  assert.equal(route.provider, "openrouteservice");
+  assert.equal(route.points.length, 2);
+
+  const unavailable = normaliseRoute({ routeUnavailable: true, error: "no road" });
+  assert.equal(unavailable.routeUnavailable, true);
+  assert.equal(unavailable.distanceKm, null);
+  assert.equal(unavailable.durationMinutes, null);
+  assert.equal(unavailable.points.length, 0);
 });
 
-test("Google Maps Routes API request sends coordinates and parses real road distance and duration", async () => {
+test("the secure routing endpoint receives coordinates and a token, and returns a real road route", async () => {
   const originalFetch = globalThis.fetch;
-  const originalWindow = globalThis.window;
-  globalThis.window = { navigator: { onLine: true } };
   let captured = null;
   globalThis.fetch = async (url, options) => {
     captured = { url, options };
     return {
       ok: true,
       json: async () => ({
-        routes: [{
-          distanceMeters: 147988,
-          duration: "12550s",
-          polyline: { encodedPolyline: "_p~iF~ps|U_ulLnnqC_mqNvxq`@" },
-        }],
+        points: [{ lat: CHAMA.lat, lng: CHAMA.lng }, { lat: MATUMBO.lat, lng: MATUMBO.lng }],
+        distanceKm: 147.988, durationMinutes: 209.17,
+        source: "CMT road route", provider: "openrouteservice", alternatives: [],
       }),
     };
   };
   try {
-    const result = await googleRoutesApi(CHAMA, MATUMBO, "test-browser-key");
-    assert.equal(captured.url, "https://routes.googleapis.com/directions/v2:computeRoutes");
+    const result = await routeFromEndpoint(CHAMA, MATUMBO, "test-token");
+    assert.equal(captured.url, "/api/route");
     assert.equal(captured.options.method, "POST");
-    assert.ok(captured.options.headers["X-Goog-Api-Key"]);
-    assert.match(captured.options.headers["X-Goog-FieldMask"], /routes\.distanceMeters/);
+    assert.equal(captured.options.headers.Authorization, "Bearer test-token");
     const body = JSON.parse(captured.options.body);
-    assert.equal(body.origin.location.latLng.latitude, CHAMA.lat);
-    assert.equal(body.destination.location.latLng.longitude, MATUMBO.lng);
-    assert.equal(body.travelMode, "DRIVE");
+    assert.equal(body.origin.lat, CHAMA.lat);
+    assert.equal(body.destination.lng, MATUMBO.lng);
+    assert.equal(body.profile, "driving-car");
     assert.equal(result.distanceKm, 147.988);
-    assert.equal(result.durationMinutes, 12550 / 60);
-    assert.equal(result.points.length, 3);
-    assert.equal(result.provider, "google_routes");
+    assert.equal(result.durationMinutes, 209.17);
+    assert.equal(result.provider, "openrouteservice");
+    assert.equal(result.points.length, 2);
   } finally {
     globalThis.fetch = originalFetch;
-    globalThis.window = originalWindow;
   }
 });
