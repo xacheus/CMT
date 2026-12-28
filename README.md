@@ -72,6 +72,18 @@ npm run preview
 
 `.env` is ignored. Do not commit Cloudinary secrets or Firebase service-account credentials.
 
+## Play Store listing assets
+
+`store/` holds the Play Store artwork, generated **from real screenshots of this app** (headless-Chromium renders of the production components with stubbed Firebase data, see `tools/capture/README.md`):
+
+- `store/play-listing/screenshots/` — 8 listing screenshots, 1080×1920 PNG (Play's required aspect ratio), banner + framed phone art over the navy/orange brand palette.
+- `store/play-listing/feature-graphic.png` — 1024×500 promotion graphic.
+- `store/play-listing/play-listing-mockup.png` — a Play listing page mockup in the style of the AliExpress reference screenshots (dark Play UI, CMT identity, carousel, about text and chips).
+- `store/play-listing/preview.png` — everything at a glance.
+- `store/capture/` — intermediate captures (full-page renders and 1080×1920 viewport shots) and `store/reference/` the original reference screenshots.
+
+Regenerate everything with `node tools/capture/capture.mjs && python3 tools/capture/compose.py && python3 tools/capture/compose_play.py` (servers and prerequisites documented in `tools/capture/README.md`).
+
 ## Firebase setup
 
 The supplied web configuration is centralized in `src/lib/firebase.js` and can also be supplied through the `VITE_FIREBASE_*` variables in `.env.example`.
