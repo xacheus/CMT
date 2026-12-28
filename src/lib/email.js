@@ -49,7 +49,7 @@ export function friendlyEmailError(error) {
   return "CMT email service is unavailable right now and no code was sent. Please try again in a few minutes.";
 }
 
-async function callEmailFunction(name, data = {}) {
+async function callEmailFunctionRaw(name, data = {}) {
   // Keep the Functions SDK out of the initial authentication bundle. The dynamic
   // import is cached by the browser and loaded only for an actual OTP request.
   if (!functionsModulePromise) functionsModulePromise = import("firebase/functions");
@@ -59,16 +59,88 @@ async function callEmailFunction(name, data = {}) {
   // endless spinner. OTP issuance is cooldown-protected server-side, so a
   // retry after a timeout cannot spam the mailbox.
   const callable = functionsModule.httpsCallable(functions, name, { timeout: 30000 });
+  const result = await callable(data);
+  return result.data;
+}
+
+async function callEmailFunction(name, data = {}) {
   try {
-    const result = await callable(data);
-    return result.data;
+    return await callEmailFunctionRaw(name, data);
   } catch (error) {
     throw new Error(friendlyEmailError(error));
   }
 }
 
-export const requestEmailVerificationOtp = () => callEmailFunction("requestEmailVerificationOtp");
-export const verifyEmailOtp = (code) => callEmailFunction("verifyEmailOtp", { code });
+/**
+ * Deployment-side fallback for email verification.
+ *
+ * The primary OTP backend and this site run on different hosts, which
+ * share no configuration. When the primary backend reports it is not
+ * configured (or is unavailable), the same-host endpoint
+ * (/api/email-otp) can still send the code using this deployment's own
+ * server configuration — no new credentials, no user action. Validation
+ * errors (wrong/expired code, cooldown) never fall back: they are real
+ * answers, and falling back would double-send or bypass limits.
+ */
+const FALLBACK_CODES = new Set([
+  "functions/failed-precondition", "failed-precondition",
+  "functions/internal", "internal",
+  "functions/unavailable", "unavailable",
+  "functions/deadline-exceeded", "deadline-exceeded",
+]);
+const isFallbackEligible = (error) => FALLBACK_CODES.has(String(error?.code || ""));
+const OTP_TOKEN_KEY = "cmt:otp:email_verification";
+const storeOtpToken = (token) => { try { if (token) sessionStorage.setItem(OTP_TOKEN_KEY, token); } catch { /* private mode: stateless verify will ask for a new code */ } };
+const readOtpToken = () => { try { return sessionStorage.getItem(OTP_TOKEN_KEY) || ""; } catch { return ""; } };
+const clearOtpToken = () => { try { sessionStorage.removeItem(OTP_TOKEN_KEY); } catch { /* optional */ } };
+
+async function callDeploymentEmailOtp(payload) {
+  const idToken = await getCurrentIdToken(true).catch(() => "");
+  const response = await fetch("/api/email-otp", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },
+    body: JSON.stringify(payload),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    throw new Error(String(data?.error || "CMT email service is unavailable right now and no code was sent. Please try again in a few minutes."));
+  }
+  return data;
+}
+
+export async function requestEmailVerificationOtp() {
+  try {
+    return await callEmailFunctionRaw("requestEmailVerificationOtp");
+  } catch (error) {
+    if (!isFallbackEligible(error)) throw new Error(friendlyEmailError(error));
+    try {
+      const result = await callDeploymentEmailOtp({ action: "request", purpose: "email_verification" });
+      if (result?.otpToken) storeOtpToken(result.otpToken);
+      return result;
+    } catch {
+      throw new Error(friendlyEmailError(error));
+    }
+  }
+}
+
+export async function verifyEmailOtp(code) {
+  try {
+    return await callEmailFunctionRaw("verifyEmailOtp", { code });
+  } catch (error) {
+    if (!isFallbackEligible(error)) throw new Error(friendlyEmailError(error));
+    const otpToken = readOtpToken();
+    if (!otpToken) throw new Error(friendlyEmailError(error));
+    try {
+      const result = await callDeploymentEmailOtp({ action: "verify", purpose: "email_verification", code, otpToken });
+      clearOtpToken();
+      return result;
+    } catch (fallbackError) {
+      // A wrong/expired code answer from the fallback is the real answer;
+      // the fallback only ever returns safe CMT wording.
+      throw new Error(String(fallbackError?.message || "").trim() || friendlyEmailError(error));
+    }
+  }
+}
 export const requestPasswordResetOtp = (email) => callEmailFunction("requestPasswordResetOtp", { email });
 export const verifyPasswordResetOtp = ({ email, code, newPassword }) => callEmailFunction("verifyPasswordResetOtp", { email, code, newPassword });
 export const requestEmailLoginOtp = (email) => callEmailFunction("requestEmailLoginOtp", { email });
