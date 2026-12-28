@@ -92,6 +92,18 @@ test("offline cache warming is bounded and excludes admin dashboards", async () 
   }
 });
 
+test("an offline query settles on the saved view and is never later turned into a timeout error", () => {
+  // Regression: the offline-cache fallback emitted the saved-empty view but
+  // did not mark the request settled, so the request timeout scheduled at
+  // attach time fired ten seconds later and turned the saved view into a
+  // false error ("Alerts unavailable" in the header notification badge).
+  const source = fs.readFileSync(path.join(root, "src", "lib", "firestoreData.js"), "utf8");
+  const offlineFallback = source.match(/offlineTimer = setTimeout\([\s\S]*?OFFLINE_CACHE_WAIT_MS\);/);
+  assert.ok(offlineFallback, "the offline saved-view fallback timer is present");
+  assert.match(offlineFallback[0], /gotSnapshot = true/, "the offline fallback must mark the request settled so the timeout timer cannot fire afterwards");
+  assert.match(offlineFallback[0], /error: "", loading: false, fromCache: true/, "the fallback keeps the saved view, not an error");
+});
+
 test("the offline outbox enforces a strict whitelist and deduplicates by key", async () => {
   const env = mockBrowser({ online: false });
   try {

@@ -56,6 +56,9 @@ function attachListener(emit, attach) {
   };
   offlineTimer = setTimeout(() => {
     if (active && !gotSnapshot && !isOnline()) {
+      // The saved-empty view is a settled result: mark it so the request
+      // timeout scheduled below cannot later turn it into a false error.
+      gotSnapshot = true;
       emit((prev) => ({ ...prev, error: "", loading: false, fromCache: true }));
     }
   }, OFFLINE_CACHE_WAIT_MS);
