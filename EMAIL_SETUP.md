@@ -128,6 +128,27 @@ Since the error-mapping repair, these cases return an actionable
 and log `Brevo API <status>: <detail>` server-side. The Admin dashboard
 Brevo test button is the fastest end-to-end check.
 
+**If the user still sees "CMT email service hit an unexpected problem and no
+code was sent":** that is the browser's wording for a callable that failed
+without a usable answer (backend not deployed, wrong region, or a transient
+Firestore/Auth transport error). Two paths now cover it:
+
+1. The transport failures above are mapped to retryable
+   `unavailable`/`deadline-exceeded` replies, so the message says the service
+   is temporarily unavailable instead of "unexpected problem".
+2. `src/lib/email.js` falls back to this deployment's `/api/email-otp`
+   endpoint whenever the callable reports not-configured/unavailable/internal
+   (a missing import previously made that fallback throw before it sent its
+   request, so no code was sent and the generic wording was all the user saw).
+   Open `https://<deployment>/api/email-otp` — it reports presence only — and
+   check that the page is JSON with `"ok": true` rather than the app shell.
+
+A code the endpoint issued is verified by the endpoint (its signed token
+travels with the request), so verification does not fail with "invalid code"
+if the callable becomes reachable again in between. The frontend only reports
+"code sent" when the chosen backend answers `ok: true`; an unconfirmed or
+rewritten response is reported as a failure.
+
 ## 4. Security and privacy notes
 
 - OTPs are random six-digit values, HMAC-hashed with the backend pepper before storage, and never stored as plaintext in Firestore.

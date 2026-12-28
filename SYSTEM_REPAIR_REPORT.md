@@ -189,3 +189,50 @@ The deployed app reportedly still shows INTERNAL. Code-level escape hatches were
 
 ### 17. Round-2 modified files
 `functions/emailService.js`, `functions/emailFunctions.js`, `functions/otpService.js`, `functions/index.js`, `functions/test/emailServices.test.js`, `src/lib/email.js`, `src/lib/maps.js`, `src/lib/trips.js`, `src/components/PlaceSearch.jsx`, `src/components/Layout.jsx`, `src/pages/Passenger.jsx`, `src/pages/Delivery.jsx`, `src/pages/Driver.jsx`, `src/pages/Admin.jsx`, `src/pages/Account.jsx`, `src/main.jsx`, `src/styles.css`, `firestore.rules`, `SYSTEM_REPAIR_REPORT.md`.
+
+---
+
+## Round 3 addendum — the reported "unexpected problem / no code was sent" error
+
+### Root cause (verified by reproduction, not inspection alone)
+`src/lib/email.js` called `getCurrentIdToken(true)` inside the same-host
+fallback (`/api/email-otp`) without importing it from `firebaseApp.js`. Every
+fallback attempt therefore threw a `ReferenceError` **before** its fetch, so
+the rescue path documented in `EMAIL_SETUP.md` never ran. When the primary
+callable fails (Functions not deployed for the region, or any transport
+failure), the user was left with the generic wording — exactly the reported
+message — even though the deployment was configured on the Vercel side.
+Reproduced in Node with a mocked `fetch`: before the fix the only request
+leaving the browser was the failing callable; after it, `/api/email-otp`
+receives the request and issues the code.
+
+### Fixes
+1. `src/lib/email.js`: import `getCurrentIdToken`; the fallback now actually
+   sends. Its own safe message is preferred over the generic primary one, so a
+   future failure names the reason (not configured / sender rejected /
+   temporarily unavailable) instead of "unexpected problem".
+2. `src/lib/email.js`: success must be confirmed (`ok: true`) — a rewritten or
+   HTML answer can no longer be shown as "code sent".
+3. `src/lib/email.js`: a code issued by the same-host endpoint is verified by
+   the endpoint that holds its hash, so reconnecting the callable midway no
+   longer returns "this code is invalid". Stale tokens are cleared whenever the
+   primary backend issues or consumes a code; attempt limits stay enforced on
+   the primary path (a `resource-exhausted` answer is never bypassed).
+4. `functions/emailFunctions.js`: Admin-SDK transport failures arrive with
+   numeric gRPC codes (4/8/10/14) and used to collapse into a bare `internal`.
+   They now map to `deadline-exceeded`/`resource-exhausted`/`unavailable` with
+   honest, retryable CMT wording — which also lets the browser fallback engage.
+
+### Tests added
+`tests/emailFallback.test.js` (10 tests: fallback reached, session carried,
+actionable wording, no provider wording, unconfirmed answer never success,
+endpoint-issued code verifiable, attempt limit not bypassed, stale-token
+cleanup) and four handler-level tests in `tests/vercelEmailOtp.test.js` (send →
+verify round trip, wrong code, rejected sender, anonymous/unconfigured), plus a
+numeric-gRPC mapping test in `functions/test/emailServices.test.js`.
+Frontend 140/140, functions 23/23, production build passes.
+
+### Still owner-side
+Brevo credentials/sender verification and the actual `firebase deploy --only
+functions` remain external: no real message can be sent or received from this
+session. Everything above is verified with mocked providers only.

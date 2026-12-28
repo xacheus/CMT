@@ -8,6 +8,19 @@ const { otpSecrets, normalizeEmail, validEmail, issueOtp, validateOtp, pepperCon
 
 function db() { return admin.firestore(); }
 /**
+ * Firestore/Auth transport failures do not use the string codes matched below:
+ * the Admin SDK reports them with numeric gRPC codes, so they used to fall
+ * through every branch and collapse to a bare INTERNAL ("unexpected problem").
+ * The retryable ones get a typed, honest message instead.
+ */
+const TRANSIENT_GRPC = new Map([
+  [4, { code: "deadline-exceeded", message: "CMT email service took too long to respond, so no code was sent. Please try again in a few minutes." }],
+  [8, { code: "resource-exhausted", message: "Too many requests just now. Please try again in a few minutes." }],
+  [10, { code: "unavailable", message: "CMT email service is temporarily unavailable, so no code was sent. Please try again in a few minutes." }],
+  [14, { code: "unavailable", message: "CMT email service is temporarily unavailable, so no code was sent. Please try again in a few minutes." }],
+]);
+
+/**
  * Map any thrown error to a callable error the user can act on.
  *
  * Root cause of the reported bare "INTERNAL" on email verification: missing
@@ -20,6 +33,8 @@ function db() { return admin.firestore(); }
  */
 function toHttpsError(error) {
   if (error instanceof HttpsError) return error;
+  const transient = TRANSIENT_GRPC.get(Number(error?.code));
+  if (transient) return new HttpsError(transient.code, transient.message);
   const allowed = new Set(["invalid-argument", "unauthenticated", "permission-denied", "not-found", "resource-exhausted", "failed-precondition", "unavailable", "internal", "deadline-exceeded", "aborted"]);
   if (allowed.has(error?.code)) return new HttpsError(error.code, error.message || "Email request failed");
   // Firebase Admin Auth errors (auth/user-not-found, auth/invalid-email, etc.)

@@ -657,3 +657,30 @@ test("brevoConfigStatus is admin-only and reports presence without secret values
   assert.equal(JSON.stringify(status).includes("api-key-value"), false);
   await assert.rejects(functions.brevoConfigStatus({ auth: { uid: "u1" }, data: {} }), (error) => error.code === "permission-denied");
 });
+
+test("numeric gRPC transport failures (Firestore/Auth) map to retryable messages, never bare INTERNAL", async () => {
+  const cases = [
+    { grpc: 14, expected: "unavailable" },
+    { grpc: 10, expected: "unavailable" },
+    { grpc: 4, expected: "deadline-exceeded" },
+    { grpc: 8, expected: "resource-exhausted" },
+  ];
+  for (const { grpc, expected } of cases) {
+    const database = new FakeFirestore();
+    database.documents.set("users/u1", { uid: "u1", email: "user@example.com", status: "active", fullName: "Test User" });
+    // The Admin SDK reports transport failures with numeric gRPC codes.
+    const failure = new Error("14 UNAVAILABLE: DNS resolution failed");
+    failure.code = grpc;
+    const { functions, authState } = loadEmailFunctions(database, { issueOtp: async () => { throw failure; } });
+    authState.users.set("u1", { uid: "u1", email: "user@example.com" });
+    await assert.rejects(
+      functions.requestEmailVerificationOtp({ auth: { uid: "u1" }, data: {} }),
+      (error) => {
+        assert.equal(error.code, expected, `gRPC ${grpc} should map to ${expected}`);
+        assert.doesNotMatch(error.message, /unexpected|internal|unavailable:|dns/i, "customer wording stays plain");
+        assert.match(error.message, /no code was sent|Too many requests/);
+        return true;
+      },
+    );
+  }
+});
