@@ -328,19 +328,46 @@ Object.assign(exports, require("./routing"));
 
 exports.onNotificationCreated = onDocumentCreated("notifications/{notificationId}", async (event) => {
   const notification = event.data.data();
-  const user = await db.doc(`users/${notification.userId}`).get();
-  const tokens = user.exists ? user.data().fcmTokens || [] : [];
-  if (!tokens.length) return;
-  const response = await admin.messaging().sendEachForMulticast({
-    tokens,
-    notification: { title: notification.title || "CMT", body: notification.body || "" },
-    data: Object.fromEntries(Object.entries(notification.data || {}).map(([k, v]) => [k, String(v)])),
-  });
-  if (response.failureCount) {
+  if (!notification?.userId) return;
+  // Push is best-effort by design: the in-app notification document above is
+  // already delivered, so a push failure must never fail (and retry — and
+  // duplicate) this trigger. Log the real error server-side and stop.
+  try {
+    const user = await db.doc(`users/${notification.userId}`).get();
+    const stored = user.exists ? user.data().fcmTokens : [];
+    // Tolerate a legacy single string as well as the current token array.
+    const rawTokens = Array.isArray(stored) ? stored : (stored ? [stored] : []);
+    const tokens = [...new Set(rawTokens.map((t) => String(t || "").trim()).filter(Boolean))];
+    if (!tokens.length) return;
+    const url = notification.data?.url || "/notifications";
+    const data = { ...Object.fromEntries(Object.entries(notification.data || {}).map(([k, v]) => [k, String(v ?? "")])), url };
     const invalid = [];
-    response.responses.forEach((r, i) => {
-      if (!r.success && ["messaging/registration-token-not-registered", "messaging/invalid-registration-token"].includes(r.error?.code)) invalid.push(tokens[i]);
-    });
-    if (invalid.length) await db.doc(`users/${notification.userId}`).update({ fcmTokens: FieldValue.arrayRemove(...invalid) });
+    // FCM multicasts accept at most 500 tokens per call.
+    for (let i = 0; i < tokens.length; i += 500) {
+      const chunk = tokens.slice(i, i + 500);
+      const response = await admin.messaging().sendEachForMulticast({
+        tokens: chunk,
+        notification: { title: notification.title || "CMT", body: notification.body || "" },
+        data,
+        webpush: { fcmOptions: { link: url } },
+      });
+      response.responses.forEach((r, j) => {
+        if (!r.success) {
+          if (["messaging/registration-token-not-registered", "messaging/invalid-registration-token", "messaging/invalid-argument"].includes(r.error?.code)) invalid.push(chunk[j]);
+          else console.warn(`CMT push token send failed (${r.error?.code || "unknown"}): ${String(r.error?.message || "").slice(0, 300)}`);
+        }
+      });
+    }
+    if (invalid.length) {
+      await db.doc(`users/${notification.userId}`).update({ fcmTokens: FieldValue.arrayRemove(...new Set(invalid)) }).catch((error) => {
+        console.error(`CMT invalid-token cleanup failed for ${notification.userId}: ${String(error?.message || error).slice(0, 300)}`);
+      });
+    }
+  } catch (error) {
+    // Distinguish credential/config failures (messaging/*_credential, app
+    // not initialized) from transient ones in the log; either way the
+    // in-app notification remains delivered and this trigger must not
+    // retry into duplicates.
+    console.error(`CMT push send failed for notification ${event.params.notificationId}: code=${error?.code || "unknown"} ${String(error?.message || error).slice(0, 500)}`);
   }
 });

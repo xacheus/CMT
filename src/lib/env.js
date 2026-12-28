@@ -18,16 +18,33 @@
 
 const env = import.meta.env || {};
 
-export const firebaseConfig = {
-  apiKey: env.VITE_FIREBASE_API_KEY || "AIzaSyC-j51pp64XIRtJ2WkBR58gzo1gRdT_6JA",
-  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN || "cmt-97eeb.firebaseapp.com",
-  projectId: env.VITE_FIREBASE_PROJECT_ID || "cmt-97eeb",
-  messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID || "395336450736",
-  appId: env.VITE_FIREBASE_APP_ID || "1:395336450736:web:545efd727ee90842a2f175",
+/** Dashboard-pasted values often carry a trailing newline or surrounding
+ *  quotes; trim them so a correctly configured deployment is not rejected
+ *  for formatting alone. */
+const cleanEnv = (value) => {
+  let v = String(value || "").trim();
+  if (v.length >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) v = v.slice(1, -1).trim();
+  return v;
 };
 
-/** Optional: enables web push notifications. */
-export const FCM_VAPID_KEY = env.VITE_FCM_VAPID_KEY || "";
+export const firebaseConfig = {
+  apiKey: cleanEnv(env.VITE_FIREBASE_API_KEY) || "AIzaSyC-j51pp64XIRtJ2WkBR58gzo1gRdT_6JA",
+  authDomain: cleanEnv(env.VITE_FIREBASE_AUTH_DOMAIN) || "cmt-97eeb.firebaseapp.com",
+  projectId: cleanEnv(env.VITE_FIREBASE_PROJECT_ID) || "cmt-97eeb",
+  messagingSenderId: cleanEnv(env.VITE_FIREBASE_MESSAGING_SENDER_ID) || "395336450736",
+  appId: cleanEnv(env.VITE_FIREBASE_APP_ID) || "1:395336450736:web:545efd727ee90842a2f175",
+};
+
+/**
+ * Optional: enables web push notifications. This is the PUBLIC Web Push
+ * certificate key (Firebase Console → Project settings → Cloud Messaging →
+ * Web Push certificates), baked in at build time — changing it on Vercel
+ * requires a redeploy. The primary name is VITE_FCM_VAPID_KEY;
+ * VITE_FIREBASE_VAPID_KEY is accepted as an alias for deployments that were
+ * configured under that name. It is safe to publish (it identifies the
+ * browser subscription, it cannot send messages).
+ */
+export const FCM_VAPID_KEY = cleanEnv(env.VITE_FCM_VAPID_KEY) || cleanEnv(env.VITE_FIREBASE_VAPID_KEY) || "";
 
 /** Optional: contact details shown on the legal pages (empty = in-app Support). */
 export const CONTACT_EMAIL = env.VITE_CONTACT_EMAIL || "";

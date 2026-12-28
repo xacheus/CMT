@@ -29,13 +29,24 @@ function toMillis(value) {
   if (value instanceof Date) return value.getTime();
   return Number(value) || 0;
 }
+/** Pepper from Secret Manager first, then the Functions environment of the
+ *  same name — cleaned the same way as the Brevo values, so a pasted value
+ *  with a trailing newline still hashes consistently. */
+function pepperValue() {
+  const clean = (value) => {
+    let v = String(value || "").trim();
+    if (v.length >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) v = v.slice(1, -1).trim();
+    return v;
+  };
+  try { const bound = clean(otpPepper.value()); if (bound) return bound; } catch { /* fall through */ }
+  return clean(process.env.CMT_OTP_PEPPER);
+}
 /** Presence check for the admin diagnostics panel (never the value). */
 function pepperConfigured() {
-  try { const v = otpPepper.value(); return typeof v === "string" && v.length >= 32; } catch { return false; }
+  return pepperValue().length >= 32;
 }
 function hashCode(uid, purpose, code) {
-  let pepper = "";
-  try { pepper = otpPepper.value(); } catch { pepper = ""; }
+  const pepper = pepperValue();
   if (typeof pepper !== "string" || pepper.length < 32) {
     // Typed so the callable layer can tell the user the verification service
     // is unavailable instead of surfacing a bare INTERNAL error. The real

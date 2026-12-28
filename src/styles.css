@@ -105,12 +105,24 @@ p.center { min-height: 0; display: block; }
 @keyframes shimmer { to { background-position: -200% 0; } }
 .search { display: flex; align-items: center; gap: .45rem; max-width: 480px; margin: .7rem 0; color: var(--muted); }
 .search input { flex: 1; }
-.table-wrap { width: 100%; max-width: 100%; overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; background: #fff; }
-table { width: 100%; border-collapse: collapse; font-size: .8rem; }
-th { text-align: left; color: var(--primary); background: #F1F5F8; font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; }
+/* CMT global table system — every table is rendered inside <DataTable>
+   (src/components/ui.jsx), which sets --cmt-table-min-width per table.
+   Root cause of the crushed columns (TYP/E, AM/OU/NT): the wrapper scrolled
+   but the table had width:100% with no minimum, so the browser squeezed all
+   columns into the phone width. Now the table keeps its minimum width and
+   the wrapper scrolls; the page itself never moves sideways. Font size is
+   unchanged — legibility comes from the minimum width, not smaller text. */
+.table-wrap { width: 100%; max-width: 100%; min-width: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; border: 1px solid var(--border); border-radius: 10px; background: #fff; scrollbar-width: thin; }
+.table-wrap table, table { width: 100%; min-width: var(--cmt-table-min-width, 640px); border-collapse: collapse; font-size: .8rem; overflow-wrap: normal; }
+th { text-align: left; color: var(--primary); background: #F1F5F8; font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; white-space: nowrap; }
 th, td { padding: .7rem .65rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+td { white-space: nowrap; overflow-wrap: normal; }
+td .badge, td .btn { white-space: nowrap; }
+/* Long descriptions only: controlled wrapping inside a bounded column. */
+td.td-wrap { white-space: normal; overflow-wrap: break-word; min-width: 170px; max-width: 340px; }
+td pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 tbody tr:last-child td { border-bottom: 0; }
-td small { display: block; color: var(--muted); font-size: .7rem; margin-top: .2rem; }
+td small { display: block; color: var(--muted); font-size: .7rem; margin-top: .2rem; white-space: normal; }
 .table-input { padding: .35rem; min-width: 75px; }
 .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: .85rem; margin: 1rem 0 1.4rem; }
 .stat { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 1rem; display: flex; flex-direction: column; align-items: flex-start; gap: .25rem; color: var(--secondary); min-width: 0; box-shadow: var(--shadow); }

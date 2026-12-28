@@ -10,7 +10,7 @@ import { buildPricingRuleDoc, INTER_TOWN_CATEGORIES, RIDE_CATEGORIES } from "../
 import { uploadToCloudinary, FOLDERS } from "../lib/cloudinary";
 import { useFirestoreCollection } from "../lib/firestoreData";
 import MapView from "../components/MapView";
-import { Badge, Empty, ErrorBox, Spinner, SuccessBox, fmtDate, statusTone } from "../components/ui";
+import { Badge, Empty, ErrorBox, Spinner, SuccessBox, fmtDate, statusTone, DataTable } from "../components/ui";
 import { userMessage } from "../lib/errors.js";
 import { ArrowRightLeft, BadgeCheck, CheckCircle2, Edit2, Eye, Map as MapIcon, MapPin, Plus, RefreshCw, Route as RouteIcon, Search, Tag, XCircle } from "lucide-react";
 
@@ -636,7 +636,7 @@ export default function AdminLocations() {
         </div>}
 
         {filteredRoutes.length === 0 ? <Empty title="No matching routes" hint="Initialize the verified directory or add a route above." /> :
-          <div className="table-wrap"><table><thead><tr>
+          <DataTable minWidth={1080}><table><thead><tr>
             <th>Route ID</th><th>Origin</th><th>Destination</th><th>Route category</th>
             <th>Distance (km)</th><th>Distance source</th><th>Verification status</th>
             <th>Passenger fare</th><th>Delivery fare</th><th>Active status</th><th>Last updated</th><th>Actions</th>
@@ -670,7 +670,7 @@ export default function AdminLocations() {
                 </div></td>
               </tr>;
             })}
-          </tbody></table></div>}
+          </tbody></table></DataTable>}
       </div>
 
       {selectedRoute && routePanel === "map" && <div className="card">
@@ -698,18 +698,18 @@ export default function AdminLocations() {
         <div className="row-between"><h3>Actual booking journeys: {selectedRoute.name}</h3><button className="btn ghost sm" onClick={() => setRoutePanel("")}>Close</button></div>
         <p className="muted">Passenger bookings: {routeBookings.length} · Deliveries: {routeDeliveries.length}</p>
         {routeBookings.length === 0 && routeDeliveries.length === 0 ? <Empty title="No bookings recorded for this route yet" /> :
-          <div className="table-wrap"><table><thead><tr><th>Type</th><th>ID</th><th>Direction</th><th>Status</th><th>Fare</th><th>Date</th></tr></thead><tbody>
+          <DataTable minWidth={826}><table><thead><tr><th>Type</th><th>ID</th><th>Direction</th><th>Status</th><th>Fare</th><th>Date</th></tr></thead><tbody>
             {routeBookings.map((b) => <tr key={`b-${b.id}`}><td>Booking</td><td><code>{b.id.slice(0, 8)}</code></td><td>{b.routeDirection || "—"}</td><td><Badge tone={statusTone(b.status)}>{b.status || "—"}</Badge></td><td>{b.fare != null ? fmtZMW(b.fare) : "—"}</td><td>{fmtDate(b.createdAt)}</td></tr>)}
             {routeDeliveries.map((d) => <tr key={`d-${d.id}`}><td>Delivery</td><td><code>{d.id.slice(0, 8)}</code></td><td>{d.routeDirection || "—"}</td><td><Badge tone={statusTone(d.status)}>{d.status || "—"}</Badge></td><td>{d.fare != null ? fmtZMW(d.fare) : "—"}</td><td>{fmtDate(d.createdAt)}</td></tr>)}
-          </tbody></table></div>}
+          </tbody></table></DataTable>}
       </div>}
 
       {selectedRoute && routePanel === "errors" && <div className="card">
         <div className="row-between"><h3>Route errors: {selectedRoute.name}</h3><button className="btn ghost sm" onClick={() => setRoutePanel("")}>Close</button></div>
         {routeErrors.length === 0 ? <Empty title="No errors logged for this route" /> :
-          <div className="table-wrap"><table><thead><tr><th>Direction</th><th>Message</th><th>Date</th><th>Status</th></tr></thead><tbody>
-            {routeErrors.map((e) => <tr key={e.id}><td>{e.direction || "—"}</td><td>{e.message}</td><td>{fmtDate(e.createdAt)}</td><td><Badge tone={e.resolved ? "success" : "danger"}>{e.resolved ? "resolved" : "open"}</Badge></td></tr>)}
-          </tbody></table></div>}
+          <DataTable minWidth={590}><table><thead><tr><th>Direction</th><th>Message</th><th>Date</th><th>Status</th></tr></thead><tbody>
+            {routeErrors.map((e) => <tr key={e.id}><td>{e.direction || "—"}</td><td className="td-wrap">{e.message}</td><td>{fmtDate(e.createdAt)}</td><td><Badge tone={e.resolved ? "success" : "danger"}>{e.resolved ? "resolved" : "open"}</Badge></td></tr>)}
+          </tbody></table></DataTable>}
       </div>}
     </>}
 
@@ -745,7 +745,7 @@ export default function AdminLocations() {
       </div>
       <div className="card"><h2>Chama Boma places &amp; verified landmarks ({localPlaces.length})</h2>
         {localPlaces.length === 0 ? <Empty title="No local places yet" hint="Initialize the verified directory or add a landmark above." /> :
-          <div className="table-wrap"><table><thead><tr><th>Name</th><th>Category</th><th>Coordinates</th><th>Aliases</th><th>Verification / source</th><th>Active</th><th>Actions</th></tr></thead><tbody>
+          <DataTable minWidth={944}><table><thead><tr><th>Name</th><th>Category</th><th>Coordinates</th><th>Aliases</th><th>Verification / source</th><th>Active</th><th>Actions</th></tr></thead><tbody>
             {localPlaces.map((p) => <tr key={p.id}>
               <td><b>{p.name}</b>{p.photoUrl && <> · <a href={p.photoUrl} target="_blank" rel="noreferrer">Photo</a></>}<small>{p.id}</small></td>
               <td>{p.category.replaceAll("_", " ")}</td><td>{Number(p.lat).toFixed(5)}, {Number(p.lng).toFixed(5)}</td>
@@ -756,7 +756,7 @@ export default function AdminLocations() {
                 {p.verificationStatus !== "verified" && <button className="btn secondary sm" onClick={() => setPlaceStatus(p, { verificationStatus: "verified", verifiedBy: user.uid, verifiedAt: serverTimestamp() }, "place.verified")}>Verify</button>}
                 <button className="btn ghost sm" onClick={() => setPlaceStatus(p, { active: p.active === false }, p.active === false ? "place.activated" : "place.deactivated")}>{p.active === false ? "Activate" : "Deactivate"}</button></div></td>
             </tr>)}
-          </tbody></table></div>}
+          </tbody></table></DataTable>}
         <p className="muted">Landmark records: {landmarks.rows.length} · Places: {places.rows.length}</p>
       </div>
     </>}
@@ -767,11 +767,11 @@ export default function AdminLocations() {
         <label style={{ flex: "1 1 200px" }}>Alias / local name<input value={aliasForm.alias} onChange={(e) => setAliasForm({ ...aliasForm, alias: e.target.value })} /></label>
       </div><button className="btn primary sm" onClick={addAlias} disabled={busy === "alias"}>{busy === "alias" ? <Spinner /> : <Plus size={14} />} Add alias</button></div></div>
       <div className="card"><h2>Place aliases ({placeAliases.rows.length})</h2>
-        {placeAliases.rows.length === 0 ? <Empty title="No aliases configured" /> : <div className="table-wrap"><table><thead><tr><th>Alias</th><th>Place</th><th>Scope</th><th>Active</th><th>Source</th><th>Action</th></tr></thead><tbody>
+        {placeAliases.rows.length === 0 ? <Empty title="No aliases configured" /> : <DataTable minWidth={826}><table><thead><tr><th>Alias</th><th>Place</th><th>Scope</th><th>Active</th><th>Source</th><th>Action</th></tr></thead><tbody>
           {placeAliases.rows.map((a) => <tr key={a.id}><td><b>{a.alias}</b></td><td>{places.rows.find((p) => p.id === a.placeId)?.name || a.placeId}</td><td>{a.scope || "local"}</td>
             <td><Badge tone={a.active !== false ? "success" : "warn"}>{a.active !== false ? "active" : "off"}</Badge></td><td><small>{a.source || "Admin"}</small></td>
             <td><button className="btn ghost sm" onClick={async () => { await updateDoc(doc(db, "place_aliases", a.id), { active: a.active === false }); await audit("place_alias.toggled", "place_aliases", a.id, { active: a.active === false }); clearDirectoryCache(); }}>{a.active === false ? "Activate" : "Deactivate"}</button></td></tr>)}
-        </tbody></table></div>}
+        </tbody></table></DataTable>}
       </div>
     </>}
 
@@ -860,11 +860,11 @@ export default function AdminLocations() {
     {tab === "errors" && <>
       <div className="card"><h2>Unavailable route errors ({errorLogs.rows.length})</h2><p className="muted">Failed route calculations from passenger bookings and administrator checks. No straight-line distance or estimated time is ever substituted.</p>
         {errorLogs.rows.length === 0 ? <Empty title="No unavailable route errors" hint="Failed road-route calculations will appear here for review." /> :
-          <div className="table-wrap"><table><thead><tr><th>Route</th><th>Direction</th><th>Error</th><th>Date</th><th>Status</th><th>Action</th></tr></thead><tbody>
-            {errorLogs.rows.map((e) => <tr key={e.id}><td><code>{e.routeId}</code></td><td>{e.direction || "—"}</td><td>{e.message}</td><td>{fmtDate(e.createdAt)}</td>
+          <DataTable minWidth={826}><table><thead><tr><th>Route</th><th>Direction</th><th>Error</th><th>Date</th><th>Status</th><th>Action</th></tr></thead><tbody>
+            {errorLogs.rows.map((e) => <tr key={e.id}><td><code>{e.routeId}</code></td><td>{e.direction || "—"}</td><td className="td-wrap">{e.message}</td><td>{fmtDate(e.createdAt)}</td>
               <td><Badge tone={e.resolved ? "success" : "danger"}>{e.resolved ? "resolved" : "open"}</Badge></td>
               <td>{!e.resolved && <button className="btn ghost sm" onClick={async () => { await resolveRouteError(db, e.id, user.uid); clearDirectoryCache(); setMsg("Route error marked resolved."); }}><CheckCircle2 size={14} /> Resolve</button>}</td></tr>)}
-          </tbody></table></div>}
+          </tbody></table></DataTable>}
       </div>
     </>}
   </div>;

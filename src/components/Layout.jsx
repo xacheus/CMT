@@ -39,6 +39,20 @@ const ADMIN_LINKS = [
 const PASSENGER_LINKS = [["/", "Home", Home], ["/history", "My trips", History], ["/deliveries", "Deliveries", Package], ["/wallet", "Wallet & payments", Wallet], ["/support", "Support", LifeBuoy], ["/account", "Account", User]];
 const DRIVER_LINKS = [["/driver", "Dashboard", LayoutDashboard], ["/driver/requests", "Requests", ClipboardList], ["/driver/trips", "Trips", Car], ["/driver/earnings", "Earnings", Wallet], ["/driver/deliveries", "Deliveries", Package], ["/driver/support", "Support", LifeBuoy], ["/account", "Account", User]];
 
+/** Header alerts retry: a real re-subscription of the notifications
+ *  listener, with a loading state and duplicate-tap protection. The error
+ *  itself clears only when a fresh snapshot arrives (or the fallback in
+ *  firestoreData serves rows without the composite index). */
+function AlertsRetry({ request }) {
+  const [retrying, setRetrying] = useState(false);
+  const retry = async () => {
+    if (retrying) return;
+    setRetrying(true);
+    try { await request.retry(); } finally { setRetrying(false); }
+  };
+  return <span className="nav-alert" role="alert">Alerts unavailable <button type="button" className="link" onClick={retry} disabled={retrying} aria-busy={retrying}>{retrying ? "Retrying…" : "Retry"}</button></span>;
+}
+
 export function Header() {
   const { user, profile, role, logout } = useAuth();
   const navigate = useNavigate();
@@ -58,7 +72,7 @@ export function Header() {
       <div className="header-actions">
         {user ? <>
           <Link to="/notifications" className="icon-btn" aria-label="Notifications"><Bell size={19} />{unread > 0 && <span className="dot">{unread}</span>}</Link>
-          {notificationsRequest.error && <span className="nav-alert" role="alert">Alerts unavailable <button className="link" onClick={notificationsRequest.retry}>Retry</button></span>}
+          {notificationsRequest.error && <AlertsRetry request={notificationsRequest} />}
           <Link to="/account" className="user-chip" aria-label="Your account">{profile?.fullName || user.email}<small>{role}</small></Link>
           <button className="btn ghost sm" onClick={async () => { await logout(); navigate("/login"); }}><LogOut size={15} /> <span className="logout-label">Logout</span></button>
         </> : <>
