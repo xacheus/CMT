@@ -88,7 +88,7 @@ test("identical queries share one live subscription and reuse its last snapshot"
   let clock = 1000;
   const registry = createSubscriptionRegistry({ ttlMs: 500, now: () => clock });
   let starts = 0, cancels = 0, emit = null;
-  const createListener = (fn) => {
+  const createListener = (channel, fn) => {
     starts += 1;
     emit = fn;
     return () => { cancels += 1; };

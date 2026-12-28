@@ -52,10 +52,11 @@ export function createSubscriptionRegistry({
           this.state = next;
           remember(key, next);
           this.listeners.forEach((fn) => fn(next));
+          return next;
         },
         start() {
           this.cancel?.();
-          this.cancel = createListener((update) => this.emit(update));
+          this.cancel = createListener(this, (update) => this.emit(update));
         },
         retry() {
           this.emit((prev) => ({ ...prev, error: "", loading: !(prev.rows?.length || prev.data) }));

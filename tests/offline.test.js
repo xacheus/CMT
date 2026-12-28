@@ -104,6 +104,22 @@ test("an offline query settles on the saved view and is never later turned into 
   assert.match(offlineFallback[0], /error: "", loading: false, fromCache: true/, "the fallback keeps the saved view, not an error");
 });
 
+test("an offline document subscription never reports a document as missing without a saved value", () => {
+  // Regression: the offline saved-view fallback settled a single-document
+  // channel as exists:false whenever no snapshot had arrived yet, so the
+  // driver dashboard showed "Your driver profile was not found" for profiles
+  // that exist on CMT whenever a dropped connection cut the document read
+  // short. A document has no honest saved-empty answer: "no snapshot
+  // received" is not "the document does not exist".
+  const source = fs.readFileSync(path.join(root, "src", "lib", "firestoreData.js"), "utf8");
+  const offlineFallback = source.match(/offlineTimer = setTimeout\([\s\S]*?OFFLINE_CACHE_WAIT_MS\);/);
+  assert.ok(offlineFallback, "the offline saved-view fallback timer is present");
+  assert.match(offlineFallback[0], /if \(document && !lastState\?\.data && !lastState\?\.exists\) return;/,
+    "a document channel holding no saved value must not settle as missing offline");
+  const subscribeDocument = source.match(/function subscribeDocument\(chan, emit, path\)[\s\S]*?\{ document: true, getState: \(\) => chan\.state \}/);
+  assert.ok(subscribeDocument, "document subscriptions opt into the missing-guard");
+});
+
 test("the offline outbox enforces a strict whitelist and deduplicates by key", async () => {
   const env = mockBrowser({ online: false });
   try {
