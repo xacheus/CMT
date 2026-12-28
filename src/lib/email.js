@@ -18,6 +18,32 @@ export function friendlyEmailError(error) {
   if (["functions/unavailable", "unavailable", "functions/deadline-exceeded", "functions/network-request-failed"].includes(code)) {
     return "CMT email service is temporarily unavailable and no code was sent. Please try again in a few minutes.";
   }
+  // Configuration and account errors arrive as failed-precondition with an
+  // actionable server-side message (missing Brevo config, deleted account,
+  // missing OTP pepper, etc.). Show it verbatim.
+  if (code === "functions/failed-precondition" || code === "failed-precondition") {
+    const message = String(error?.message || "").trim();
+    if (message) return message;
+    return "CMT email service is not ready yet. Please contact CMT support.";
+  }
+  // Rate-limit and quota errors: show the server message or a short fallback.
+  if (code === "functions/resource-exhausted" || code === "resource-exhausted") {
+    const message = String(error?.message || "").trim();
+    if (message) return message;
+    return "Too many requests. Please wait a moment and try again.";
+  }
+  // Validation errors (invalid email, bad code format, etc.).
+  if (code === "functions/invalid-argument" || code === "invalid-argument") {
+    const message = String(error?.message || "").trim();
+    if (message) return message;
+    return "Please check your entry and try again.";
+  }
+  // Account lookup failures (deleted account, UID mismatch).
+  if (code === "functions/not-found" || code === "not-found") {
+    const message = String(error?.message || "").trim();
+    if (message) return message;
+    return "This account could not be found. Please sign in again.";
+  }
   const message = String(error?.message || "").trim();
   if (message && !/^internal\b/i.test(message)) return message;
   return "CMT email service is unavailable right now and no code was sent. Please try again in a few minutes.";
