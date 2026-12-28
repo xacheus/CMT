@@ -20,7 +20,7 @@ function db() { return admin.firestore(); }
  */
 function toHttpsError(error) {
   if (error instanceof HttpsError) return error;
-  const allowed = new Set(["invalid-argument", "unauthenticated", "permission-denied", "not-found", "resource-exhausted", "failed-precondition", "unavailable", "internal"]);
+  const allowed = new Set(["invalid-argument", "unauthenticated", "permission-denied", "not-found", "resource-exhausted", "failed-precondition", "unavailable", "internal", "deadline-exceeded", "aborted"]);
   if (allowed.has(error?.code)) return new HttpsError(error.code, error.message || "Email request failed");
   // Firebase Admin Auth errors (auth/user-not-found, auth/invalid-email, etc.)
   // and Firestore/gRPC errors must not collapse to a bare INTERNAL. Map them

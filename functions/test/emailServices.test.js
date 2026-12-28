@@ -568,6 +568,81 @@ test("auth/too-many-requests maps to resource-exhausted, not internal", async ()
     "auth/too-many-requests should map to resource-exhausted");
 });
 
+test("a Firestore delivery-log outage never blocks a Brevo send or surfaces as INTERNAL", async () => {
+  const database = new FakeFirestore();
+  // Fail every write to the diagnostic delivery log: the send must still go out.
+  const originalDoc = database.doc.bind(database);
+  database.doc = (path) => {
+    if (path.startsWith("email_deliveries")) {
+      return { path, id: "log", set: async () => { throw new Error("Firestore unavailable"); }, update: async () => { throw new Error("Firestore unavailable"); } };
+    }
+    return originalDoc(path);
+  };
+  const sentRequests = [];
+  const originalFetch = global.fetch;
+  const originalSender = process.env.BREVO_SENDER_EMAIL;
+  process.env.BREVO_SENDER_EMAIL = "sender@example.com";
+  global.fetch = async (url, options) => {
+    sentRequests.push({ url, options });
+    return { ok: true, status: 200, json: async () => ({ messageId: "brevo-message" }) };
+  };
+  try {
+    const service = loadWithMocks("../emailService.js", {
+      "firebase-admin": { firestore: firestoreMock(database) },
+      "firebase-admin/firestore": { FieldValue },
+      "firebase-functions/params": {
+        defineSecret: (name) => ({ value: () => name === "BREVO_API_KEY" ? "secret-test-key" : "" }),
+        defineString: (name) => ({ value: () => process.env[name] || "" }),
+      },
+    });
+    const result = await service.sendBrevoEmail({ to: "person@example.com", subject: "CMT", html: "<p>Hello</p>", text: "Hello", userId: "user-1" });
+    assert.equal(result.providerMessageId, "brevo-message");
+    assert.equal(sentRequests.length, 1);
+  } finally {
+    global.fetch = originalFetch;
+    if (originalSender === undefined) delete process.env.BREVO_SENDER_EMAIL;
+    else process.env.BREVO_SENDER_EMAIL = originalSender;
+  }
+});
+
+test("a Firestore outage after a successful OTP send never fails the request", async () => {
+  const database = new FakeFirestore(), sent = [];
+  // The email_otps doc exists (the transaction created it), but its status
+  // update fails: the code was already sent, so issueOtp must still succeed.
+  const originalDoc = database.doc.bind(database);
+  database.doc = (path) => {
+    if (path.startsWith("email_otps/")) {
+      const doc = originalDoc(path);
+      return { ...doc, update: async () => { throw new Error("Firestore unavailable"); } };
+    }
+    return originalDoc(path);
+  };
+  const service = loadOtpService(database, sent);
+  const result = await service.issueOtp({ uid: "user-log", email: "user@example.com", purpose: "email_verification" });
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].code, /^\d{6}$/);
+  assert.equal(result.deliveryId, "delivery-test");
+});
+
+test("gRPC deadline-exceeded errors map to a typed code, never bare INTERNAL", async () => {
+  const database = new FakeFirestore();
+  database.documents.set("users/u1", { uid: "u1", email: "user@example.com", status: "active", fullName: "Test User" });
+  const failure = new Error("Request deadline exceeded");
+  failure.code = "deadline-exceeded";
+  const { functions, authState } = loadEmailFunctions(database, {
+    issueOtp: async () => { throw failure; },
+  });
+  authState.users.set("u1", { uid: "u1", email: "user@example.com" });
+  await assert.rejects(
+    functions.requestEmailVerificationOtp({ auth: { uid: "u1" }, data: {} }),
+    (error) => error.code === "deadline-exceeded",
+    "deadline-exceeded must stay a typed code, not collapse to internal");
+  await assert.rejects(
+    functions.requestEmailVerificationOtp({ auth: { uid: "u1" }, data: {} }),
+    (error) => error.code !== "internal",
+    "gRPC deadline errors must never surface as bare INTERNAL");
+});
+
 test("brevoConfigStatus is admin-only and reports presence without secret values", async () => {
   const database = new FakeFirestore();
   database.documents.set("users/admin1", { uid: "admin1", email: "admin@example.com", status: "active", role: "admin" });

@@ -57,20 +57,28 @@ class BrevoError extends Error {
 async function sendBrevoEmail({ to, subject, html, text, userId = null, template = "transactional", relatedId = null, relatedType = null, purpose = null }) {
   if (!to) throw new Error("An email recipient is required");
   const deliveryRef = db().collection("email_deliveries").doc();
-  await deliveryRef.set({
-    userId,
-    recipient: to,
-    template,
-    purpose,
-    relatedId,
-    relatedType,
-    subject,
-    provider: "brevo",
-    status: "pending",
-    attempts: 1,
-    createdAt: FieldValue.serverTimestamp(),
-    updatedAt: FieldValue.serverTimestamp(),
-  });
+  // The delivery log is diagnostics, not the send itself: a Firestore logging
+  // outage must never block the email or surface as a bare INTERNAL error.
+  // Log the failure and continue; the send path below reports its own
+  // typed errors for real problems.
+  try {
+    await deliveryRef.set({
+      userId,
+      recipient: to,
+      template,
+      purpose,
+      relatedId,
+      relatedType,
+      subject,
+      provider: "brevo",
+      status: "pending",
+      attempts: 1,
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+  } catch (logError) {
+    console.error(`CMT delivery log create failed for ${deliveryRef.id}: ${safeError(logError)}`);
+  }
 
   let result;
   try {
