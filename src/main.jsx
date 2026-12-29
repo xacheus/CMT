@@ -41,6 +41,8 @@ const AdminReports = lazy(() => import("./pages/Admin").then((m) => ({ default: 
 const AdminSupport = lazy(() => import("./pages/Admin").then((m) => ({ default: m.AdminSupport })));
 const AdminAudit = lazy(() => import("./pages/Admin").then((m) => ({ default: m.AdminAudit })));
 const AdminFleet = lazy(() => import("./pages/Admin").then((m) => ({ default: m.AdminFleet })));
+const AdminWallets = lazy(() => import("./pages/Admin").then((m) => ({ default: m.AdminWallets })));
+const AdminEmailLogs = lazy(() => import("./pages/Admin").then((m) => ({ default: m.AdminEmailLogs })));
 
 /**
  * "/" is the public homepage for a visitor, the passenger app for a
@@ -94,6 +96,8 @@ function App() {
     <Route path="/admin/bookings" element={guard(["admin"], <AdminBookings />)} />
     <Route path="/admin/deliveries" element={guard(["admin"], <AdminDeliveries />)} />
     <Route path="/admin/payments" element={guard(["admin"], <AdminPayments />)} />
+    <Route path="/admin/wallets" element={guard(["admin"], <AdminWallets />)} />
+    <Route path="/admin/email-logs" element={guard(["admin"], <AdminEmailLogs />)} />
     <Route path="/admin/pricing" element={guard(["admin"], <AdminPricing />)} />
     <Route path="/admin/locations" element={guard(["admin"], <AdminLocations />)} />
     <Route path="/admin/notifications" element={guard(["admin"], <AdminNotifications />)} />

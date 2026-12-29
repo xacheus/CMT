@@ -251,6 +251,7 @@ export default function DeliveryPage() {
       <p>Price: <b>{fmtZMW(d.price)}</b> · Payment: <Badge tone={statusTone(d.paymentStatus)}>{d.paymentStatus}</Badge></p>
       {d.driverName && <p>Courier: <b>{d.driverName}</b>{d.driverPhone && !["delivered", "cancelled"].includes(d.status) ? <> · <a href={`tel:${d.driverPhone}`}>{d.driverPhone}</a></> : null}</p>}{(d.parcelCategory || d.parcelSize) && <p className="muted">Parcel: {[d.parcelCategory, d.parcelSize].filter(Boolean).join(" · ")}</p>}
       {d.parcelPhotoUrl && <a href={d.parcelPhotoUrl} target="_blank" rel="noreferrer">View parcel photo</a>}
+      {d.proofOfDeliveryUrl && <> · <a href={d.proofOfDeliveryUrl} target="_blank" rel="noreferrer">Proof of delivery</a></>}
       {canResubmitDeliveryPayment(d) && <PayAgain delivery={d} user={user} settings={paymentSettings} onPaid={() => { setErr(""); setMsg("Payment submitted for verification."); }} />}
       {d.status === "delivered" && d.driverId && <DeliveryRating delivery={d} user={user} />}
       {d.status === "pending" && <button className="btn danger-ghost sm" onClick={() => cancel(d)}>Cancel delivery</button>}

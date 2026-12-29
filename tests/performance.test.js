@@ -213,9 +213,15 @@ test("every live collection stream is bounded or explicitly justified", () => {
     "Admin.jsx::AdminDashboard::bookings",
     "Admin.jsx::AdminDashboard::deliveries",
     "Admin.jsx::AdminDashboard::payments",
+    // Wallet liabilities and withdrawal totals must stay exact (money policy).
+    "Admin.jsx::AdminDashboard::wallets",
+    "Admin.jsx::AdminDashboard::withdrawals",
     // Payment review queue: an old pending item must never leave the list.
     "Admin.jsx::AdminPayments::payments",
     "Admin.jsx::AdminPayments::withdrawals",
+    // Wallet deposit queue and customer balances (money policy).
+    "Admin.jsx::AdminWallets::payments",
+    "Admin.jsx::AdminWallets::wallets",
     // Report exports and totals need the complete history (money policy).
     "Admin.jsx::AdminReports::bookings",
     "Admin.jsx::AdminReports::deliveries",

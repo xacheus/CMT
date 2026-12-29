@@ -1,6 +1,6 @@
 import { ROUTING_ENDPOINT } from "./env.js";
 import { CHAMA_TOWN, nominatimViewbox } from "./geo.js";
-import { searchDirectory } from "./locations.js";
+import { searchDirectory, hasCoords } from "./locations.js";
 import { createCachedRequest } from "./cache.js";
 import { readCachedRoute, saveCachedRoute, searchLocalPlaces } from "./offlinePlaces.js";
 import { isLowData, isOnline } from "./network.js";
@@ -74,26 +74,50 @@ export function searchPlaces(text) {
 export async function placePredictions(text, directory = null) {
   const q = text.trim();
   if (!q) return [];
-  const verified = directory ? searchDirectory(q, directory) : { local: [], interTown: [] };
-  const known = [...verified.local, ...verified.interTown].map((p) => ({
-    name: p.name,
-    detail: p.scope === "inter_town" ? `Inter-town destination · ${p.district || "Zambia"}` : `Chama Boma · ${p.category.replaceAll("_", " ")}`,
-    placeId: null,
-    lat: Number(p.lat),
-    lng: Number(p.lng),
-    verified: true,
-    scope: p.scope,
-    placeRef: p.id,
-  }));
+  const verified = directory ? searchDirectory(q, directory) : { local: [], interTown: [], district: [], administrative: [] };
+  const scopeDetail = (p) => {
+    if (p.scope === "inter_town") return `Inter-town destination · ${p.district || "Zambia"}`;
+    if (p.scope === "district") return `Chama District · ${(p.category || "village").replaceAll("_", " ")}`;
+    return `Chama Boma · ${(p.category || "landmark").replaceAll("_", " ")}`;
+  };
+  // Verified, selectable suggestions: every one carries coordinates. Ward
+  // records are administrative areas, not pins, so only wards with an
+  // administrator-captured centre are offered — the rest surface through the
+  // places assigned to them instead.
+  const known = [...verified.local, ...verified.interTown, ...(verified.district || []),
+    ...(verified.administrative || []).filter(hasCoords)]
+    .filter(hasCoords)
+    .map((p) => ({
+      name: p.name,
+      detail: scopeDetail(p),
+      placeId: null,
+      lat: Number(p.lat),
+      lng: Number(p.lng),
+      verified: true,
+      scope: p.scope,
+      placeRef: p.id,
+    }));
+  // Searching a ward name should surface the places inside it (schools,
+  // markets, villages assigned to that ward by an administrator).
+  const byWard = (directory?.places || []).filter((p) => p.active !== false
+    && p.wardId && (verified.administrative || []).some((w) => w.id === p.wardId)
+    && hasCoords(p))
+    .map((p) => ({
+      name: p.name,
+      detail: `In ${(directory?.wards || []).find((w) => w.id === p.wardId)?.name || "ward"} · ${(p.category || "place").replaceAll("_", " ")}`,
+      placeId: null, lat: Number(p.lat), lng: Number(p.lng), verified: true, scope: p.scope, placeRef: p.id,
+    }));
+  const all = [...known, ...byWard];
+  const seenWardLinked = new Set(all.map((p) => `${p.name}`.toLowerCase()));
   try {
     const results = await searchPlaces(q);
-    const seen = new Set(known.map((p) => p.name.toLowerCase()));
-    return [...known, ...results.map((p) => ({
+    const seen = new Set(seenWardLinked);
+    return [...all, ...results.map((p) => ({
       name: p.name.split(",")[0], detail: p.name, placeId: null,
       lat: p.lat, lng: p.lng, verified: false,
     })).filter((p) => !seen.has(p.name.toLowerCase()))].slice(0, 8);
   } catch {
-    return known;
+    return all;
   }
 }
 

@@ -1,7 +1,7 @@
 // Every Firestore write that moves a trip or money. Each function receives the
 // database, so tests/firestore.test.js runs exactly this code against firestore.rules.
 import { addDoc, collection, doc, getDocFromServer, getDocsFromServer, query, runTransaction, serverTimestamp, where, writeBatch } from "firebase/firestore";
-import { cancellationCharge, driverBalance, feeTerms, PASSENGER_CANCELLABLE, priceFor, quoteTrip, rideTotal, walletEffect } from "./money.js";
+import { cancellationCharge, driverBalance, feeTerms, PASSENGER_CANCELLABLE, priceFor, quoteTrip, rideTotal, splitWalletAmount, walletEffect } from "./money.js";
 import { approvedFixedFare, quoteDelivery, quoteJourney } from "./pricing.js";
 import { isOnline } from "./network.js";
 import { SERVICE_UNAVAILABLE } from "./offlineQueue.js";
@@ -286,14 +286,38 @@ export async function transitionTrip(db, collectionName, id, from, patch) {
   });
 }
 
-/** Passenger submits a payment for a ride. The amount always comes from the booking itself. */
-export async function submitRidePayment(db, { user, ride, method, reference = "", proof = {} }) {
+/** Passenger submits a payment for a ride. The amount always comes from the booking itself.
+ *  A wallet payment may be partial: walletSplit = { walletAmount, secondaryMethod, secondaryAmount }
+ *  records a wallet + cash combination (the cash remainder is collected by the driver). The
+ *  amounts are re-validated against the booking total before anything is written. */
+export async function submitRidePayment(db, { user, ride, method, reference = "", proof = {}, walletSplit = null }) {
   assertLiveService();
   const batch = writeBatch(db);
-  batch.set(doc(collection(db, "payments")), { bookingId: ride.id, ref: ride.ref, userId: user.uid, amount: rideTotal(ride), method, reference, proofUrl: proof.url || "", proofPublicId: proof.publicId || "", status: "pending", createdAt: serverTimestamp() });
-  batch.update(doc(db, "bookings", ride.id), { paymentStatus: "pending", paymentMethod: method, paymentReference: reference, paymentSubmittedAt: serverTimestamp(), updatedAt: serverTimestamp() });
+  const amount = rideTotal(ride);
+  let split = null;
+  if (method === "cmt_wallet" && walletSplit) {
+    const walletAmount = money2(walletSplit.walletAmount);
+    const secondaryAmount = money2(walletSplit.secondaryAmount);
+    if (!(walletAmount >= 0) || !(secondaryAmount >= 0) || Math.abs(walletAmount + secondaryAmount - amount) > 0.01) {
+      throw new Error("The wallet and cash portions must add up to the amount to pay.");
+    }
+    if (walletAmount > amount) throw new Error("The wallet portion cannot exceed the amount to pay.");
+    split = { walletAmount, secondaryMethod: "cash", secondaryAmount };
+  }
+  batch.set(doc(collection(db, "payments")), {
+    bookingId: ride.id, ref: ride.ref, userId: user.uid, amount, method, reference,
+    proofUrl: proof.url || "", proofPublicId: proof.publicId || "", status: "pending",
+    ...(split || {}), createdAt: serverTimestamp(),
+  });
+  batch.update(doc(db, "bookings", ride.id), {
+    paymentStatus: "pending", paymentMethod: method, paymentReference: reference,
+    paymentSubmittedAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    ...(split || {}),
+  });
   await batch.commit();
 }
+
+const money2 = (value) => +Number(value || 0).toFixed(2);
 
 /** Customer pays for a delivery again after an administrator rejected the last payment. */
 export async function resubmitDeliveryPayment(db, { user, delivery, method, reference = "", proof = {} }) {
@@ -322,7 +346,10 @@ export async function reviewPayment(db, { adminUid, paymentId, decision, reason 
     const effect = walletEffect(payment, decision);
     const walletRef = effect ? doc(db, "wallets", payment.userId) : null, wallet = walletRef ? await tx.get(walletRef) : null;
     const balance = wallet?.exists() ? wallet.data().balance || 0 : 0;
-    if (effect && balance + effect.delta < -0.005) throw new Error(`The customer's wallet has ${fmt(balance)}, which does not cover ${fmt(payment.amount)}. Reject this payment or ask them to top up.`);
+    if (effect && balance + effect.delta < -0.005) {
+      const walletPart = splitWalletAmount(payment);
+      throw new Error(`The customer's wallet has ${fmt(balance)}, which does not cover the wallet portion of ${fmt(walletPart)}. Reject this payment or ask them to top up.`);
+    }
     const patch = { status: decision, reviewedBy: adminUid, reviewedAt: serverTimestamp(), ...(decision === "rejected" ? { rejectionReason: reason } : {}) };
     tx.update(ref, patch);
     // Rejecting a duplicate must not undo a payment that was already approved.

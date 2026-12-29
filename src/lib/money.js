@@ -92,11 +92,30 @@ export const rideTotal = (ride) => money((ride?.fare || 0) + waitingFee(ride) + 
 export const cancellationCharge = (ride) => (ride.status === "requested" ? 0 : ride.fees?.cancellation || 0);
 export const PASSENGER_CANCELLABLE = ["requested", "accepted", "arriving_at_pickup", "arrived_at_pickup"];
 
+/**
+ * Wallet portion of a wallet payment. A full wallet payment debits the whole
+ * amount; a partial wallet payment (wallet + cash combination) debits only
+ * the recorded walletAmount, never more than the payment itself.
+ */
+export const splitWalletAmount = (payment) => {
+  const total = money(payment?.amount || 0);
+  const wallet = Number(payment?.walletAmount);
+  return Number.isFinite(wallet) && wallet >= 0 && wallet <= total ? money(wallet) : total;
+};
+
+/** Cash remainder the driver collects in person on a partial wallet payment. */
+export const splitCashAmount = (payment) => {
+  const total = money(payment?.amount || 0);
+  if (String(payment?.secondaryMethod || "") !== "cash") return 0;
+  const cash = Number(payment?.secondaryAmount);
+  return Number.isFinite(cash) && cash >= 0 && cash <= total ? money(cash) : 0;
+};
+
 /** What reviewing a payment does to the customer's wallet, or null when it does nothing. */
 export function walletEffect(payment, decision) {
   if (decision !== "approved" || payment.status === "approved") return null;
   if (payment.type === "wallet_topup") return { delta: money(payment.amount), type: "wallet_topup" };
-  if (payment.method === "cmt_wallet") return { delta: -money(payment.amount), type: "trip_payment" };
+  if (payment.method === "cmt_wallet") return { delta: -splitWalletAmount(payment), type: "trip_payment" };
   return null;
 }
 
@@ -105,7 +124,14 @@ export function driverEarning(job) {
   const isDelivery = job.price !== undefined;
   const gross = money(isDelivery ? job.price : (job.fare || 0) + waitingFee(job));
   const commission = money(job.commission);
-  return { gross, commission, net: money(gross - commission), carried: money(job.carriedFee), cash: job.paymentMethod === "cash", cleared: job.paymentStatus === "approved" };
+  // A partial wallet payment (wallet + cash) leaves the cash remainder with
+  // the driver in person. It is part of the driver's own share of the fare —
+  // money they already hold, not money owed to CMT — so the digital credit is
+  // the net minus what they collected in cash.
+  const cashHeld = job.paymentMethod === "cmt_wallet" && job.secondaryMethod === "cash"
+    ? money(Math.max(0, Math.min(Number(job.secondaryAmount) || 0, gross)))
+    : 0;
+  return { gross, commission, net: money(gross - commission), cashHeld, digital: money(gross - commission - cashHeld), carried: money(job.carriedFee), cash: job.paymentMethod === "cash", cleared: job.paymentStatus === "approved" };
 }
 
 /**
@@ -122,7 +148,9 @@ export function driverBalance({ rides = [], deliveries = [], withdrawals = [] })
   const jobs = [...rides.filter((r) => r.status === "completed"), ...deliveries.filter((d) => d.status === "delivered")].map(driverEarning);
   const cash = jobs.filter((j) => j.cash), digital = jobs.filter((j) => !j.cash);
   const owedOnCash = sum(cash, (j) => j.commission + j.carried);
-  const credited = sum(digital.filter((j) => j.cleared), (j) => j.net);
+  // Split wallet jobs credit only the digital remainder: the cash part is
+  // already with the driver.
+  const credited = sum(digital.filter((j) => j.cleared), (j) => j.digital);
   const approved = withdrawals.filter((w) => w.status === "approved");
   const withdrawn = sum(approved.filter((w) => w.type !== "settlement"), (w) => w.amount);
   const settled = sum(approved.filter((w) => w.type === "settlement"), (w) => w.amount);
@@ -130,7 +158,8 @@ export function driverBalance({ rides = [], deliveries = [], withdrawals = [] })
   const balance = money(credited + settled - owedOnCash - withdrawn);
   return {
     gross: sum(jobs, (j) => j.gross), commission: sum(jobs, (j) => j.commission), net: sum(jobs, (j) => j.net),
-    owedOnCash, credited, awaiting: sum(digital.filter((j) => !j.cleared), (j) => j.net),
+    cashHeld: sum(jobs, (j) => j.cashHeld || 0),
+    owedOnCash, credited, awaiting: sum(digital.filter((j) => !j.cleared), (j) => j.digital),
     withdrawn, settled, pending, balance, available: money(balance - pending),
   };
 }

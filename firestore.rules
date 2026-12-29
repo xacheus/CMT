@@ -184,6 +184,19 @@ service cloud.firestore {
         ? math.floor((ride.startedAt - ride.arrivedAt).seconds() / 60.0) - ride.fees.freeWaitingMinutes : 0;
       return waited > 0 ? waited * ride.fees.waitingPerMinute : 0;
     }
+    // A partial wallet payment (wallet + cash combination) records its two
+    // portions on the booking and the payment document. The portions must be
+    // non-negative, the secondary method must be a real non-wallet method,
+    // and together they must add up to the total to pay — the wallet is never
+    // over- or under-charged by a browser value.
+    function validWalletSplit(ride) {
+      return !('walletAmount' in ride) || (
+        ride.walletAmount is number && ride.walletAmount >= 0
+        && ride.secondaryAmount is number && ride.secondaryAmount >= 0
+        && ride.secondaryMethod in paymentMethods() && ride.secondaryMethod != 'cmt_wallet'
+        && ride.walletAmount <= rideTotal(ride)
+        && math.abs(ride.walletAmount + ride.secondaryAmount - rideTotal(ride)) <= 0.01);
+    }
     function rideTotal(ride) { return ride.fare + waitingFee(ride) + ride.get('carriedFee', 0); }
     // An unpaid cancellation fee waits on the passenger's lock for their next ride.
     function feeDue(uid) {
@@ -314,12 +327,13 @@ service cloud.firestore {
           && request.resource.data.status == 'cancelled' && request.resource.data.cancelledBy == request.auth.uid
           && near(request.resource.data.cancellationFee, resource.data.status == 'requested' ? 0 : resource.data.get('fees', {'cancellation': 0}).cancellation))
         || (owns(resource.data.passengerId)
-          && changes().hasOnly(['paymentStatus', 'paymentMethod', 'paymentReference', 'paymentSubmittedAt', 'updatedAt'])
+          && changes().hasOnly(['paymentStatus', 'paymentMethod', 'paymentReference', 'paymentSubmittedAt', 'updatedAt', 'walletAmount', 'secondaryMethod', 'secondaryAmount'])
           && resource.data.status in ['in_progress', 'completed']
           // One submission at a time: again only after an administrator rejected the last one.
           && (resource.data.paymentStatus == 'rejected' || (resource.data.paymentStatus == 'pending' && !('paymentSubmittedAt' in resource.data)))
           && request.resource.data.paymentSubmittedAt == request.time
-          && request.resource.data.paymentStatus == 'pending' && request.resource.data.paymentMethod in paymentMethods())
+          && request.resource.data.paymentStatus == 'pending' && request.resource.data.paymentMethod in paymentMethods()
+          && validWalletSplit(request.resource.data))
         || (isDriver() && resource.data.status == 'requested' && approvedOnlineDriver(request.auth.uid)
           && immutableBookingFields()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rejectedDriverIds', 'updatedAt'])
@@ -459,7 +473,7 @@ service cloud.firestore {
           && request.resource.data.passengerId == resource.data.passengerId
           && request.resource.data.price == resource.data.price
           && request.resource.data.pin == resource.data.pin
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'driverId', 'driverName', 'driverPhone', 'acceptedAt', 'collectedAt', 'dispatchedAt', 'deliveredAt', 'pinVerified', 'pinAttempt', 'updatedAt', 'actualDistanceKm', 'gpsTracePointCount'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'driverId', 'driverName', 'driverPhone', 'acceptedAt', 'collectedAt', 'dispatchedAt', 'deliveredAt', 'pinVerified', 'pinAttempt', 'updatedAt', 'actualDistanceKm', 'gpsTracePointCount', 'proofOfDeliveryUrl', 'proofOfDeliveryPublicId'])
           && (!('actualDistanceKm' in request.resource.data) || (request.resource.data.actualDistanceKm is number && request.resource.data.actualDistanceKm >= 0))
           && (request.resource.data.status != 'delivered' || (request.resource.data.pinVerified == true
             && request.resource.data.pinAttempt is string
@@ -484,7 +498,14 @@ service cloud.firestore {
         // Must be written together with the booking update above, which blocks duplicates.
         return !('deliveryId' in request.resource.data) && !('type' in request.resource.data) && ride.paymentSubmittedAt == request.time
           && ride.passengerId == request.auth.uid && ride.status in ['in_progress', 'completed']
-          && near(request.resource.data.amount, rideTotal(ride));
+          && near(request.resource.data.amount, rideTotal(ride))
+          // The split portions on the payment must mirror the booking's approved split.
+          && validWalletSplit(ride)
+          && (!('walletAmount' in request.resource.data)
+            || (request.resource.data.walletAmount is number
+              && math.abs(request.resource.data.walletAmount - ride.get('walletAmount', request.resource.data.amount)) <= 0.01
+              && math.abs(request.resource.data.get('secondaryAmount', 0) - ride.get('secondaryAmount', 0)) <= 0.01
+              && request.resource.data.get('secondaryMethod', '') == ride.get('secondaryMethod', '')));
       }
       function paysDelivery() {
         let delivery = getAfter(/databases/$(database)/documents/deliveries/$(request.resource.data.deliveryId)).data;
@@ -499,7 +520,7 @@ service cloud.firestore {
           && request.resource.data.amount > 0 && request.resource.data.method != 'cmt_wallet';
       }
       allow create: if signedIn() && request.resource.data.userId == request.auth.uid
-        && request.resource.data.keys().hasOnly(['type', 'bookingId', 'deliveryId', 'ref', 'userId', 'amount', 'method', 'reference', 'proofUrl', 'proofPublicId', 'status', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['type', 'bookingId', 'deliveryId', 'ref', 'userId', 'amount', 'method', 'reference', 'proofUrl', 'proofPublicId', 'status', 'createdAt', 'walletAmount', 'secondaryMethod', 'secondaryAmount'])
         && request.resource.data.status == 'pending' && request.resource.data.amount is number
         && request.resource.data.method in paymentMethods()
         && ('type' in request.resource.data ? topsUpWallet() : 'bookingId' in request.resource.data ? paysRide() : paysDelivery());
@@ -628,6 +649,17 @@ service cloud.firestore {
     match /route_cache/{cacheId} {
       allow read: if signedIn();
       allow write: if false;
+    }
+    // Historical archive of every successful route calculation performed by
+    // an administrator (distance, source, geometry summary). Internal data:
+    // administrators only.
+    match /route_calculations/{calcId} {
+      allow read, write: if isAdmin();
+    }
+    // Server-side email idempotency locks: written only by Cloud Functions,
+    // which bypass rules; clients can neither read nor write them.
+    match /email_event_locks/{eventId} {
+      allow read, write: if false;
     }
     // Separate, administrator-configurable goods/parcel delivery pricing rules.
     match /delivery_pricing_rules/{ruleId} {

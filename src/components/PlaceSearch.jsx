@@ -72,6 +72,7 @@ export default function PlaceSearch({ query, onQueryChange, onSelect, placeholde
         {p.verified ? <BadgeCheck size={15} className="verified-icon" /> : <MapPin size={14} />}
         <span><b>{p.name}</b>{p.detail && p.detail !== p.name && <small>{p.detail}</small>}</span>
         {p.scope === "inter_town" && <span className="badge info">Inter-town</span>}
+        {p.scope === "district" && <span className="badge info">District</span>}
       </button>)}
     </div>}
   </div>;

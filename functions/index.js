@@ -161,9 +161,16 @@ exports.reviewPayment = onCall(async (request) => {
     const bookingSnap = booking ? await tx.get(booking) : null;
     const alreadyPaid = bookingSnap?.exists && bookingSnap.data().paymentStatus === "approved";
     if (alreadyPaid && decision === "approved") throw new HttpsError("failed-precondition", "This trip is already paid by another payment");
-    // Same rule as walletEffect() in src/lib/money.js: top-ups credit the wallet, wallet payments debit it.
+    // Same rule as walletEffect() in src/lib/money.js: top-ups credit the wallet,
+    // wallet payments debit only the wallet portion (a split payment leaves the
+    // cash remainder with the driver, so it must never leave the wallet too).
     const isTopup = payment.type === "wallet_topup", amount = payment.amount || 0;
-    const delta = decision !== "approved" ? 0 : isTopup ? amount : payment.method === "cmt_wallet" ? -amount : 0;
+    const walletPortion = () => {
+      if (payment.method !== "cmt_wallet") return 0;
+      const split = Number(payment.walletAmount);
+      return Number.isFinite(split) && split >= 0 ? Math.min(split, amount) : amount;
+    };
+    const delta = decision !== "approved" ? 0 : isTopup ? amount : -walletPortion();
     const wallet = delta ? db.doc(`wallets/${payment.userId}`) : null;
     const walletSnap = wallet ? await tx.get(wallet) : null;
     const balance = walletSnap?.exists ? walletSnap.data().balance || 0 : 0;
@@ -174,7 +181,7 @@ exports.reviewPayment = onCall(async (request) => {
       tx.set(wallet, { userId: payment.userId, balance: +(balance + delta).toFixed(2), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
       tx.set(db.collection("wallet_transactions").doc(), { userId: payment.userId, amount: delta, type: isTopup ? "wallet_topup" : "trip_payment", paymentId, createdAt: FieldValue.serverTimestamp() });
     }
-    tx.set(db.collection("notifications").doc(), { userId: payment.userId, title: `Payment ${decision}`, body: decision === "approved" ? `Your payment for ${payment.ref || "CMT"} was approved.` : `Your payment was rejected: ${reason}`, read: false, createdAt: FieldValue.serverTimestamp() });
+    tx.set(db.collection("notifications").doc(), { userId: payment.userId, title: isTopup ? `Wallet deposit ${decision}` : `Payment ${decision}`, body: decision === "approved" ? (isTopup ? `Your wallet deposit of ${amount} ZMW was approved and credited.` : `Your payment for ${payment.ref || "CMT"} was approved.`) : (isTopup ? `Your wallet deposit was rejected: ${reason}` : `Your payment was rejected: ${reason}`), read: false, createdAt: FieldValue.serverTimestamp() });
     tx.set(db.collection("audit_logs").doc(), { adminUid, action: `payment.${decision}`, targetType: "payments", targetId: paymentId, details: { decision, reason, bookingId: payment.bookingId || null, deliveryId: payment.deliveryId || null }, createdAt: FieldValue.serverTimestamp() });
   });
   return { ok: true };
@@ -193,13 +200,22 @@ exports.refundPayment = onCall(async (request) => {
     const isTopup = payment.type === "wallet_topup";
     const currentBalance = ws.exists ? ws.data().balance || 0 : 0;
     if (isTopup && currentBalance < (payment.amount || 0)) throw new HttpsError("failed-precondition", "Insufficient wallet balance for top-up reversal");
-    const delta = isTopup ? -(payment.amount || 0) : (payment.amount || 0);
+    // Refunds keep the established behaviour: a wallet payment returns what the
+    // wallet actually paid, and a cash/mobile-money refund is compensated in the
+    // wallet with the full amount. On a SPLIT wallet+cash payment the cash
+    // remainder was handed to the driver in person, so only the wallet portion
+    // returns through the balance — the cash part is a separate admin decision.
+    const walletPortion = () => {
+      const split = Number(payment.walletAmount);
+      return Number.isFinite(split) && split >= 0 ? Math.min(split, payment.amount || 0) : payment.amount || 0;
+    };
+    const delta = isTopup ? -(payment.amount || 0) : payment.method === "cmt_wallet" ? walletPortion() : (payment.amount || 0);
     tx.update(ref, { status: "refunded", refundedBy: adminUid, refundedAt: FieldValue.serverTimestamp() });
     if (bookingSnap?.exists) tx.update(booking, { paymentStatus: "refunded" });
     tx.set(wallet, { userId: payment.userId, balance: Math.round((currentBalance + delta) * 100) / 100, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
     tx.set(db.collection("wallet_transactions").doc(), { userId: payment.userId, amount: delta, type: isTopup ? "wallet_topup_refund" : "refund", paymentId, createdAt: FieldValue.serverTimestamp() });
-    tx.set(db.collection("notifications").doc(), { userId: payment.userId, title: "Payment refunded", body: isTopup ? `Your wallet top-up of ${payment.amount || 0} ZMW was reversed.` : `Your CMT wallet was credited with ${payment.amount || 0} ZMW.`, read: false, createdAt: FieldValue.serverTimestamp() });
-    tx.set(db.collection("audit_logs").doc(), { adminUid, action: "payment.refunded", targetType: "payments", targetId: paymentId, details: { amount: payment.amount }, createdAt: FieldValue.serverTimestamp() });
+    tx.set(db.collection("notifications").doc(), { userId: payment.userId, title: "Payment refunded", body: isTopup ? `Your wallet top-up of ${payment.amount || 0} ZMW was reversed.` : `Your CMT wallet was credited with ${delta} ZMW.`, read: false, createdAt: FieldValue.serverTimestamp() });
+    tx.set(db.collection("audit_logs").doc(), { adminUid, action: "payment.refunded", targetType: "payments", targetId: paymentId, details: { amount: payment.amount, walletCredited: delta, cashHeldByDriver: payment.method === "cmt_wallet" && payment.walletAmount != null ? Math.max(0, (payment.amount || 0) - Number(payment.walletAmount || 0)) : 0 }, createdAt: FieldValue.serverTimestamp() });
   });
   return { ok: true };
 });
@@ -261,7 +277,9 @@ exports.onUserUpdated = onDocumentUpdated("users/{userId}", async (event) => {
   await db.doc(`driver_locations/${event.params.userId}`).set({ uid: event.params.userId, category: driver.data().category, isOnline: false, verificationStatus: driver.data().verificationStatus, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
 });
 exports.onPaymentCreated = onDocumentCreated("payments/{paymentId}", async (event) => {
-  const payment = event.data.data(); await notifyUsers(await adminIds(), "New manual payment", `${payment.ref || "Payment"} · ${payment.amount || 0} ZMW · ${payment.method || ""}`, { paymentId: event.params.paymentId });
+  const payment = event.data.data();
+  const title = payment.type === "wallet_topup" ? "New wallet deposit" : "New manual payment";
+  await notifyUsers(await adminIds(), title, `${payment.ref || "Payment"} · ${payment.amount || 0} ZMW · ${(payment.method || "").replaceAll("_", " ")}`, { paymentId: event.params.paymentId });
 });
 exports.onDriverCreated = onDocumentCreated("drivers/{driverId}", async (event) => {
   const driver = event.data.data(); await notifyUsers(await adminIds(), "New driver application", `${driver.fullName || "Driver"} · ${driver.category || ""}`, { driverId: event.params.driverId });
