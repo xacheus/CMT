@@ -1,0 +1,1663 @@
+{
+  "viewport": {
+    "w": 360,
+    "h": 640,
+    "dsf": 3
+  },
+  "figures": [
+    {
+      "name": "p-landing",
+      "path": "/?as=visitor",
+      "file": "p-landing.png",
+      "scrollY": 0,
+      "boxes": [
+        {
+          "label": "CMT wordmark and headline",
+          "box": {
+            "x": 16,
+            "y": 118,
+            "w": 328,
+            "h": 125
+          }
+        },
+        {
+          "label": "“Book a ride” — creates a passenger account",
+          "box": {
+            "x": 16,
+            "y": 468,
+            "w": 328,
+            "h": 48
+          }
+        },
+        {
+          "label": "“Become a driver” — opens the driver application",
+          "box": {
+            "x": 16,
+            "y": 528,
+            "w": 328,
+            "h": 48
+          }
+        },
+        {
+          "label": "The four CMT services",
+          "box": {
+            "x": 16,
+            "y": 609,
+            "w": 328,
+            "h": 237
+          }
+        },
+        {
+          "label": "What CMT does, in one line",
+          "box": {
+            "x": 16,
+            "y": 357,
+            "w": 328,
+            "h": 88
+          }
+        }
+      ],
+      "dropped": [],
+      "text": "Sign in Get started Every Ride. One Platform. Cars & taxis, motorbikes, bicycles and parcel delivery across Chama, Zambia — booked in minutes, tracked live, paid your way. Book a ride Become a driver CMT Car Cars & taxis CMT Moto Motorbikes CMT Bicycle Bicycles CMT Delivery Parcels & goods Live tracking Watch your driver approach in real time with trip PIN verification. Manual payments Cash, "
+    },
+    {
+      "name": "p-register",
+      "path": "/register",
+      "file": "p-register.png",
+      "scrollY": 0,
+      "boxes": [
+        {
+          "label": "Full name",
+          "box": {
+            "x": 27,
+            "y": 257,
+            "w": 307,
+            "h": 67
+          }
+        },
+        {
+          "label": "Email",
+          "box": {
+            "x": 27,
+            "y": 337,
+            "w": 307,
+            "h": 67
+          }
+        },
+        {
+          "label": "Phone number (optional)",
+          "box": {
+            "x": 27,
+            "y": 418,
+            "w": 307,
+            "h": 67
+          }
+        },
+        {
+          "label": "Password — at least 6 characters",
+          "box": {
+            "x": 27,
+            "y": 498,
+            "w": 307,
+            "h": 67
+          }
+        },
+        {
+          "label": "Terms and privacy consent — tick before signing up",
+          "box": {
+            "x": 27,
+            "y": 579,
+            "w": 307,
+            "h": 59
+          }
+        }
+      ],
+      "dropped": [
+        "Create account",
+        "“Apply as a driver” — switch to the driver form"
+      ],
+      "text": "2 Create your account Passenger account — cars, motos, bicycles & delivery. Full name Email Phone number (optional) Password I agree to the terms of service and to CMT using my personal data as described in the privacy policy. Create account Already have an account? Sign in CMT · Chama Mobility Transport · Every Ride. One Platform. · Chama, Zambia Privacy policy · Terms of service Data saver"
+    },
+    {
+      "name": "p-login",
+      "path": "/login",
+      "file": "p-login.png",
+      "scrollY": 0,
+      "boxes": [
+        {
+          "label": "Email",
+          "box": {
+            "x": 27,
+            "y": 257,
+            "w": 307,
+            "h": 67
+          }
+        },
+        {
+          "label": "Password",
+          "box": {
+            "x": 27,
+            "y": 337,
+            "w": 307,
+            "h": 67
+          }
+        },
+        {
+          "label": "Sign in",
+          "box": {
+            "x": 27,
+            "y": 418,
+            "w": 307,
+            "h": 38
+          }
+        },
+        {
+          "label": "Forgot password? — reset by email code",
+          "box": {
+            "x": 27,
+            "y": 456,
+            "w": 119,
+            "h": 20
+          }
+        },
+        {
+          "label": "Email me a six-digit code — passwordless sign-in",
+          "box": {
+            "x": 162,
+            "y": 456,
+            "w": 172,
+            "h": 20
+          }
+        },
+        {
+          "label": "Create a passenger account",
+          "box": {
+            "x": 86,
+            "y": 494,
+            "w": 211,
+            "h": 37
+          }
+        },
+        {
+          "label": "Apply as a driver",
+          "box": {
+            "x": 155,
+            "y": 515,
+            "w": 119,
+            "h": 16
+          }
+        }
+      ],
+      "dropped": [],
+      "text": "2 Welcome back Sign in to CMT — your role is detected securely from your account. Email Password Sign in Forgot password? Email me a six-digit code New to CMT? Create a passenger account · Apply as a driver CMT · Chama Mobility Transport · Every Ride. One Platform. · Chama, Zambia Privacy policy · Terms of service Data saver: off — tap to change Home Book Activity Wallet Profile"
+    },
+    {
+      "name": "p-book-1",
+      "path": "/?as=passenger",
+      "file": "p-book-1.png",
+      "scrollY": 0,
+      "boxes": [
+        {
+          "label": "Page heading",
+          "box": {
+            "x": 12,
+            "y": 80,
+            "w": 336,
+            "h": 30
+          }
+        },
+        {
+          "label": "“Plan your journey” booking card",
+          "box": {
+            "x": 27,
+            "y": 212,
+            "w": 185,
+            "h": 28
+          }
+        },
+        {
+          "label": "Step 1 — current pickup location",
+          "box": {
+            "x": 27,
+            "y": 455,
+            "w": 307,
+            "h": 491
+          }
+        },
+        {
+          "label": "Selected pickup place and coordinates",
+          "box": {
+            "x": 27,
+            "y": 490,
+            "w": 307,
+            "h": 89
+          }
+        },
+        {
+          "label": "Use my GPS location",
+          "box": {
+            "x": 27,
+            "y": 591,
+            "w": 183,
+            "h": 29
+          }
+        },
+        {
+          "label": "Bottom navigation — Home, Book, Activity, Wallet, Profile",
+          "box": {
+            "x": 0,
+            "y": 589,
+            "w": 360,
+            "h": 51
+          }
+        }
+      ],
+      "dropped": [
+        "Search a pickup place",
+        "Verified pickup shortcuts"
+      ],
+      "text": "2 Book your ride Chama Boma Town Centre local rides · Inter-town routes to Matumbo and Lundazi. Every Ride. One Platform. Plan your journey Chama Boma Operating area: Chama Boma Town Centre, Chama District. Local rides stay within town; Matumbo and Lundazi are separate inter-town destinations in both directions. District wards are not town locations. 1 Current pickup location Current GPS locatio"
+    },
+    {
+      "name": "p-book-2",
+      "path": "/?as=passenger",
+      "file": "p-book-2.png",
+      "scrollY": 918,
+      "boxes": [
+        {
+          "label": "Step 2 — choose destination",
+          "box": {
+            "x": 27,
+            "y": 42,
+            "w": 307,
+            "h": 942
+          }
+        },
+        {
+          "label": "Search destination",
+          "box": {
+            "x": 27,
+            "y": 92,
+            "w": 307,
+            "h": 67
+          }
+        },
+        {
+          "label": "Chama Boma local destinations",
+          "box": {
+            "x": 27,
+            "y": 170,
+            "w": 307,
+            "h": 20
+          }
+        },
+        {
+          "label": "Inter-town route cards (Matumbo, Lundazi)",
+          "box": {
+            "x": 27,
+            "y": 413,
+            "w": 307,
+            "h": 451
+          }
+        }
+      ],
+      "dropped": [
+        "Tap map to drop a pin",
+        "Save destination for next time",
+        "Destination pin readout"
+      ],
+      "text": "2 Book your ride Chama Boma Town Centre local rides · Inter-town routes to Matumbo and Lundazi. Every Ride. One Platform. Plan your journey Chama Boma Operating area: Chama Boma Town Centre, Chama District. Local rides stay within town; Matumbo and Lundazi are separate inter-town destinations in both directions. District wards are not town locations. 1 Current pickup location Current GPS locatio"
+    },
+    {
+      "name": "p-book-3",
+      "path": "/?as=passenger",
+      "file": "p-book-3.png",
+      "scrollY": 1888,
+      "boxes": [
+        {
+          "label": "Step 3 — vehicle selection",
+          "box": {
+            "x": 27,
+            "y": 27,
+            "w": 307,
+            "h": 486
+          }
+        },
+        {
+          "label": "CMT Car",
+          "box": {
+            "x": 27,
+            "y": 90,
+            "w": 307,
+            "h": 94
+          }
+        },
+        {
+          "label": "CMT Moto",
+          "box": {
+            "x": 27,
+            "y": 194,
+            "w": 307,
+            "h": 94
+          }
+        },
+        {
+          "label": "CMT Bicycle",
+          "box": {
+            "x": 27,
+            "y": 298,
+            "w": 307,
+            "h": 94
+          }
+        },
+        {
+          "label": "CMT Delivery — opens the parcel form",
+          "box": {
+            "x": 27,
+            "y": 402,
+            "w": 307,
+            "h": 94
+          }
+        },
+        {
+          "label": "Step 4 — fare estimate",
+          "box": {
+            "x": 27,
+            "y": 526,
+            "w": 307,
+            "h": 194
+          }
+        },
+        {
+          "label": "Payment method",
+          "box": {
+            "x": 27,
+            "y": 577,
+            "w": 307,
+            "h": 64
+          }
+        }
+      ],
+      "dropped": [
+        "Fare box — distance, time and price",
+        "Confirm booking"
+      ],
+      "text": "2 Book your ride Chama Boma Town Centre local rides · Inter-town routes to Matumbo and Lundazi. Every Ride. One Platform. Plan your journey Chama Boma Operating area: Chama Boma Town Centre, Chama District. Local rides stay within town; Matumbo and Lundazi are separate inter-town destinations in both directions. District wards are not town locations. 1 Current pickup location Current GPS locatio"
+    },
+    {
+      "name": "p-map",
+      "path": "/?as=passenger",
+      "file": "p-map.png",
+      "scrollY": 2877,
+      "boxes": [
+        {
+          "label": "Live map — pickup pin, destination pin and nearby drivers",
+          "box": {
+            "x": 12,
+            "y": 248,
+            "w": 336,
+            "h": 617
+          }
+        },
+        {
+          "label": "Set destination on map",
+          "box": {
+            "x": 27,
+            "y": 263,
+            "w": 202,
+            "h": 29
+          }
+        },
+        {
+          "label": "Set pickup on map",
+          "box": {
+            "x": 27,
+            "y": 303,
+            "w": 169,
+            "h": 29
+          }
+        }
+      ],
+      "dropped": [
+        "Map hint — tap the map to place the pin"
+      ],
+      "text": "2 Book your ride Chama Boma Town Centre local rides · Inter-town routes to Matumbo and Lundazi. Every Ride. One Platform. Plan your journey Chama Boma Operating area: Chama Boma Town Centre, Chama District. Local rides stay within town; Matumbo and Lundazi are separate inter-town destinations in both directions. District wards are not town locations. 1 Current pickup location Current GPS locatio"
+    },
+    {
+      "name": "p-ride",
+      "path": "/?as=passenger&scen=ride",
+      "file": "p-ride.png",
+      "scrollY": 3457,
+      "boxes": [
+        {
+          "label": "Active booking reference",
+          "box": {
+            "x": 27,
+            "y": 132,
+            "w": 277,
+            "h": 28
+          }
+        },
+        {
+          "label": "Booking status",
+          "box": {
+            "x": 27,
+            "y": 183,
+            "w": 89,
+            "h": 25
+          }
+        },
+        {
+          "label": "Amount to pay",
+          "box": {
+            "x": 27,
+            "y": 208,
+            "w": 307,
+            "h": 24
+          }
+        },
+        {
+          "label": "Your driver, plate and phone",
+          "box": {
+            "x": 27,
+            "y": 248,
+            "w": 307,
+            "h": 48
+          }
+        }
+      ],
+      "dropped": [
+        "Trip PIN — give it to your driver to start the trip",
+        "Cancel booking"
+      ],
+      "text": "2 Book your ride Chama Boma Town Centre local rides · Inter-town routes to Matumbo and Lundazi. Every Ride. One Platform. Plan your journey Chama Boma Operating area: Chama Boma Town Centre, Chama District. Local rides stay within town; Matumbo and Lundazi are separate inter-town destinations in both directions. District wards are not town locations. 1 Current pickup location Current GPS locatio"
+    },
+    {
+      "name": "p-pay",
+      "path": "/?as=passenger&scen=pay",
+      "file": "p-pay.png",
+      "scrollY": 3513,
+      "boxes": [
+        {
+          "label": "Amount to pay",
+          "box": {
+            "x": 27,
+            "y": -20,
+            "w": 307,
+            "h": 24
+          }
+        },
+        {
+          "label": "“Submit manual payment” box",
+          "box": {
+            "x": 27,
+            "y": 274,
+            "w": 307,
+            "h": 24
+          }
+        },
+        {
+          "label": "Paid with — choose how you paid",
+          "box": {
+            "x": 27,
+            "y": 391,
+            "w": 307,
+            "h": 64
+          }
+        },
+        {
+          "label": "Payment reference (transaction ID)",
+          "box": {
+            "x": 27,
+            "y": 469,
+            "w": 307,
+            "h": 67
+          }
+        },
+        {
+          "label": "Payment proof photo",
+          "box": {
+            "x": 27,
+            "y": 550,
+            "w": 307,
+            "h": 68
+          }
+        },
+        {
+          "label": "Submit for verification",
+          "box": {
+            "x": 27,
+            "y": 631,
+            "w": 307,
+            "h": 38
+          }
+        },
+        {
+          "label": "Rate your driver",
+          "box": {
+            "x": 27,
+            "y": 124,
+            "w": 193,
+            "h": 68
+          }
+        }
+      ],
+      "dropped": [
+        "Latest booking card"
+      ],
+      "text": "2 Book your ride Chama Boma Town Centre local rides · Inter-town routes to Matumbo and Lundazi. Every Ride. One Platform. Plan your journey Chama Boma Operating area: Chama Boma Town Centre, Chama District. Local rides stay within town; Matumbo and Lundazi are separate inter-town destinations in both directions. District wards are not town locations. 1 Current pickup location Current GPS locatio"
+    },
+    {
+      "name": "p-delivery",
+      "path": "/deliveries?as=passenger",
+      "file": "p-delivery.png",
+      "scrollY": 0,
+      "boxes": [
+        {
+          "label": "Page heading",
+          "box": {
+            "x": 12,
+            "y": 80,
+            "w": 336,
+            "h": 30
+          }
+        },
+        {
+          "label": "Parcel details card",
+          "box": {
+            "x": 27,
+            "y": 191,
+            "w": 307,
+            "h": 28
+          }
+        },
+        {
+          "label": "Collection place search",
+          "box": {
+            "x": 27,
+            "y": 232,
+            "w": 307,
+            "h": 67
+          }
+        },
+        {
+          "label": "Destination place search",
+          "box": {
+            "x": 27,
+            "y": 524,
+            "w": 307,
+            "h": 67
+          }
+        }
+      ],
+      "dropped": [
+        "Parcel description",
+        "Recipient name",
+        "Recipient phone",
+        "Parcel category and size",
+        "Courier vehicle",
+        "Parcel photograph"
+      ],
+      "text": "2 CMT Delivery Book a motorcycle or bicycle courier for parcels and goods in Chama. Parcel details Collection place Collection point GPS accuracy ±25 m Use my GPS location Set collection on map Destination place Destination Set destination on map Parcel description Recipient name Recipient phone Approximate weight (optional) Parcel category General goods Documents Food Fragile Large / bulky Pa"
+    },
+    {
+      "name": "p-delivery-pay",
+      "path": "/deliveries?as=passenger",
+      "file": "p-delivery-pay.png",
+      "scrollY": 1958,
+      "boxes": [
+        {
+          "label": "Delivery price box",
+          "box": {
+            "x": 27,
+            "y": 237,
+            "w": 307,
+            "h": 56
+          }
+        },
+        {
+          "label": "Payment method",
+          "box": {
+            "x": 27,
+            "y": 370,
+            "w": 307,
+            "h": 64
+          }
+        },
+        {
+          "label": "Payment reference",
+          "box": {
+            "x": 27,
+            "y": 448,
+            "w": 307,
+            "h": 67
+          }
+        },
+        {
+          "label": "Payment proof photo",
+          "box": {
+            "x": 27,
+            "y": 529,
+            "w": 307,
+            "h": 88
+          }
+        }
+      ],
+      "dropped": [
+        "Payment stays pending until CMT verifies it",
+        "Book delivery"
+      ],
+      "text": "2 CMT Delivery Book a motorcycle or bicycle courier for parcels and goods in Chama. Parcel details Collection place Collection point GPS accuracy ±25 m Use my GPS location Set collection on map Destination place Destination Set destination on map Parcel description Recipient name Recipient phone Approximate weight (optional) Parcel category General goods Documents Food Fragile Large / bulky Pa"
+    },
+    {
+      "name": "p-delivery-list",
+      "path": "/deliveries?as=passenger",
+      "file": "p-delivery-list.png",
+      "scrollY": 2543,
+      "boxes": [
+        {
+          "label": "Your deliveries list",
+          "box": {
+            "x": 12,
+            "y": 136,
+            "w": 336,
+            "h": 28
+          }
+        },
+        {
+          "label": "Delivery reference",
+          "box": {
+            "x": 30,
+            "y": 193,
+            "w": 92,
+            "h": 19
+          }
+        },
+        {
+          "label": "Status badge",
+          "box": {
+            "x": 257,
+            "y": 191,
+            "w": 77,
+            "h": 25
+          }
+        },
+        {
+          "label": "Collection → destination",
+          "box": {
+            "x": 30,
+            "y": 244,
+            "w": 304,
+            "h": 48
+          }
+        },
+        {
+          "label": "Recipient and delivery PIN",
+          "box": {
+            "x": 30,
+            "y": 299,
+            "w": 304,
+            "h": 77
+          }
+        },
+        {
+          "label": "Price and payment status",
+          "box": {
+            "x": 30,
+            "y": 383,
+            "w": 304,
+            "h": 27
+          }
+        },
+        {
+          "label": "Courier name and phone",
+          "box": {
+            "x": 30,
+            "y": 417,
+            "w": 304,
+            "h": 48
+          }
+        }
+      ],
+      "dropped": [],
+      "text": "2 CMT Delivery Book a motorcycle or bicycle courier for parcels and goods in Chama. Parcel details Collection place Collection point GPS accuracy ±25 m Use my GPS location Set collection on map Destination place Destination Set destination on map Parcel description Recipient name Recipient phone Approximate weight (optional) Parcel category General goods Documents Food Fragile Large / bulky Pa"
+    },
+    {
+      "name": "p-wallet",
+      "path": "/wallet?as=passenger",
+      "file": "p-wallet.png",
+      "scrollY": 0,
+      "boxes": [
+        {
+          "label": "Wallet balance",
+          "box": {
+            "x": 12,
+            "y": 126,
+            "w": 164,
+            "h": 94
+          }
+        },
+        {
+          "label": "Approved manual payments",
+          "box": {
+            "x": 184,
+            "y": 126,
+            "w": 164,
+            "h": 94
+          }
+        },
+        {
+          "label": "Manual wallet top-up card",
+          "box": {
+            "x": 27,
+            "y": 257,
+            "w": 307,
+            "h": 28
+          }
+        },
+        {
+          "label": "Amount (ZMW)",
+          "box": {
+            "x": 27,
+            "y": 375,
+            "w": 307,
+            "h": 67
+          }
+        },
+        {
+          "label": "Payment method",
+          "box": {
+            "x": 27,
+            "y": 455,
+            "w": 307,
+            "h": 64
+          }
+        },
+        {
+          "label": "Payment reference",
+          "box": {
+            "x": 27,
+            "y": 533,
+            "w": 307,
+            "h": 67
+          }
+        },
+        {
+          "label": "Payment proof photo",
+          "box": {
+            "x": 27,
+            "y": 614,
+            "w": 307,
+            "h": 68
+          }
+        }
+      ],
+      "dropped": [
+        "Submit top-up for verification"
+      ],
+      "text": "2 Wallet & payments CMT wallet balance K 245.50 Approved manual payments K 565.00 Manual wallet top-up Pay using the administrator-provided instructions, then submit the reference. Approval is manual and audited. Amount (ZMW) Payment method cash mtn momo airtel money zamtel money bank transfer Payment reference Payment proof photo Submit top-up for verification Payment records REF TYPE AMOUNT ME"
+    },
+    {
+      "name": "p-history",
+      "path": "/history?as=passenger",
+      "file": "p-history.png",
+      "scrollY": 0,
+      "boxes": [
+        {
+          "label": "Page heading",
+          "box": {
+            "x": 12,
+            "y": 80,
+            "w": 336,
+            "h": 30
+          }
+        },
+        {
+          "label": "Ref — booking reference",
+          "box": {
+            "x": 13,
+            "y": 121,
+            "w": 99,
+            "h": 35
+          }
+        },
+        {
+          "label": "Service — car, moto or bicycle",
+          "box": {
+            "x": 112,
+            "y": 121,
+            "w": 92,
+            "h": 35
+          }
+        },
+        {
+          "label": "Route — where you went",
+          "box": {
+            "x": 204,
+            "y": 121,
+            "w": 211,
+            "h": 35
+          }
+        },
+        {
+          "label": "Your newest trip — swipe the table sideways for more columns",
+          "box": {
+            "x": 13,
+            "y": 157,
+            "w": 944,
+            "h": 43
+          }
+        }
+      ],
+      "dropped": [
+        "Charge",
+        "Status"
+      ],
+      "text": "2 Ride history REF SERVICE ROUTE CHARGE STATUS PAYMENT DATE CMT-8104 car Chama District Hospital K 85.00 Completed approved 12/28/2026, 1:56:42 AM CMT-8055 moto Chama Market K 40.00 Completed 12/27/2026, 2:46:42 AM CMT-7981 car Lundazi Boma K 350.00 Completed 12/26/2026, 3:06:42 AM CMT-7890 car Riverside stand K 15.00 Cancelled 12/25/2026, 12:06:42 PM CMT · Chama Mobility Transport · Every Rid"
+    },
+    {
+      "name": "p-notifications",
+      "path": "/notifications?as=passenger",
+      "file": "p-notifications.png",
+      "scrollY": 0,
+      "boxes": [
+        {
+          "label": "Page heading",
+          "box": {
+            "x": 12,
+            "y": 80,
+            "w": 336,
+            "h": 30
+          }
+        },
+        {
+          "label": "Push notifications card",
+          "box": {
+            "x": 12,
+            "y": 120,
+            "w": 336,
+            "h": 238
+          }
+        },
+        {
+          "label": "Notification title",
+          "box": {
+            "x": 30,
+            "y": 395,
+            "w": 160,
+            "h": 19
+          }
+        },
+        {
+          "label": "Notification body",
+          "box": {
+            "x": 30,
+            "y": 423,
+            "w": 304,
+            "h": 48
+          }
+        },
+        {
+          "label": "Mark read",
+          "box": {
+            "x": 200,
+            "y": 479,
+            "w": 68,
+            "h": 20
+          }
+        }
+      ],
+      "dropped": [
+        "Load older notifications"
+      ],
+      "text": "2 Notifications Push notifications Allow CMT booking, driver and payment alerts on this device. Permission is currently blocked in this browser — allow CMT notifications in your browser site settings, then tap Enable push again. Enable push Driver on the way Chanda Mwale (CMX 8421) accepted booking CMT-8421. Tracking is live. 12/29/2026, 2:16:45 AMMark read Payment verified Your MTN MoMo paym"
+    },
+    {
+      "name": "p-support",
+      "path": "/support?as=passenger",
+      "file": "p-support.png",
+      "scrollY": 0,
+      "boxes": [
+        {
+          "label": "Page heading",
+          "box": {
+            "x": 12,
+            "y": 80,
+            "w": 336,
+            "h": 30
+          }
+        },
+        {
+          "label": "Request type — support or complaint",
+          "box": {
+            "x": 27,
+            "y": 135,
+            "w": 307,
+            "h": 64
+          }
+        },
+        {
+          "label": "Subject",
+          "box": {
+            "x": 27,
+            "y": 213,
+            "w": 307,
+            "h": 67
+          }
+        },
+        {
+          "label": "Message",
+          "box": {
+            "x": 27,
+            "y": 293,
+            "w": 307,
+            "h": 126
+          }
+        },
+        {
+          "label": "Submit ticket",
+          "box": {
+            "x": 27,
+            "y": 433,
+            "w": 307,
+            "h": 38
+          }
+        },
+        {
+          "label": "Urgent help card",
+          "box": {
+            "x": 27,
+            "y": 520,
+            "w": 307,
+            "h": 24
+          }
+        }
+      ],
+      "dropped": [],
+      "text": "2 Support Request type Support request Complaint Subject Message Submit ticket Need urgent help? For an emergency, contact the local emergency services first. CMT support can then investigate the trip or delivery. CMT · Chama Mobility Transport · Every Ride. One Platform. · Chama, Zambia Privacy policy · Terms of service Data saver: off — tap to change Home Book Activity Wallet Profile"
+    },
+    {
+      "name": "p-account",
+      "path": "/account?as=passenger",
+      "file": "p-account.png",
+      "scrollY": 0,
+      "boxes": [
+        {
+          "label": "Page heading",
+          "box": {
+            "x": 12,
+            "y": 80,
+            "w": 336,
+            "h": 30
+          }
+        },
+        {
+          "label": "Email verification status",
+          "box": {
+            "x": 12,
+            "y": 120,
+            "w": 336,
+            "h": 45
+          }
+        },
+        {
+          "label": "Quick links to your pages",
+          "box": {
+            "x": 27,
+            "y": 190,
+            "w": 307,
+            "h": 28
+          }
+        },
+        {
+          "label": "Full name",
+          "box": {
+            "x": 27,
+            "y": 347,
+            "w": 307,
+            "h": 67
+          }
+        },
+        {
+          "label": "Phone",
+          "box": {
+            "x": 27,
+            "y": 427,
+            "w": 307,
+            "h": 67
+          }
+        },
+        {
+          "label": "Email (read only)",
+          "box": {
+            "x": 27,
+            "y": 508,
+            "w": 307,
+            "h": 67
+          }
+        },
+        {
+          "label": "Profile photograph",
+          "box": {
+            "x": 27,
+            "y": 588,
+            "w": 307,
+            "h": 69
+          }
+        }
+      ],
+      "dropped": [
+        "Save changes",
+        "Delete account"
+      ],
+      "text": "2 Account Your CMT email is verified. Quick links Notifications Support My trips Deliveries Wallet & payments Full name Phone Email Profile photograph Save changes Your data Deleting your account blocks it and signs you out. CMT keeps trip and payment records as explained in the privacy policy. To get a copy of your data, or to have it erased, contact Support. Delete account CMT · Chama Mobilit"
+    },
+    {
+      "name": "d-dashboard",
+      "path": "/driver?as=driver",
+      "file": "d-dashboard.png",
+      "scrollY": 0,
+      "boxes": [
+        {
+          "label": "Driver dashboard heading",
+          "box": {
+            "x": 12,
+            "y": 80,
+            "w": 244,
+            "h": 30
+          }
+        },
+        {
+          "label": "Verification status badge",
+          "box": {
+            "x": 270,
+            "y": 80,
+            "w": 78,
+            "h": 25
+          }
+        },
+        {
+          "label": "Availability — go online / go offline",
+          "box": {
+            "x": 12,
+            "y": 171,
+            "w": 164,
+            "h": 140
+          }
+        },
+        {
+          "label": "Today's gross earnings",
+          "box": {
+            "x": 184,
+            "y": 171,
+            "w": 164,
+            "h": 140
+          }
+        },
+        {
+          "label": "Your rating",
+          "box": {
+            "x": 12,
+            "y": 320,
+            "w": 164,
+            "h": 125
+          }
+        },
+        {
+          "label": "Live location sharing",
+          "box": {
+            "x": 184,
+            "y": 320,
+            "w": 164,
+            "h": 125
+          }
+        },
+        {
+          "label": "Incoming requests",
+          "box": {
+            "x": 12,
+            "y": 468,
+            "w": 336,
+            "h": 28
+          }
+        }
+      ],
+      "dropped": [
+        "Current trip"
+      ],
+      "text": "1 Driver dashboard Welcome, Chanda Mwale · car Approved Availability Online Go offline Today's gross K 120.00 4 completed jobs Rating 4.9 132 ratings Live location Sharing Only while online Incoming requests 2 CMT-5120 · car Requested -11.21510, 33.15720 Chama District Hospital 2.4 km · K 78.00 · Passenger: Blessings Phiri · +260 966 340 118 Accept request Reject CMT-5117 · car Requested -11.2"
+    },
+    {
+      "name": "d-requests",
+      "path": "/driver/requests?as=driver",
+      "file": "d-requests.png",
+      "scrollY": 0,
+      "boxes": [
+        {
+          "label": "Page heading",
+          "box": {
+            "x": 12,
+            "y": 80,
+            "w": 336,
+            "h": 30
+          }
+        },
+        {
+          "label": "Request card — reference and status",
+          "box": {
+            "x": 30,
+            "y": 191,
+            "w": 304,
+            "h": 25
+          }
+        },
+        {
+          "label": "Pickup → destination",
+          "box": {
+            "x": 30,
+            "y": 226,
+            "w": 304,
+            "h": 47
+          }
+        },
+        {
+          "label": "Distance, fare and passenger",
+          "box": {
+            "x": 30,
+            "y": 284,
+            "w": 304,
+            "h": 42
+          }
+        },
+        {
+          "label": "Accept request",
+          "box": {
+            "x": 30,
+            "y": 396,
+            "w": 172,
+            "h": 38
+          }
+        },
+        {
+          "label": "Reject — the ride stays available to others",
+          "box": {
+            "x": 212,
+            "y": 396,
+            "w": 103,
+            "h": 38
+          }
+        }
+      ],
+      "dropped": [],
+      "text": "1 Requests New work near you. Accept to start; rejected rides stay available to other drivers. CMT-5120 · car Requested -11.21510, 33.15720 Chama District Hospital 2.4 km · K 78.00 · Passenger: Blessings Phiri · +260 966 340 118 Waiting request in your area · about 0.0 km by road to the pickup. Accept request Reject CMT-5117 · car Requested -11.21480, 33.15690 Chama Market 1.1 km · K 45.00 ·"
+    },
+    {
+      "name": "d-trip-accepted",
+      "path": "/driver?as=driver&scen=accepted",
+      "file": "d-trip-accepted.png",
+      "scrollY": 916,
+      "boxes": [
+        {
+          "label": "Accepted job — reference and status",
+          "box": {
+            "x": 30,
+            "y": 104,
+            "w": 304,
+            "h": 25
+          }
+        },
+        {
+          "label": "Pickup → destination",
+          "box": {
+            "x": 30,
+            "y": 139,
+            "w": 304,
+            "h": 47
+          }
+        },
+        {
+          "label": "Navigate to pickup",
+          "box": {
+            "x": 30,
+            "y": 310,
+            "w": 172,
+            "h": 30
+          }
+        },
+        {
+          "label": "Mark approaching",
+          "box": {
+            "x": 30,
+            "y": 339,
+            "w": 173,
+            "h": 38
+          }
+        },
+        {
+          "label": "Mark arrived",
+          "box": {
+            "x": 30,
+            "y": 388,
+            "w": 132,
+            "h": 38
+          }
+        }
+      ],
+      "dropped": [],
+      "text": "1 Driver dashboard Welcome, Chanda Mwale · car Approved Availability Online Go offline Today's gross K 250.00 5 completed jobs Rating 4.9 132 ratings Live location Sharing Only while online Incoming requests 2 CMT-5120 · car Requested -11.21510, 33.15720 Chama District Hospital 2.4 km · K 78.00 · Passenger: Blessings Phiri · +260 966 340 118 Accept request Reject CMT-5117 · car Requested -11.2"
+    },
+    {
+      "name": "d-trip-pickup",
+      "path": "/driver?as=driver&scen=pickup",
+      "file": "d-trip-pickup.png",
+      "scrollY": 916,
+      "boxes": [
+        {
+          "label": "Arrived at pickup — job card",
+          "box": {
+            "x": 30,
+            "y": 104,
+            "w": 304,
+            "h": 25
+          }
+        },
+        {
+          "label": "Waiting fee note",
+          "box": {
+            "x": 30,
+            "y": 313,
+            "w": 304,
+            "h": 42
+          }
+        },
+        {
+          "label": "Passenger trip PIN field",
+          "box": {
+            "x": 30,
+            "y": 369,
+            "w": 304,
+            "h": 67
+          }
+        },
+        {
+          "label": "Verify PIN & start trip",
+          "box": {
+            "x": 30,
+            "y": 445,
+            "w": 201,
+            "h": 38
+          }
+        }
+      ],
+      "dropped": [],
+      "text": "1 Driver dashboard Welcome, Chanda Mwale · car Approved Availability Online Go offline Today's gross K 250.00 5 completed jobs Rating 4.9 132 ratings Live location Sharing Only while online Incoming requests 2 CMT-5120 · car Requested -11.21510, 33.15720 Chama District Hospital 2.4 km · K 78.00 · Passenger: Blessings Phiri · +260 966 340 118 Accept request Reject CMT-5117 · car Requested -11.2"
+    },
+    {
+      "name": "d-trip-progress",
+      "path": "/driver?as=driver",
+      "file": "d-trip-progress.png",
+      "scrollY": 916,
+      "boxes": [
+        {
+          "label": "Trip in progress — job card",
+          "box": {
+            "x": 30,
+            "y": 104,
+            "w": 304,
+            "h": 25
+          }
+        },
+        {
+          "label": "What the passenger owes",
+          "box": {
+            "x": 30,
+            "y": 283,
+            "w": 304,
+            "h": 24
+          }
+        },
+        {
+          "label": "Navigate to destination",
+          "box": {
+            "x": 30,
+            "y": 253,
+            "w": 205,
+            "h": 30
+          }
+        },
+        {
+          "label": "Complete trip",
+          "box": {
+            "x": 30,
+            "y": 323,
+            "w": 139,
+            "h": 38
+          }
+        }
+      ],
+      "dropped": [],
+      "text": "1 Driver dashboard Welcome, Chanda Mwale · car Approved Availability Online Go offline Today's gross K 120.00 4 completed jobs Rating 4.9 132 ratings Live location Sharing Only while online Incoming requests 2 CMT-5120 · car Requested -11.21510, 33.15720 Chama District Hospital 2.4 km · K 78.00 · Passenger: Blessings Phiri · +260 966 340 118 Accept request Reject CMT-5117 · car Requested -11.2"
+    },
+    {
+      "name": "d-deliveries",
+      "path": "/driver/deliveries?as=driver&scen=courier",
+      "file": "d-deliveries.png",
+      "scrollY": 0,
+      "boxes": [
+        {
+          "label": "Page heading",
+          "box": {
+            "x": 12,
+            "y": 80,
+            "w": 336,
+            "h": 30
+          }
+        },
+        {
+          "label": "Parcel collected — ready to move",
+          "box": {
+            "x": 12,
+            "y": 120,
+            "w": 336,
+            "h": 218
+          }
+        },
+        {
+          "label": "Start transit",
+          "box": {
+            "x": 30,
+            "y": 286,
+            "w": 128,
+            "h": 38
+          }
+        },
+        {
+          "label": "In transit — deliver to the recipient",
+          "box": {
+            "x": 12,
+            "y": 359,
+            "w": 336,
+            "h": 295
+          }
+        },
+        {
+          "label": "Recipient delivery PIN field",
+          "box": {
+            "x": 30,
+            "y": 524,
+            "w": 304,
+            "h": 67
+          }
+        },
+        {
+          "label": "Verify PIN & deliver",
+          "box": {
+            "x": 30,
+            "y": 601,
+            "w": 185,
+            "h": 38
+          }
+        },
+        {
+          "label": "Navigate to destination",
+          "box": {
+            "x": 30,
+            "y": 256,
+            "w": 205,
+            "h": 30
+          }
+        }
+      ],
+      "dropped": [],
+      "text": "Delivery jobs CMD-3128 Parcel Collected · Laboratory · K 75.00 Collection: map pin → Destination: Chama District Hospital Navigate to destination Start transit CMD-3120 In Transit · Reception desk · K 85.00 Collection: map pin → Destination: Chama District Hospital Navigate to destination Recipient delivery PIN Verify PIN & deliver CMD-3099 Delivered · Stand 14 · K 95.00 Collection: map pi"
+    },
+    {
+      "name": "d-delivery-accept",
+      "path": "/driver/deliveries?as=driver&scen=courier",
+      "file": "d-delivery-accept.png",
+      "scrollY": 926,
+      "boxes": [
+        {
+          "label": "New delivery job",
+          "box": {
+            "x": 12,
+            "y": 88,
+            "w": 336,
+            "h": 189
+          }
+        },
+        {
+          "label": "Accept delivery",
+          "box": {
+            "x": 30,
+            "y": 224,
+            "w": 152,
+            "h": 38
+          }
+        }
+      ],
+      "dropped": [
+        "Collection → destination"
+      ],
+      "text": "Delivery jobs CMD-3128 Parcel Collected · Laboratory · K 75.00 Collection: map pin → Destination: Chama District Hospital Navigate to destination Start transit CMD-3120 In Transit · Reception desk · K 85.00 Collection: map pin → Destination: Chama District Hospital Navigate to destination Recipient delivery PIN Verify PIN & deliver CMD-3099 Delivered · Stand 14 · K 95.00 Collection: map pi"
+    },
+    {
+      "name": "d-earnings",
+      "path": "/driver/earnings?as=driver",
+      "file": "d-earnings.png",
+      "scrollY": 0,
+      "boxes": [
+        {
+          "label": "Page heading",
+          "box": {
+            "x": 12,
+            "y": 80,
+            "w": 336,
+            "h": 30
+          }
+        },
+        {
+          "label": "Report period",
+          "box": {
+            "x": 12,
+            "y": 125,
+            "w": 218,
+            "h": 16
+          }
+        },
+        {
+          "label": "Gross earnings",
+          "box": {
+            "x": 12,
+            "y": 160,
+            "w": 164,
+            "h": 75
+          }
+        },
+        {
+          "label": "CMT commission",
+          "box": {
+            "x": 184,
+            "y": 160,
+            "w": 164,
+            "h": 75
+          }
+        },
+        {
+          "label": "Net earnings",
+          "box": {
+            "x": 12,
+            "y": 244,
+            "w": 164,
+            "h": 75
+          }
+        },
+        {
+          "label": "Your balance breakdown",
+          "box": {
+            "x": 27,
+            "y": 356,
+            "w": 307,
+            "h": 28
+          }
+        }
+      ],
+      "dropped": [
+        "Available to withdraw",
+        "Request withdrawal card",
+        "Amount (ZMW)",
+        "Submit withdrawal"
+      ],
+      "text": "1 Earnings Report period All time Last 24 hours Last 7 days Last 30 days Gross earnings (all) K 355.00 CMT commission (all) K 71.00 Net earnings (all) K 284.00 You owe CMT K 436.00 Your balance You keep the cash passengers pay you, so CMT's commission on cash jobs comes off this balance. Other payments are added once CMT has confirmed them. Confirmed non-cash earnings: K 68.00 Commission and fe"
+    },
+    {
+      "name": "d-account",
+      "path": "/account?as=driver",
+      "file": "d-account.png",
+      "scrollY": 0,
+      "boxes": [
+        {
+          "label": "Page heading",
+          "box": {
+            "x": 12,
+            "y": 80,
+            "w": 336,
+            "h": 30
+          }
+        },
+        {
+          "label": "Quick links to driver pages",
+          "box": {
+            "x": 27,
+            "y": 190,
+            "w": 307,
+            "h": 28
+          }
+        },
+        {
+          "label": "Driver details card",
+          "box": {
+            "x": 27,
+            "y": 347,
+            "w": 142,
+            "h": 28
+          }
+        },
+        {
+          "label": "Verification status",
+          "box": {
+            "x": 255,
+            "y": 347,
+            "w": 78,
+            "h": 25
+          }
+        },
+        {
+          "label": "Phone",
+          "box": {
+            "x": 27,
+            "y": 387,
+            "w": 307,
+            "h": 67
+          }
+        },
+        {
+          "label": "Emergency contact",
+          "box": {
+            "x": 27,
+            "y": 468,
+            "w": 307,
+            "h": 67
+          }
+        },
+        {
+          "label": "Payout method",
+          "box": {
+            "x": 27,
+            "y": 548,
+            "w": 307,
+            "h": 64
+          }
+        },
+        {
+          "label": "Payout account",
+          "box": {
+            "x": 27,
+            "y": 626,
+            "w": 307,
+            "h": 67
+          }
+        }
+      ],
+      "dropped": [
+        "Save driver details",
+        "Name, ID, licence and vehicle (verified by CMT)"
+      ],
+      "text": "1 Account Your CMT email is verified. Quick links Notifications Support Requests Trips Deliveries Earnings Driver details Approved Phone Emergency contact Payout method MTN Mobile Money Airtel Money Zamtel Money Bank transfer Payout account Save driver details Name: Chanda Mwale National ID: 145903/11/1 Licence: DL-0041821 Vehicle: CMX 8421 (car) CMT checked these when reviewing your applicat"
+    },
+    {
+      "name": "d-register",
+      "path": "/driver-register",
+      "file": "d-register.png",
+      "scrollY": 0,
+      "boxes": [
+        {
+          "label": "Page heading",
+          "box": {
+            "x": 27,
+            "y": 158,
+            "w": 307,
+            "h": 32
+          }
+        },
+        {
+          "label": "Full name",
+          "box": {
+            "x": 27,
+            "y": 278,
+            "w": 307,
+            "h": 67
+          }
+        },
+        {
+          "label": "Email",
+          "box": {
+            "x": 27,
+            "y": 358,
+            "w": 307,
+            "h": 67
+          }
+        },
+        {
+          "label": "Phone",
+          "box": {
+            "x": 27,
+            "y": 439,
+            "w": 307,
+            "h": 67
+          }
+        },
+        {
+          "label": "National ID number",
+          "box": {
+            "x": 27,
+            "y": 600,
+            "w": 307,
+            "h": 67
+          }
+        }
+      ],
+      "dropped": [
+        "Driving licence number",
+        "Vehicle category",
+        "Vehicle registration (plate)",
+        "Payment method",
+        "Emergency contact",
+        "Profile, vehicle and licence photos",
+        "Consent — identity check and live location",
+        "Submit application"
+      ],
+      "text": "2 Driver application Your photos and documents are stored securely. A CMT administrator verifies them before you can accept paid trips. Full name Email Phone Password National ID number Driving licence number Vehicle category Car / taxi Motorbike Bicycle Delivery courier Vehicle make Vehicle model Vehicle registration (plate) Insurance number (where applicable) Payment method MTN Mobile Money Ai"
+    }
+  ]
+}

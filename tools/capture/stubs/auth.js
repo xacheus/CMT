@@ -14,17 +14,27 @@ function roleFromUrl() {
   }
 }
 
-export const UIDS = { passenger: "u_pass", driver: "u_drv", admin: "u_admin", visitor: null };
+export const UIDS = { passenger: "u_pass", driver: "u_drv", courier: "u9", admin: "u_admin", visitor: null };
 const EMAILS = {
   u_pass: "mwansa.bwalya@example.com",
   u_drv: "chanda.mwale@example.com",
+  u9: "michael.tembo@example.com",
   u_admin: "admin@cmtchama.org",
 };
+
+/** `?scen=courier` signs in as the delivery courier (u9) so the courier job
+ *  screens can be captured with real seeded parcels. */
+function uidFor(role) {
+  try {
+    if (role === "driver" && new URLSearchParams(window.location.search).get("scen") === "courier") return UIDS.courier;
+  } catch { /* fall through */ }
+  return UIDS[role];
+}
 
 function fakeUser() {
   const role = roleFromUrl();
   if (role === "visitor") return null;
-  const uid = UIDS[role];
+  const uid = uidFor(role);
   return {
     uid,
     email: EMAILS[uid],
