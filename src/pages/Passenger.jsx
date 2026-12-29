@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { addDoc, collection, doc, getDocs, limit, query, serverTimestamp, setDoc, startAfter, updateDoc, where } from "firebase/firestore";
 import { useLocation, useNavigate } from "react-router-dom";
 import { db } from "../lib/firestore";
@@ -9,6 +9,9 @@ import { cancelRide, createRide, genRef, submitRidePayment } from "../lib/trips"
 import MapView from "../components/MapView";
 import PlaceSearch from "../components/PlaceSearch";
 import { calculateRoute, ROUTE_UNAVAILABLE_MESSAGE } from "../lib/maps";
+import { locationState, trackingMessage } from "../lib/liveTracking";
+import useNow from "../lib/useNow";
+import { dispatchBooking, dispatchMessage } from "../lib/dispatch";
 import { CategoryIcon, Empty, ErrorBox, SuccessBox, Spinner, Badge, statusTone, fmtDate, DataTable } from "../components/ui";
 import { uploadToCloudinary, FOLDERS } from "../lib/cloudinary";
 import { MapPin, Navigation, X, Star, CreditCard, History, Wallet, LifeBuoy, Bell, Save, Phone, LocateFixed, BadgeCheck, ArrowRightLeft, Route as RouteIcon, AlertTriangle } from "lucide-react";
@@ -144,6 +147,36 @@ export default function PassengerHome() {
   const walletBalance = walletRequest.data?.balance || 0;
   const tripPin = pinRequest.data?.pin || booking?.pin || "";
   const trackedDriver = trackedDriverRequest.data;
+  // A fix is only called live while it is genuinely recent; an old one is
+  // labelled as the last known position and drawn as a stale marker.
+  // The clock keeps the label honest even when no new snapshot arrives.
+  const clock = useNow(30_000, Boolean(trackedDriver));
+  const driverFix = useMemo(() => locationState(trackedDriver, { now: clock }), [trackedDriver, clock]);
+  const [approach, setApproach] = useState(null);
+  const approachRef = useRef({ key: "", at: 0 });
+  const [dispatchState, setDispatchState] = useState({ bookingId: "", dispatched: null, message: "", busy: false });
+  // Road ETA of the assigned driver to the pickup. Only a real routing answer
+  // is shown — CMT never estimates arrival from a straight line.
+  useEffect(() => {
+    if (!activeBooking?.driverId || !driverFix.hasFix || !["accepted", "arriving_at_pickup", "arrived_at_pickup"].includes(activeBooking.status)) {
+      setApproach(null);
+      return undefined;
+    }
+    const key = `${driverFix.lat.toFixed(3)},${driverFix.lng.toFixed(3)}`;
+    const now = Date.now();
+    if (approachRef.current.key === key && now - approachRef.current.at < 45000) return undefined;
+    approachRef.current = { key, at: now };
+    let cancelled = false;
+    calculateRoute({ lat: driverFix.lat, lng: driverFix.lng }, activeBooking.pickup, { category: activeBooking.category })
+      .then((route) => {
+        if (cancelled) return;
+        setApproach(route && !route.routeUnavailable && Number.isFinite(Number(route.distanceKm))
+          ? { distanceKm: route.distanceKm, minutes: route.durationMinutes, points: route.points || [], source: route.source, calculatedAt: route.calculatedAt }
+          : null);
+      })
+      .catch(() => { if (!cancelled) setApproach(null); });
+    return () => { cancelled = true; };
+  }, [driverFix.hasFix, driverFix.lat, driverFix.lng, activeBooking?.id, activeBooking?.status, activeBooking?.driverId]);
   const bookingError = directoryRequest.error || paymentRequest.error || userBookings.error || lockRequest.error || walletRequest.error;
   const bookingLoading = directoryRequest.loading || paymentRequest.loading || userBookings.loading || lockRequest.loading || walletRequest.loading;
   const dataError = bookingError || driverLocations.error || savedAddresses.error || pinRequest.error;
@@ -174,7 +207,10 @@ export default function PassengerHome() {
           promotion: fare.promotionLabel, pricingRuleId: fare.pricingRuleId, routeSource: routeInfo.source,
         },
       });
-      setInfo(`Booking ${ride.ref} confirmed at ${fmtZMW(fare.amount)}. Your trip PIN is ${ride.pin} — share it with your driver on arrival. ${driverUnavailable ? "No approved driver is online right now; your request will wait until one accepts." : "Waiting for a CMT driver to accept."}`);
+      setInfo(`Booking ${ride.ref} confirmed at ${fmtZMW(fare.amount)}. Your trip PIN is ${ride.pin} — share it with your driver on arrival.`);
+      // Dispatch happens after the booking exists (the rules require that) and
+      // never blocks the confirmation itself.
+      runDispatch({ id: ride.id, pickup, category: cat }).catch(() => {});
       setDest(null); setDestName("");
       await notify(user.uid, "Booking confirmed", `Ref ${ride.ref} — ${fmtZMW(ride.total)}. Waiting for a driver.`).catch((error) => setErr(`Booking was created, but the notification could not be sent: ${userMessage(error)}`));
     } catch (e) {
@@ -192,6 +228,24 @@ export default function PassengerHome() {
       const charged = await cancelRide(db, { user, bookingId: activeBooking.id, expectedFee: fee });
       setInfo(charged > 0 ? `Booking cancelled. A cancellation fee of ${fmtZMW(charged)} will be added to your next ride.` : "Booking cancelled.");
     } catch (e) { setErr(userMessage(e)); }
+  };
+  /** Send (or re-send) the waiting booking to eligible nearby drivers. */
+  const runDispatch = async (ride) => {
+    if (!ride?.id || !ride?.pickup || !user) return;
+    setDispatchState((current) => ({ ...current, bookingId: ride.id, busy: true }));
+    try {
+      const snap = await getDocs(query(collection(db, "driver_locations"), where("isOnline", "==", true), limit(40)));
+      const locations = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const result = await dispatchBooking(db, {
+        bookingId: ride.id, passengerId: user.uid, pickup: ride.pickup, category: ride.category, locations,
+      });
+      setDispatchState({
+        bookingId: ride.id, dispatched: result.dispatched, busy: false,
+        message: dispatchMessage({ dispatched: result.dispatched, radiusKm: result.radiusKm }),
+      });
+    } catch (error) {
+      setDispatchState({ bookingId: ride.id, dispatched: null, busy: false, message: userMessage(error) });
+    }
   };
   const saveAddress = async () => {
     if (!dest || !destName.trim()) return setErr("Enter a destination name and map location first.");
@@ -330,10 +384,30 @@ export default function PassengerHome() {
       </div>
       <div className="card map-card"><div className="row"><button type="button" className="btn ghost sm" onClick={() => setMapTarget("destination")} aria-pressed={mapTarget === "destination"}><Navigation size={14} /> Set destination on map</button><button type="button" className="btn ghost sm" onClick={() => setMapTarget("pickup")} aria-pressed={mapTarget === "pickup"}><MapPin size={14} /> Set pickup on map</button></div>
         <MapView center={pickup || CHAMA}
-          markers={[{ ...(pickup || CHAMA), label: `Pickup: ${pickupName || "Chama Boma"}` }, ...(dest ? [{ ...dest, label: `Destination: ${destName || "Selected pin"}` }] : []), ...(trackedDriver?.lat != null ? [{ lat: trackedDriver.lat, lng: trackedDriver.lng, label: "Your driver" }] : []), ...drivers.map((d) => ({ lat: d.lat, lng: d.lng, label: "Available driver" }))]}
-          route={routeInfo?.points?.length > 1 ? routeInfo.points : null}
+          markers={[
+            { ...(pickup || CHAMA), kind: "pickup", id: "pickup", label: `Pickup: ${pickupName || "Chama Boma"}` },
+            ...(dest ? [{ ...dest, kind: "destination", id: "destination", label: `Destination: ${destName || "Selected pin"}` }] : []),
+            ...(driverFix.hasFix ? [{ id: "driver", kind: "driver", lat: driverFix.lat, lng: driverFix.lng, stale: !driverFix.live, label: `Your driver — ${driverFix.label}` }] : []),
+            ...(activeBooking ? [] : drivers.map((d) => ({ id: d.id || d.uid, kind: "driver", lat: d.lat, lng: d.lng, label: "Available driver" }))),
+          ]}
+          routes={[
+            ...(routeInfo?.points?.length > 1 ? [{ points: routeInfo.points, colour: "#F47A20", width: 5 }] : []),
+            ...(approach?.points?.length > 1 && ["accepted", "arriving_at_pickup"].includes(activeBooking?.status) ? [{ points: approach.points, colour: "#1769AA", width: 4, opacity: 0.9 }] : []),
+          ]}
+          fitKey={`${pickup?.lat},${pickup?.lng},${dest?.lat},${dest?.lng}`}
           onMapClick={(p) => { if (mapTarget === "pickup") { setPickup(p); setPickupName("Map pin (pickup)"); setPickupAccuracy(null); setGpsError(""); } else { setDest(p); setDestName("Map pin (destination)"); } }} />
-        <p className="muted"><Navigation size={13} /> {activeBooking ? (trackedDriver?.lat != null ? "Tracking your driver live." : activeBooking.driverId ? "Your driver's live location is not available right now." : "Waiting for a driver to accept.") : `${drivers.length} approved ${cat} driver(s) online nearby.`} Tap the map to set the {mapTarget}.{routeInfo && !routeInfo.routeUnavailable && ` Road route: ${routeInfo.source}${routeInfo.alternatives?.length ? ` (${routeInfo.alternatives.length + 1} options)` : ""}.`}</p>
+        <p className="muted"><Navigation size={13} /> {activeBooking
+          ? trackingMessage({ bookingStatus: activeBooking.status, location: driverFix, driverName: activeBooking.driverName || "" })
+          : `${drivers.length} approved ${cat} driver(s) online nearby.`} Tap the map to set the {mapTarget}.{routeInfo && !routeInfo.routeUnavailable && ` Road route: ${routeInfo.source}${routeInfo.alternatives?.length ? ` (${routeInfo.alternatives.length + 1} options)` : ""}.`}</p>
+        {activeBooking?.driverId && <p className="muted" role="status">
+          {driverFix.hasFix ? (driverFix.live ? `Last location update: ${driverFix.label.replace(/^Live · /, "")}.` : driverFix.label) : "Waiting for your driver's first location update."}
+          {approach ? ` · About ${approach.minutes != null ? `${Math.round(approach.minutes)} min` : "—"} (${approach.distanceKm} km) to your pickup by road.` : ""}
+          {driverFix.state === "stale" ? " The driver's phone has stopped sending updates, so this is not a live position." : ""}
+        </p>}
+        {dispatchState.message && activeBooking && !activeBooking.driverId && <div className={dispatchState.dispatched === 0 ? "alert warn" : "alert info"} role="status">
+          {dispatchState.message}
+          {dispatchState.dispatched === 0 && <button type="button" className="btn ghost sm" disabled={dispatchState.busy} onClick={() => runDispatch({ id: activeBooking.id, pickup: activeBooking.pickup, category: activeBooking.category })}>{dispatchState.busy ? "Searching…" : "Retry driver search"}</button>}
+        </div>}
       </div>
     </div>
     {booking && <div className="card tracking">

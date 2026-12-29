@@ -9,6 +9,8 @@ import { uploadToCloudinary, FOLDERS } from "../lib/cloudinary";
 import MapView from "../components/MapView";
 import PlaceSearch from "../components/PlaceSearch";
 import { calculateRoute, ROUTE_UNAVAILABLE_MESSAGE } from "../lib/maps";
+import { locationState, trackingMessage } from "../lib/liveTracking";
+import useNow from "../lib/useNow";
 import { getDirectory, PRICING_CONFIG_IDS } from "../lib/locations";
 import { quoteDelivery } from "../lib/pricing";
 import { Badge, Empty, ErrorBox, SuccessBox, Spinner, statusTone, fmtDate } from "../components/ui";
@@ -179,6 +181,13 @@ export default function DeliveryPage() {
     try { await cancelDelivery(db, { user, deliveryId: d.id }); setMsg("Delivery cancelled."); } catch (e) { setErr(userMessage(e)); }
   };
   const activeDelivery = deliveries.find((d) => ["pending", "accepted", "arriving_at_pickup", "arrived_at_pickup", "parcel_collected", "in_transit"].includes(d.status));
+  // Live courier position for the active delivery only — a customer can never
+  // read a courier's location outside their own job.
+  const courierRequest = useFirestoreDocument(activeDelivery?.driverId ? `driver_locations/${activeDelivery.driverId}` : null);
+  // Re-evaluated on a clock so a courier who stops sending updates is never
+  // still shown as live.
+  const deliveryClock = useNow(30_000, Boolean(courierRequest.data));
+  const courierFix = locationState(courierRequest.data, { now: deliveryClock });
   const center = collectionPoint || destination || CHAMA;
   return <div className="page">
     <h1><Package size={26} /> CMT Delivery</h1><p className="muted">Book a motorcycle or bicycle courier for parcels and goods in Chama.</p>
@@ -206,7 +215,18 @@ export default function DeliveryPage() {
         {progress > 0 && <div className="progress"><span style={{ width: progress + "%" }} /></div>}
       </div></div>
       <div className="card"><h2>Price &amp; manual payment</h2>
-        <MapView center={center} markers={[{ ...(collectionPoint || CHAMA), label: "Collection" }, ...(destination ? [{ ...destination, label: "Destination" }] : [])]} route={routeInfo?.points?.length > 1 ? routeInfo.points : null} onMapClick={(p) => { if (activeMap === "collection") { setCollectionPoint(p); setCollectionAccuracy(null); setGpsError(""); } else setDestination(p); }} height={260} />
+        <MapView center={center}
+          markers={[
+            { ...(collectionPoint || CHAMA), kind: "pickup", id: "collection", label: "Collection" },
+            ...(destination ? [{ ...destination, kind: "destination", id: "destination", label: "Destination" }] : []),
+            ...(courierFix.hasFix ? [{ id: "courier", kind: "driver", lat: courierFix.lat, lng: courierFix.lng, stale: !courierFix.live, label: `Courier — ${courierFix.label}` }] : []),
+          ]}
+          routes={routeInfo?.points?.length > 1 ? [{ points: routeInfo.points, colour: "#F47A20", width: 5 }] : []}
+          onMapClick={(p) => { if (activeMap === "collection") { setCollectionPoint(p); setCollectionAccuracy(null); setGpsError(""); } else setDestination(p); }}
+          height={260} />
+        {activeDelivery && <p className="muted" role="status"><Navigation size={13} /> {activeDelivery.driverName
+          ? trackingMessage({ bookingStatus: activeDelivery.status, location: courierFix, driverName: activeDelivery.driverName })
+          : "Waiting for a CMT courier to accept this delivery."}</p>}
         <p className="muted">Map selection: <b>{activeMap}</b>. {price ? `${price.km} km · approximately ${price.mins} min road estimate · ${routeInfo.source}` : "Set both points to calculate a real road route and fare estimate."}</p>
         {routeInfo?.routeUnavailable && <div className="alert warn">{routeInfo.error || ROUTE_UNAVAILABLE_MESSAGE}</div>}
         {price && <div className="fare-box"><span>CMT Delivery</span><b>{fmtZMW(price.amount)}</b></div>}

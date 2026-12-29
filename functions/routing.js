@@ -45,7 +45,16 @@ function readOrsKey() {
   return clean(process.env.OPENROUTESERVICE_API_KEY);
 }
 
-const ORS_BASE = "https://api.openrouteservice.org/v2/directions";
+// See api/route.js: the public API is migrating to api.heigit.org. Try the
+// legacy host first (existing keys/deployments keep working), then the new one.
+const ORS_BASES = [
+  "https://api.openrouteservice.org/v2/directions",
+  "https://api.heigit.org/openrouteservice/v2/directions",
+];
+const orsBaseUrls = () => {
+  const configured = clean(process.env.ORS_BASE_URL);
+  return (configured ? [configured] : ORS_BASES).map((base) => String(base).replace(/\/$/, ""));
+};
 const DEFAULT_OSRM_BASE = "https://router.project-osrm.org";
 const MAX_POINTS = 120;
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
@@ -151,9 +160,9 @@ async function fetchWithTimeout(url, options, timeoutMs) {
   }
 }
 
-async function tryOrs(origin, destination, profile, apiKey) {
+async function tryOrs(origin, destination, profile, apiKey, base = ORS_BASES[0]) {
   try {
-    const response = await fetchWithTimeout(`${ORS_BASE}/${normaliseProfile(profile)}/geojson`, {
+    const response = await fetchWithTimeout(`${String(base).replace(/\/$/, "")}/${normaliseProfile(profile)}/geojson`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: apiKey },
       body: JSON.stringify(buildOrsRequest(origin, destination)),
@@ -277,14 +286,21 @@ exports.cmtCalculateRoute = onCall({ secrets: [orsApiKey] }, async (request) => 
 
   const apiKey = readOrsKey();
   if (apiKey) {
-    const { route, failure } = await tryOrs(origin, destination, profile, apiKey);
-    if (route) {
-      try {
-        await cacheRef.set({ ...route, profile, calculatedAtMs: Date.now(), createdAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
-      } catch { /* caching is best-effort */ }
-      return route;
+    let lastFailure = null;
+    for (const base of orsBaseUrls()) {
+      const { route, failure } = await tryOrs(origin, destination, profile, apiKey, base);
+      if (route) {
+        try {
+          await cacheRef.set({ ...route, profile, calculatedAtMs: Date.now(), createdAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+        } catch { /* caching is best-effort */ }
+        return res.status(200).json(route);
+      }
+      lastFailure = failure;
+      // A bad key or a retired host on one base says nothing about the other;
+      // "no road here" is the same answer on every host, so stop early.
+      if (failure.code === "no_road_route") break;
     }
-    logFailure(failure);
+    logFailure(lastFailure);
   } else {
     logFailure(classifyRouteFailure({
       provider: "openrouteservice",

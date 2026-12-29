@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildOrsRequest, buildOsrmUrl, orsDirectionsUrl, parseOrsGeoJson, parseOsrmRoute, classifyRouteFailure } from "../api/route.js";
+import { buildOrsRequest, buildOsrmUrl, orsBaseUrls, orsDirectionsUrl, parseOrsGeoJson, parseOsrmRoute, classifyRouteFailure } from "../api/route.js";
 
 test("the openrouteservice request sends [lng,lat] coordinates and carries the profile in the URL", () => {
   const body = buildOrsRequest({ lat: -11.2164, lng: 33.1586 }, { lat: -10.9607, lng: 32.0315 });
@@ -68,4 +68,17 @@ test("the Vercel function is given a budget long enough for the whole provider c
   const config = JSON.parse(fs.readFileSync(new URL("../vercel.json", import.meta.url), "utf8"));
   assert.ok(config.functions?.["api/route.js"]?.maxDuration >= 15,
     "auth lookup + openrouteservice + OSRM must fit inside the function's execution limit");
+});
+
+test("both openrouteservice hosts are attempted through the provider migration", () => {
+  const bases = orsBaseUrls({});
+  assert.deepEqual(bases, [
+    "https://api.openrouteservice.org/v2/directions",
+    "https://api.heigit.org/openrouteservice/v2/directions",
+  ]);
+  // The current host is addressed with the same profile/geojson path shape.
+  assert.equal(orsDirectionsUrl("driving-car", bases[1]), "https://api.heigit.org/openrouteservice/v2/directions/driving-car/geojson");
+  // An explicit base wins and a trailing slash is tolerated.
+  assert.deepEqual(orsBaseUrls({ ORS_BASE_URL: "https://routing.example.com/v2/directions/" }), ["https://routing.example.com/v2/directions"]);
+  assert.equal(orsDirectionsUrl("cycling-regular", "https://routing.example.com/v2/directions/"), "https://routing.example.com/v2/directions/cycling-regular/geojson");
 });
