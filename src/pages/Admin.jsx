@@ -12,7 +12,7 @@ import { deleteFromCloudinary, uploadToCloudinary, FOLDERS } from "../lib/cloudi
 import { optimized } from "../lib/media.js";
 import { useLowData } from "../lib/network";
 import { Badge, Empty, ErrorBox, SuccessBox, Spinner, statusTone, fmtDate, DataTable } from "../components/ui";
-import { Users, Car, Package, Wallet, CreditCard, Tag, Megaphone, BarChart3, ScrollText, ShieldCheck, Search, Download, CheckCircle2, XCircle, Eye, FileCheck, LifeBuoy, MapPin, Plus, Trash2 } from "lucide-react";
+import { Users, Car, Package, Wallet, CreditCard, Tag, Megaphone, BarChart3, ScrollText, ShieldCheck, Search, Download, CheckCircle2, XCircle, Eye, FileCheck, LifeBuoy, MapPin, Plus, Trash2, Mail } from "lucide-react";
 import { useAsyncData, useFirestoreCollection } from "../lib/firestoreData";
 import { userMessage } from "../lib/errors.js";
 
@@ -92,24 +92,44 @@ function EmailServiceTest() {
 
 export function AdminDashboard() {
   const users = useCollection("users"), drivers = useCollection("drivers"), bookings = useCollection("bookings"), deliveries = useCollection("deliveries"), payments = useCollection("payments");
-  const loading = users.loading || drivers.loading || bookings.loading || deliveries.loading || payments.loading;
-  const error = users.error || drivers.error || bookings.error || deliveries.error || payments.error;
-  const retry = () => [users, drivers, bookings, deliveries, payments].forEach((request) => request.retry());
+  // Live money totals must stay exact, so withdrawals and wallet balances are
+  // unbounded by policy (see tests/performance.test.js allowlist).
+  const withdrawals = useCollection("withdrawals"), wallets = useCollection("wallets");
+  const onlineLocations = useCollection("driver_locations", { limitTo: 100 });
+  const loading = users.loading || drivers.loading || bookings.loading || deliveries.loading || payments.loading || withdrawals.loading || wallets.loading || onlineLocations.loading;
+  const error = users.error || drivers.error || bookings.error || deliveries.error || payments.error || withdrawals.error || wallets.error || onlineLocations.error;
+  const retry = () => [users, drivers, bookings, deliveries, payments, withdrawals, wallets, onlineLocations].forEach((request) => request.retry());
   const approvedDrivers = drivers.rows.filter((d) => d.verificationStatus === "approved").length;
   const pendingDrivers = drivers.rows.filter((d) => ["pending", "under_review"].includes(d.verificationStatus)).length;
+  const onlineDrivers = onlineLocations.rows.filter((d) => d.isOnline && d.verificationStatus === "approved").length;
   const activeTrips = bookings.rows.filter((b) => activeStatuses.includes(b.status)).length;
   const completed = bookings.rows.filter((b) => b.status === "completed"), delivered = deliveries.rows.filter((d) => d.status === "delivered");
   const cancelled = bookings.rows.filter((b) => b.status === "cancelled").length;
   const revenue = recordedRevenue(payments.rows, completed);
   const commission = [...completed, ...delivered].reduce((s, job) => s + (job.commission || 0), 0);
   const pendingPayments = payments.rows.filter((p) => ["pending", "under_review"].includes(p.status)).length;
+  // Wallet figures come from real records, never demo numbers.
+  const deposits = payments.rows.filter((p) => p.type === "wallet_topup");
+  const pendingDeposits = deposits.filter((d) => ["pending", "under_review"].includes(d.status));
+  const approvedDepositTotal = deposits.filter((d) => d.status === "approved").reduce((s, d) => s + (Number(d.amount) || 0), 0);
+  const walletLiabilities = wallets.rows.reduce((s, w) => s + (Number(w.balance) || 0), 0);
+  const pendingWithdrawalTotal = withdrawals.rows.filter((w) => w.status === "pending" && w.type !== "settlement").reduce((s, w) => s + (Number(w.amount) || 0), 0);
+  const driverEarningsTotal = [...completed, ...delivered].reduce((s, job) => s + driverEarning(job).net, 0);
+  const passengers = users.rows.filter((u) => u.role === "user").length;
   const stats = [
-    [Users, "Total users", users.rows.length], [Car, "Total drivers", drivers.rows.length], [FileCheck, "Approved drivers", approvedDrivers], [FileCheck, "Pending applications", pendingDrivers],
-    [Car, "Active trips", activeTrips], [CheckCircle2, "Completed trips", completed.length], [XCircle, "Cancelled trips", cancelled], [Package, "Active deliveries", deliveries.rows.filter((d) => deliveryActive.includes(d.status)).length],
-    [Wallet, "Recorded revenue", fmtZMW(revenue)], [CreditCard, "CMT commissions", fmtZMW(commission)], [CreditCard, "Pending payments", pendingPayments],
+    [Users, "Registered passengers", passengers], [Users, "Total users", users.rows.length],
+    [Car, "Approved drivers", approvedDrivers], [FileCheck, "Pending applications", pendingDrivers],
+    [Car, "Drivers online now", onlineDrivers], [Car, "Active trips", activeTrips],
+    [CheckCircle2, "Completed trips", completed.length], [Package, "Active deliveries", deliveries.rows.filter((d) => deliveryActive.includes(d.status)).length],
+    [Wallet, "Pending deposits", `${pendingDeposits.length} · ${fmtZMW(pendingDeposits.reduce((s, d) => s + (Number(d.amount) || 0), 0))}`],
+    [Wallet, "Approved wallet deposits", fmtZMW(approvedDepositTotal)],
+    [Wallet, "Wallet liabilities", fmtZMW(walletLiabilities)],
+    [Wallet, "Driver net earnings", fmtZMW(driverEarningsTotal)],
+    [CreditCard, "Recorded revenue", fmtZMW(revenue)], [CreditCard, "CMT commissions", fmtZMW(commission)],
+    [CreditCard, "Pending payments", pendingPayments], [CreditCard, "Pending withdrawals", fmtZMW(pendingWithdrawalTotal)],
   ];
   return <div className="page"><div className="row-between"><div><h1>Administrator overview</h1><p className="muted">Live operational and financial totals.</p></div><Badge tone="danger"><ShieldCheck size={13} /> Admin only</Badge></div><ErrorBox msg={error} onRetry={retry} />{error ? null : loading ? <div className="stats-grid">{stats.map(([Icon, label], i) => <div className="stat skeleton" key={i} />)}</div> : <div className="stats-grid">{stats.map(([Icon, label, value]) => <div className="stat" key={label}><Icon size={22} /><span>{label}</span><b>{value}</b></div>)}</div>}
-    {!error && <div className="grid-2"><div className="card"><h2>Needs attention</h2><ul className="plain-list"><li>{pendingDrivers} driver application(s) awaiting review</li><li>{pendingPayments} manual payment(s) awaiting verification</li><li>{deliveries.rows.filter((d) => d.status === "pending").length} delivery request(s) waiting for a courier</li><li>{bookings.rows.filter((b) => b.status === "requested").length} ride request(s) waiting for a driver</li></ul></div><div className="card"><h2>Security</h2><p className="muted">Administrator access comes from <code>users/{'{uid}'}.role</code>. Role changes are observed live and every financial action is written to the audit log.</p><EmailServiceTest /></div></div>}
+    {!error && <div className="grid-2"><div className="card"><h2>Needs attention</h2><ul className="plain-list"><li>{pendingDrivers} driver application(s) awaiting review</li><li>{pendingPayments} manual payment(s) awaiting verification</li><li>{pendingDeposits.length} wallet deposit(s) awaiting verification</li><li>{withdrawals.rows.filter((w) => w.status === "pending" && w.type !== "settlement").length} withdrawal request(s) awaiting review</li><li>{deliveries.rows.filter((d) => d.status === "pending").length} delivery request(s) waiting for a courier</li><li>{bookings.rows.filter((b) => b.status === "requested").length} ride request(s) waiting for a driver</li></ul></div><div className="card"><h2>Security</h2><p className="muted">Administrator access comes from <code>users/{'{uid}'}.role</code>. Role changes are observed live and every financial action is written to the audit log.</p><EmailServiceTest /></div></div>}
   </div>;
 }
 
@@ -208,7 +228,9 @@ export function AdminPayments() {
   return <div className="page"><h1><CreditCard size={25} /> Payment management</h1><ErrorBox msg={dataError} onRetry={retryData} />{dataLoading && <p className="muted" role="status">Loading payments…</p>}<SuccessBox msg={msg} /><ErrorBox msg={err} />
     <div className="row"><SearchInput value={term} onChange={setTerm} placeholder="Search reference, transaction ID or user" /><select value={method} onChange={(e) => setMethod(e.target.value)}><option value="all">All methods</option>{PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m.replaceAll("_", " ")}</option>)}</select><select value={status} onChange={(e) => setStatus(e.target.value)}><option value="all">All statuses</option>{["pending", "under_review", "approved", "rejected", "refunded", "cancelled"].map((s) => <option key={s}>{s}</option>)}</select><button className="btn secondary" onClick={() => downloadCsv("cmt-payments.csv", visible)}><Download size={16} /> Export CSV</button></div>
     {dataError || dataLoading ? null : visible.length === 0 ? <Empty title="No payments found" hint="Try a different method, status or search." /> : <DataTable minWidth={1062}><table><thead><tr><th>Booking / ref</th><th>User</th><th>Amount</th><th>Method</th><th>Reference</th><th>Status</th><th>Proof</th><th>Actions</th></tr></thead><tbody>{visible.map((p) => <tr key={p.id}><td>{p.ref || p.id}</td><td>{p.userId}</td><td>{fmtZMW(p.amount)}</td><td>{p.method.replaceAll("_", " ")}</td><td>{p.reference || "—"}</td><td><Badge tone={statusTone(p.status)}>{p.status}</Badge></td><td>{p.proofUrl ? <a href={p.proofUrl} target="_blank" rel="noreferrer"><Eye size={15} /> View proof</a> : "—"}</td><td><div className="row"><button className="btn ghost sm" onClick={() => { setSelected(p); setReason(""); setErr(""); }}>{["pending", "under_review"].includes(p.status) ? "Review" : "Details"}</button>{p.status === "approved" && <button className="btn danger-ghost sm" onClick={() => refund(p)} disabled={busy}>Refund</button>}</div></td></tr>)}</tbody></table></DataTable>}
-    {selected && <Modal title={`Verify ${selected.ref || selected.id}`} onClose={() => setSelected(null)}><div className="details"><p><b>Amount:</b> {fmtZMW(selected.amount)} · <b>Method:</b> {selected.method.replaceAll("_", " ")}</p><p><b>User:</b> {selected.userId}</p><p><b>Reference:</b> {selected.reference || "—"}</p>{selected.proofUrl && <a className="btn secondary" href={selected.proofUrl} target="_blank" rel="noreferrer"><Eye size={15} /> Open payment proof</a>}<ErrorBox msg={err} />{["pending", "under_review", "rejected"].includes(selected.status) && <><label>Rejection reason (required for rejection)<textarea rows={3} value={reason} onChange={(e) => setReason(e.target.value)} /></label><div className="row"><button className="btn primary" onClick={() => decide("approved")} disabled={busy}><CheckCircle2 size={15} /> Approve</button><button className="btn danger" onClick={() => decide("rejected")} disabled={busy}><XCircle size={15} /> Reject</button><button className="btn ghost" onClick={() => decide("under_review")} disabled={busy}>Under review</button></div></>}<p className="muted">{selected.method === "cmt_wallet" && "Approving takes the amount from the customer's wallet. "}Approving never happens automatically. The decision, reviewer and reason are stored in audit_logs.</p></div></Modal>}
+    {selected && <Modal title={`Verify ${selected.ref || selected.id}`} onClose={() => setSelected(null)}><div className="details"><p><b>Amount:</b> {fmtZMW(selected.amount)} · <b>Method:</b> {selected.method.replaceAll("_", " ")}</p><p><b>User:</b> {selected.userId}</p><p><b>Reference:</b> {selected.reference || "—"}</p>{selected.proofUrl && <a className="btn secondary" href={selected.proofUrl} target="_blank" rel="noreferrer"><Eye size={15} /> Open payment proof</a>}<ErrorBox msg={err} />{["pending", "under_review", "rejected"].includes(selected.status) && <><label>Rejection reason (required for rejection)<textarea rows={3} value={reason} onChange={(e) => setReason(e.target.value)} /></label><div className="row"><button className="btn primary" onClick={() => decide("approved")} disabled={busy}><CheckCircle2 size={15} /> Approve</button><button className="btn danger" onClick={() => decide("rejected")} disabled={busy}><XCircle size={15} /> Reject</button><button className="btn ghost" onClick={() => decide("under_review")} disabled={busy}>Under review</button></div></>}<p className="muted">{selected.method === "cmt_wallet" && (selected.walletAmount != null && Number(selected.walletAmount) < Number(selected.amount)
+  ? `Approving debits ${fmtZMW(selected.walletAmount)} from the customer's wallet; the passenger pays the remaining ${fmtZMW(selected.secondaryAmount || 0)} in cash to the driver. `
+  : "Approving takes the amount from the customer's wallet. ")}Approving never happens automatically. The decision, reviewer and reason are stored in audit_logs.</p></div></Modal>}
     <h2>Driver withdrawals</h2>{dataError || dataLoading ? null : withdrawals.rows.length === 0 ? <Empty title="No withdrawal requests" /> : <DataTable minWidth={708}><table><thead><tr><th>Driver</th><th>Amount</th><th>Status</th><th>Date</th><th>Actions</th></tr></thead><tbody>{sorted(withdrawals.rows).map((w) => <tr key={w.id}><td>{w.driverName || w.driverId}{w.type === "settlement" && <small>commission paid to CMT</small>}</td><td>{fmtZMW(w.amount)}</td><td><Badge tone={statusTone(w.status)}>{w.status}</Badge></td><td>{fmtDate(w.createdAt)}</td><td>{w.status === "pending" && <div className="row"><button className="btn primary sm" disabled={busy} onClick={() => decideWithdrawal(w, "approved")}>Approve</button><button className="btn danger-ghost sm" disabled={busy} onClick={() => decideWithdrawal(w, "rejected")}>Reject</button></div>}</td></tr>)}</tbody></table></DataTable>}
   </div>;
 }
@@ -339,5 +361,61 @@ export function AdminFleet() {
       <div className="card"><MapView center={center} markers={online.map((d) => ({ lat: d.lat, lng: d.lng, label: `${nameOf(d.uid)} · ${d.category || ""}` }))} height={380} /><p className="muted">{online.length} driver(s) online now.</p></div>
       {online.length === 0 ? <Empty title="No drivers online" hint="Live locations appear here as soon as an approved driver goes online." /> : <DataTable minWidth={590}><table><thead><tr><th>Driver</th><th>Category</th><th>Position</th><th>Updated</th></tr></thead><tbody>{online.map((d) => <tr key={d.uid}><td>{nameOf(d.uid)}</td><td>{d.category || "—"}</td><td>{d.lat?.toFixed(5)}, {d.lng?.toFixed(5)}</td><td>{fmtDate(d.updatedAt)}</td></tr>)}</tbody></table></DataTable>}
     </>}
+  </div>;
+}
+
+/** Admin → Wallets & deposits. Real wallet balances, the deposit review queue
+ *  and the totals behind them — all computed from stored records. */
+export function AdminWallets() {
+  const { user } = useAuth();
+  const wallets = useCollection("wallets"), payments = useCollection("payments");
+  const users = useCollection("users", RECENT_PAGE);
+  const { term, setTerm, filtered } = useSearch(payments.rows, ["ref", "reference", "userId"]);
+  const [status, setStatus] = useState("pending"), [selected, setSelected] = useState(null), [reason, setReason] = useState(""), [msg, setMsg] = useState(""), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
+  const dataError = wallets.error || payments.error || users.error, dataLoading = wallets.loading || payments.loading || users.loading;
+  const retryData = () => [wallets, payments, users].forEach((r) => r.retry());
+  const deposits = filtered.filter((p) => p.type === "wallet_topup" && (status === "all" || p.status === status));
+  const pendingDeposits = payments.rows.filter((p) => p.type === "wallet_topup" && ["pending", "under_review"].includes(p.status));
+  const approvedDeposits = payments.rows.filter((p) => p.type === "wallet_topup" && p.status === "approved");
+  const liabilities = wallets.rows.reduce((s, w) => s + (Number(w.balance) || 0), 0);
+  const nameOf = (uid) => users.rows.find((u) => u.id === uid)?.fullName || uid;
+  const decide = async (next) => {
+    if (!selected) return;
+    if (next === "rejected" && !reason.trim()) return setErr("Enter a rejection reason.");
+    if (!confirm(`Mark this deposit ${next}? This will be audited and the passenger notified.`)) return;
+    setBusy(true); setErr("");
+    try {
+      await reviewPayment(db, { adminUid: user.uid, paymentId: selected.id, decision: next, reason: reason.trim() });
+      setMsg(`Deposit marked ${next}. The passenger was notified and the action audited.`);
+      setSelected(null); setReason("");
+    } catch (e) { setErr(userMessage(e)); } finally { setBusy(false); }
+  };
+  return <div className="page"><h1><Wallet size={25} /> Wallets &amp; deposits</h1><ErrorBox msg={dataError} onRetry={retryData} />{dataLoading && <p className="muted" role="status">Loading wallets…</p>}<SuccessBox msg={msg} /><ErrorBox msg={err} />
+    <div className="stats-grid">
+      <div className="stat"><span>Wallet liabilities (customer balances)</span><b>{dataError || dataLoading ? "—" : fmtZMW(liabilities)}</b></div>
+      <div className="stat"><span>Pending deposits</span><b>{dataError || dataLoading ? "—" : `${pendingDeposits.length} · ${fmtZMW(pendingDeposits.reduce((s, d) => s + (Number(d.amount) || 0), 0))}`}</b></div>
+      <div className="stat"><span>Total approved deposits</span><b>{dataError || dataLoading ? "—" : fmtZMW(approvedDeposits.reduce((s, d) => s + (Number(d.amount) || 0), 0))}</b></div>
+      <div className="stat"><span>Wallet accounts</span><b>{dataError || dataLoading ? "—" : wallets.rows.length}</b></div>
+    </div>
+    <h2>Deposit verification queue</h2>
+    <div className="row"><SearchInput value={term} onChange={setTerm} placeholder="Search deposits by reference or passenger" /><select value={status} onChange={(e) => setStatus(e.target.value)}><option value="pending">Pending</option><option value="under_review">Under review</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="all">All statuses</option></select></div>
+    {dataError || dataLoading ? null : deposits.length === 0 ? <Empty title="No wallet deposits here" hint="Passenger top-up submissions appear in this queue for verification." /> : <DataTable minWidth={1062}><table><thead><tr><th>Ref</th><th>Passenger</th><th>Amount</th><th>Method</th><th>Transaction reference</th><th>Proof</th><th>Status</th><th>Submitted</th><th>Actions</th></tr></thead><tbody>{deposits.map((d) => <tr key={d.id}><td>{d.ref || d.id}</td><td>{nameOf(d.userId)}<small>{d.userId}</small></td><td>{fmtZMW(d.amount)}</td><td>{String(d.method || "").replaceAll("_", " ")}</td><td>{d.reference || "—"}</td><td>{d.proofUrl ? <a href={d.proofUrl} target="_blank" rel="noreferrer"><Eye size={15} /> View proof</a> : "—"}</td><td><Badge tone={statusTone(d.status)}>{d.status}</Badge></td><td>{fmtDate(d.createdAt)}</td><td>{["pending", "under_review", "rejected"].includes(d.status) && <button className="btn ghost sm" onClick={() => { setSelected(d); setReason(""); setErr(""); }}>Review</button>}{d.status === "approved" && <button className="btn danger-ghost sm" disabled={busy} onClick={async () => { if (!confirm(`Reverse this approved deposit of ${fmtZMW(d.amount)}? The wallet is debited and audited.`)) return; try { await refundPayment(db, { adminUid: user.uid, paymentId: d.id }); setMsg("Deposit reversed in the wallet and audit log."); } catch (e) { setErr(userMessage(e)); } }}>Reverse</button>}</td></tr>)}</tbody></table></DataTable>}
+    {selected && <Modal title={`Verify deposit ${selected.ref || selected.id}`} onClose={() => setSelected(null)}><div className="details"><p><b>Amount:</b> {fmtZMW(selected.amount)} · <b>Method:</b> {String(selected.method || "").replaceAll("_", " ")}</p><p><b>Passenger:</b> {nameOf(selected.userId)} ({selected.userId})</p><p><b>Transaction reference:</b> {selected.reference || "—"}</p>{selected.proofUrl && <a className="btn secondary" href={selected.proofUrl} target="_blank" rel="noreferrer"><Eye size={15} /> Open payment proof</a>}<ErrorBox msg={err} /><label>Rejection reason (required for rejection)<textarea rows={3} value={reason} onChange={(e) => setReason(e.target.value)} /></label><div className="row"><button className="btn primary" onClick={() => decide("approved")} disabled={busy}><CheckCircle2 size={15} /> Approve &amp; credit wallet</button><button className="btn danger" onClick={() => decide("rejected")} disabled={busy}><XCircle size={15} /> Reject</button><button className="btn ghost" onClick={() => decide("under_review")} disabled={busy}>Under review</button></div><p className="muted">Approval credits the passenger's wallet exactly once, records the ledger entry, and never happens automatically. The decision, reviewer and reason are stored in audit_logs.</p></div></Modal>}
+    <h2>Wallet balances</h2>
+    {dataError || dataLoading ? null : wallets.rows.length === 0 ? <Empty title="No wallet accounts yet" hint="Wallets are created when deposits are approved." /> : <DataTable minWidth={590}><table><thead><tr><th>Passenger</th><th>Balance</th><th>Updated</th></tr></thead><tbody>{[...wallets.rows].sort((a, b) => (Number(b.balance) || 0) - (Number(a.balance) || 0)).map((w) => <tr key={w.id}><td>{nameOf(w.id)}<small>{w.id}</small></td><td><b>{fmtZMW(w.balance || 0)}</b></td><td>{fmtDate(w.updatedAt)}</td></tr>)}</tbody></table></DataTable>}
+  </div>;
+}
+
+/** Admin → Email delivery logs. Every send attempt recorded by the backend,
+ *  with its provider message id and failure detail (sanitized server-side). */
+export function AdminEmailLogs() {
+  const logs = useCollection("email_deliveries", RECENT_PAGE);
+  const { term, setTerm, filtered } = useSearch(logs.rows, ["recipient", "template", "subject"]);
+  const [status, setStatus] = useState("all");
+  const visible = filtered.filter((l) => status === "all" || String(l.status || "pending") === status);
+  return <div className="page"><h1><Mail size={25} /> Email delivery logs</h1><p className="muted">Newest {logs.rows.length} delivery attempts, newest first. Statuses: pending → sent, or failed with the recorded reason.</p><ErrorBox msg={logs.error} onRetry={logs.retry} />
+    <div className="row"><SearchInput value={term} onChange={setTerm} placeholder="Search recipient, template or subject" /><select value={status} onChange={(e) => setStatus(e.target.value)}><option value="all">All statuses</option>{["pending", "sent", "failed"].map((s) => <option key={s}>{s}</option>)}</select></div>
+    {logs.loading ? <p className="muted" role="status">Loading email delivery logs…</p> : logs.error ? null : visible.length === 0 ? <Empty title="No email delivery records" hint="Every verification code, booking update and receipt records an attempt here." /> : <DataTable minWidth={1062}><table><thead><tr><th>Date</th><th>Recipient</th><th>Subject</th><th>Template</th><th>Status</th><th>Provider message id</th><th>Error</th></tr></thead><tbody>{[...visible].sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0)).map((l) => <tr key={l.id}><td>{fmtDate(l.createdAt)}</td><td>{l.recipient || "—"}</td><td>{l.subject || "—"}</td><td>{l.template || "—"}</td><td><Badge tone={l.status === "sent" ? "success" : l.status === "failed" ? "danger" : "info"}>{l.status || "pending"}</Badge></td><td className="td-wrap">{l.providerMessageId || "—"}</td><td className="td-wrap">{l.error || "—"}</td></tr>)}</tbody></table></DataTable>}
+    <EmailServiceTest />
   </div>;
 }

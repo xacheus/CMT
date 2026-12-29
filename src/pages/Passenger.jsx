@@ -14,7 +14,7 @@ import useNow from "../lib/useNow";
 import { dispatchBooking, dispatchMessage } from "../lib/dispatch";
 import { CategoryIcon, Empty, ErrorBox, SuccessBox, Spinner, Badge, statusTone, fmtDate, DataTable } from "../components/ui";
 import { uploadToCloudinary, FOLDERS } from "../lib/cloudinary";
-import { MapPin, Navigation, X, Star, CreditCard, History, Wallet, LifeBuoy, Bell, Save, Phone, LocateFixed, BadgeCheck, ArrowRightLeft, Route as RouteIcon, AlertTriangle } from "lucide-react";
+import { MapPin, Navigation, X, Star, CreditCard, History, Wallet, LifeBuoy, Bell, Save, Phone, LocateFixed, BadgeCheck, ArrowRightLeft, Route as RouteIcon, AlertTriangle, Search } from "lucide-react";
 import { CHAMA_TOWN as CHAMA, haversineKm } from "../lib/geo";
 import { approvedFixedFare, INTER_TOWN_CATEGORIES, quoteJourney } from "../lib/pricing";
 import { classifyJourney, getDirectory, logRouteError, PLACE_IDS } from "../lib/locations";
@@ -63,6 +63,10 @@ export default function PassengerHome() {
   const drivers = driverLocations.rows.filter((d) => d.isOnline && d.verificationStatus === "approved" && d.category === cat).slice(0, 20);
   const localPlaces = (directory?.places || []).filter((p) => p.scope === "local" && p.active !== false);
   const interTownPlaces = (directory?.places || []).filter((p) => p.scope === "inter_town" && p.active !== false);
+  // Verified district villages, settlements and landmarks. Administrative
+  // wards are never offered as destinations.
+  const districtPlaces = (directory?.places || []).filter((p) => p.scope === "district" && p.active !== false
+    && Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng)));
   const routes = (directory?.routes || []).filter((r) => r.active !== false);
   useEffect(() => {
     if (savedAddresses.data?.length) saveLocalPlaces(savedAddresses.data);
@@ -266,16 +270,26 @@ export default function PassengerHome() {
   };
   const needsReference = !["cash", "cmt_wallet"].includes(tripPayMethod);
   const paymentMissing = missingPaymentDetail({ method: tripPayMethod, reference: payRef, proof, settings: paySettings });
+  const [useSplitWallet, setUseSplitWallet] = useState(false);
+  const tripTotal = booking ? rideTotal(booking) : 0;
+  const walletShortfall = tripPayMethod === "cmt_wallet" && tripTotal > 0 && walletBalance < tripTotal;
+  const splitWalletPortion = walletShortfall && useSplitWallet ? Math.max(0, Math.min(walletBalance, tripTotal)) : tripTotal;
+  const splitCashPortion = walletShortfall && useSplitWallet ? Math.max(0, tripTotal - splitWalletPortion) : 0;
   const submitPayment = async () => {
     if (!booking) return;
     if (!isOnline()) return setErr(SERVICE_UNAVAILABLE);
     setBusy(true); setErr("");
     try {
       if (paymentMissing) throw new Error(paymentMissing);
-      if (tripPayMethod === "cmt_wallet" && walletBalance < rideTotal(booking)) throw new Error(`Your wallet has ${fmtZMW(walletBalance)}, which does not cover ${fmtZMW(rideTotal(booking))}. Top up or choose another method.`);
+      if (tripPayMethod === "cmt_wallet" && walletShortfall && !useSplitWallet) {
+        throw new Error(`Your wallet has ${fmtZMW(walletBalance)}, which does not cover ${fmtZMW(rideTotal(booking))}. Tick “use my whole wallet balance” to combine it with cash, or top up or choose another method.`);
+      }
       const uploaded = proof ? await uploadToCloudinary(proof, FOLDERS.payments, {}) : {};
-      await submitRidePayment(db, { user, ride: booking, method: tripPayMethod, reference: payRef, proof: uploaded });
-      setInfo("Payment submitted for verification. An admin will approve or reject it shortly."); setPayRef(""); setProof(null);
+      const walletSplit = tripPayMethod === "cmt_wallet" && walletShortfall && useSplitWallet
+        ? { walletAmount: splitWalletPortion, secondaryAmount: splitCashPortion }
+        : null;
+      await submitRidePayment(db, { user, ride: booking, method: tripPayMethod, reference: payRef, proof: uploaded, walletSplit });
+      setInfo("Payment submitted for verification. An admin will approve or reject it shortly."); setPayRef(""); setProof(null); setUseSplitWallet(false);
     } catch (e) { setErr(userMessage(e)); } finally { setBusy(false); }
   };
   const rate = async () => {
@@ -344,6 +358,13 @@ export default function PassengerHome() {
                   })}
                 </div>
               </div>
+              {districtPlaces.length > 0 && <div>
+                <p className="group-label"><RouteIcon size={14} /> Chama District villages &amp; landmarks</p>
+                <p className="muted">Verified villages, settlements and landmarks across the district. Bookable only on a route CMT has opened — otherwise you will be told which route is missing.</p>
+                <div className="quick-places" role="group" aria-label="Chama District villages and landmarks">
+                  {districtPlaces.map((p) => <button type="button" key={`district-${p.id}`} className="chip" aria-pressed={destName === p.name} onClick={() => selectVerified(p, "dest")}><BadgeCheck size={13} /> {p.name}</button>)}
+                </div>
+              </div>}
             </div>
             <div className="row"><button type="button" className="btn ghost sm" onClick={() => setMapTarget("destination")} aria-pressed={mapTarget === "destination"}><Navigation size={14} /> Tap map to drop a pin</button>{dest && <button type="button" className="btn ghost sm" onClick={saveAddress}><Save size={14} /> Save destination</button>}{dest && <button type="button" className="btn ghost sm" onClick={() => { setDest(null); setDestName(""); }}><X size={14} /> Clear</button>}</div>
             <label>Destination pin<input readOnly value={dest ? `${destName || "Selected pin"} (${dest.lat.toFixed(5)}, ${dest.lng.toFixed(5)})` : "Search a place, pick a destination or tap the map"} /></label>
@@ -373,7 +394,7 @@ export default function PassengerHome() {
             </div>}
             {driverUnavailable && <div className="alert warn" role="status"><AlertTriangle size={16} /> No approved {CATEGORIES.find((c) => c.id === cat).label} driver is online right now. Your request will stay pending until a driver accepts, or contact CMT support for assistance.</div>}
             <label>Payment method<select value={payMethod} onChange={(e) => setPayMethod(e.target.value)}>{PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m.replaceAll("_", " ")}</option>)}</select></label>
-            {payMethod === "cmt_wallet" ? <div className="alert info">Wallet balance: {walletRequest.loading ? "loading…" : fmtZMW(walletBalance)}. The fare is taken from it when an administrator approves your payment.</div> : payMethod !== "cash" && (paySettings?.instructions?.[payMethod] ? <div className="alert info">{paySettings.instructions[payMethod]}</div> : <div className="alert warn">Payment instructions have not been configured yet. Contact CMT support before paying.</div>)}
+            {payMethod === "cmt_wallet" ? <div className="alert info">Wallet balance: {walletRequest.loading ? "loading…" : fmtZMW(walletBalance)}. The fare is taken from it when an administrator approves your payment. If the balance does not cover the fare, you can combine it with cash when you pay.</div> : payMethod !== "cash" && (paySettings?.instructions?.[payMethod] ? <div className="alert info">{paySettings.instructions[payMethod]}</div> : <div className="alert warn">Payment instructions have not been configured yet. Contact CMT support before paying.</div>)}
             <ErrorBox msg={err} />
             <button className="btn primary block lg" onClick={book} disabled={busy || !canBook || !!activeBooking || bookingLoading || !!bookingError}>
               {busy ? <Spinner /> : activeBooking ? "Active booking in progress" : routeLoading ? "Calculating route…" : journey?.suspended ? "Route temporarily suspended" : !fare ? "Confirm booking (route required)" : `Confirm ${CATEGORIES.find((c) => c.id === cat).label} booking · ${fmtZMW(fare.amount + feeDue)}`}
@@ -416,7 +437,12 @@ export default function PassengerHome() {
       {["requested", "accepted", "arriving_at_pickup", "arrived_at_pickup"].includes(booking.status) && <p>Trip PIN: <b className="pin">{pinRequest.loading ? "Loading…" : tripPin || "Unavailable"}</b> — give this to your driver to start the trip.{!pinRequest.loading && !tripPin && <button className="link" onClick={pinRequest.retry}>Retry PIN</button>}</p>}
       {booking.driverName && <p>Driver: <b>{booking.driverName}</b> · {booking.driverPlate} · {booking.driverPhone}</p>}
       {booking.status === "completed" && <><p>Trip completed.</p>{myRating ? <p className="muted">You rated this trip {myRating.stars} {myRating.stars === 1 ? "star" : "stars"}.</p> : !ratingRequest.loading && <div className="row"><label>Rate driver <select value={rating} onChange={(e) => setRating(+e.target.value)}>{[1, 2, 3, 4, 5].map((s) => <option key={s} value={s}>{s} stars</option>)}</select></label><button className="btn primary" onClick={rate}><Star size={15} /> Submit rating</button></div>}</>}
-      {payable && <div className="pay-box"><h3><CreditCard size={16} /> Submit manual payment</h3><p className="muted">Pay {fmtZMW(rideTotal(booking))}, then submit it here. An admin verifies every payment — nothing is auto-approved.</p><div className="form"><label>Paid with<select value={tripPayMethod} onChange={(e) => setTripPay({ rideId: booking.id, method: e.target.value })}>{PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m.replaceAll("_", " ")}</option>)}</select></label>{tripPayMethod === "cmt_wallet" ? <div className="alert info">Wallet balance: {walletRequest.loading ? "loading…" : fmtZMW(walletBalance)}</div> : paySettings?.instructions?.[tripPayMethod] && <div className="alert info">{paySettings.instructions[tripPayMethod]}</div>}{needsReference && <label>Payment reference<input value={payRef} onChange={(e) => setPayRef(e.target.value)} placeholder="e.g. MoMo transaction ID" /></label>}{tripPayMethod !== "cmt_wallet" && <label>Payment proof photo<input type="file" accept="image/*" onChange={(e) => setProof(e.target.files[0])} /></label>}<button className="btn primary" onClick={submitPayment} disabled={busy || !!paymentMissing}>{busy ? <Spinner /> : "Submit for verification"}</button>{paymentMissing && <p className="muted">{paymentMissing}</p>}</div></div>}
+      {payable && <div className="pay-box"><h3><CreditCard size={16} /> Submit manual payment</h3><p className="muted">Pay {fmtZMW(rideTotal(booking))}, then submit it here. An admin verifies every payment — nothing is auto-approved.</p><div className="form"><label>Paid with<select value={tripPayMethod} onChange={(e) => { setTripPay({ rideId: booking.id, method: e.target.value }); setUseSplitWallet(false); }}>{PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m.replaceAll("_", " ")}</option>)}</select></label>{tripPayMethod === "cmt_wallet" ? <>
+        <div className="alert info">Wallet balance: {walletRequest.loading ? "loading…" : fmtZMW(walletBalance)}</div>
+        {walletShortfall && !useSplitWallet && <div className="alert warn">Your wallet does not cover {fmtZMW(rideTotal(booking))}. You can combine it with cash.</div>}
+        {walletShortfall && <label className="check"><input type="checkbox" checked={useSplitWallet} onChange={(e) => setUseSplitWallet(e.target.checked)} /> Use my whole wallet balance ({fmtZMW(walletBalance)}) and pay the remaining {fmtZMW(Math.max(0, rideTotal(booking) - walletBalance))} in cash to the driver</label>}
+        {useSplitWallet && walletShortfall && <div className="alert info">Wallet deduction: {fmtZMW(splitWalletPortion)} · Cash to the driver: {fmtZMW(splitCashPortion)}. The ride is only marked paid once the wallet portion is approved.</div>}
+      </> : paySettings?.instructions?.[tripPayMethod] && <div className="alert info">{paySettings.instructions[tripPayMethod]}</div>}{needsReference && <label>Payment reference<input value={payRef} onChange={(e) => setPayRef(e.target.value)} placeholder="e.g. MoMo transaction ID" /></label>}{tripPayMethod !== "cmt_wallet" && <label>Payment proof photo<input type="file" accept="image/*" onChange={(e) => setProof(e.target.files[0])} /></label>}<button className="btn primary" onClick={submitPayment} disabled={busy || !!paymentMissing}>{busy ? <Spinner /> : "Submit for verification"}</button>{paymentMissing && <p className="muted">{paymentMissing}</p>}</div></div>}
       {booking.paymentSubmittedAt && ["pending", "under_review"].includes(booking.paymentStatus) && <div className="alert info">Your payment was submitted and is waiting for an administrator to check it.</div>}
       {["accepted", "arriving_at_pickup", "arrived_at_pickup"].includes(booking.status) && <p className="muted">You can submit your payment once the trip has started.</p>}
       {booking.status === "in_progress" && <p className="muted">The trip has started, so it can no longer be cancelled here. Contact CMT support if something is wrong.</p>}
@@ -445,6 +471,21 @@ export function WalletPage() {
   const retryData = () => { paymentsRequest.retry(); transactionsRequest.retry(); walletRequest.retry(); };
   const paySettings = useAsyncData(getPaymentSettings, []).data;
   const [topup, setTopup] = useState({ amount: "", method: "mtn_momo", reference: "" }), [proof, setProof] = useState(null), [busy, setBusy] = useState(false), [msg, setMsg] = useState(""), [err, setErr] = useState("");
+  const [depositSearch, setDepositSearch] = useState(""), [txSearch, setTxSearch] = useState("");
+  const deposits = pays.filter((p) => p.type === "wallet_topup");
+  const depositVisible = deposits.filter((d) => {
+    const q = depositSearch.trim().toLowerCase();
+    return !q || [d.ref, d.reference, d.method, d.status].some((v) => String(v || "").toLowerCase().includes(q));
+  });
+  const txVisible = transactions.filter((t) => {
+    const q = txSearch.trim().toLowerCase();
+    return !q || [t.type, t.reference, t.bookingId, t.depositId, t.paymentId].some((v) => String(v || "").toLowerCase().includes(q));
+  });
+  const sumOf = (rows) => rows.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+  const pendingDeposits = deposits.filter((d) => ["pending", "under_review"].includes(d.status));
+  const approvedDeposits = deposits.filter((d) => d.status === "approved");
+  const spendings = transactions.filter((t) => Number(t.amount) < 0 && t.type !== "wallet_topup_refund");
+  const refunds = transactions.filter((t) => t.type === "refund" || t.type === "wallet_topup_refund");
   const submitTopup = async () => {
     if (!isOnline()) return setErr(SERVICE_UNAVAILABLE);
     setBusy(true); setErr(""); setMsg("");
@@ -460,10 +501,20 @@ export function WalletPage() {
       setTopup({ amount: "", method: "mtn_momo", reference: "" }); setProof(null);
     } catch (e) { setErr(userMessage(e)); } finally { setBusy(false); }
   };
-  return <div className="page"><h1><Wallet size={24} /> Wallet &amp; payments</h1><SuccessBox msg={msg} /><ErrorBox msg={err} /><ErrorBox msg={dataError} onRetry={retryData} />{dataLoading && <p className="muted" role="status">Loading wallet data…</p>}<div className="stats-grid"><div className="stat"><span>CMT wallet balance</span><b>{dataError || dataLoading ? "—" : fmtZMW(wallet?.balance || 0)}</b></div><div className="stat"><span>Approved manual payments</span><b>{dataError || dataLoading ? "—" : fmtZMW(pays.filter((p) => p.status === "approved").reduce((s, p) => s + p.amount, 0))}</b></div></div>
-    <div className="card" style={{ maxWidth: 560 }}><h2>Manual wallet top-up</h2><p className="muted">Pay using the administrator-provided instructions, then submit the reference. Approval is manual and audited.</p><div className="form"><label>Amount (ZMW)<input type="number" min="0.01" step="0.01" value={topup.amount} onChange={(e) => setTopup({ ...topup, amount: e.target.value })} /></label><label>Payment method<select value={topup.method} onChange={(e) => setTopup({ ...topup, method: e.target.value })}>{PAYMENT_METHODS.filter((m) => m !== "cmt_wallet").map((m) => <option key={m} value={m}>{m.replaceAll("_", " ")}</option>)}</select></label>{topup.method !== "cash" && paySettings?.instructions?.[topup.method] && <div className="alert info">{paySettings.instructions[topup.method]}</div>}<label>Payment reference<input value={topup.reference} onChange={(e) => setTopup({ ...topup, reference: e.target.value })} /></label><label>Payment proof photo<input type="file" accept="image/*" onChange={(e) => setProof(e.target.files[0])} /></label><button className="btn primary" onClick={submitTopup} disabled={busy}>{busy ? <Spinner /> : "Submit top-up for verification"}</button></div></div>
+  return <div className="page"><h1><Wallet size={24} /> Wallet &amp; payments</h1><SuccessBox msg={msg} /><ErrorBox msg={err} /><ErrorBox msg={dataError} onRetry={retryData} />{dataLoading && <p className="muted" role="status">Loading wallet data…</p>}
+    <div className="stats-grid">
+      <div className="stat"><span>CMT wallet balance</span><b>{dataError || dataLoading ? "—" : fmtZMW(wallet?.balance || 0)}</b></div>
+      <div className="stat"><span>Pending deposits</span><b>{dataError || dataLoading ? "—" : fmtZMW(sumOf(pendingDeposits))}</b></div>
+      <div className="stat"><span>Total deposits</span><b>{dataError || dataLoading ? "—" : fmtZMW(sumOf(approvedDeposits))}</b></div>
+      <div className="stat"><span>Total spending</span><b>{dataError || dataLoading ? "—" : fmtZMW(-sumOf(spendings))}</b></div>
+      <div className="stat"><span>Refunds</span><b>{dataError || dataLoading ? "—" : fmtZMW(sumOf(refunds))}</b></div>
+    </div>
+    <div className="card" style={{ maxWidth: 560 }}><h2>Manual wallet top-up</h2><p className="muted">Pay using the administrator-provided instructions, then submit the reference. Approval is manual and audited. Your balance only changes when CMT approves the deposit.</p><div className="form"><label>Amount (ZMW)<input type="number" min="0.01" step="0.01" value={topup.amount} onChange={(e) => setTopup({ ...topup, amount: e.target.value })} /></label><label>Payment method<select value={topup.method} onChange={(e) => setTopup({ ...topup, method: e.target.value })}>{PAYMENT_METHODS.filter((m) => m !== "cmt_wallet").map((m) => <option key={m} value={m}>{m.replaceAll("_", " ")}</option>)}</select></label>{topup.method !== "cash" && paySettings?.instructions?.[topup.method] && <div className="alert info">{paySettings.instructions[topup.method]}</div>}<label>Payment reference<input value={topup.reference} onChange={(e) => setTopup({ ...topup, reference: e.target.value })} /></label><label>Payment proof photo<input type="file" accept="image/*" onChange={(e) => setProof(e.target.files[0])} /></label><button className="btn primary" onClick={submitTopup} disabled={busy}>{busy ? <Spinner /> : "Submit top-up for verification"}</button></div></div>
+    <h2>Wallet deposits</h2><div className="row"><div className="search"><Search size={16} /><input value={depositSearch} onChange={(e) => setDepositSearch(e.target.value)} placeholder="Search deposits by reference, method or status" /></div></div>
+    {dataError || dataLoading ? null : depositVisible.length === 0 ? <Empty title="No wallet deposits" hint="Top-ups you submit will appear here with their verification status." /> : <DataTable minWidth={944}><table><thead><tr><th>Ref</th><th>Amount</th><th>Method</th><th>Transaction reference</th><th>Proof</th><th>Status</th><th>Submitted</th></tr></thead><tbody>{depositVisible.map((d) => <tr key={d.id}><td>{d.ref}</td><td>{fmtZMW(d.amount)}</td><td>{d.method.replaceAll("_", " ")}</td><td>{d.reference || "—"}</td><td>{d.proofUrl ? <a href={d.proofUrl} target="_blank" rel="noreferrer">View</a> : "—"}</td><td><Badge tone={statusTone(d.status)}>{d.status.replaceAll("_", " ")}</Badge></td><td>{fmtDate(d.createdAt)}</td></tr>)}</tbody></table></DataTable>}
     <h2>Payment records</h2>{dataError || dataLoading ? null : pays.length === 0 ? <Empty title="No payments yet" hint="Manual payments you submit will appear here with their verification status." /> : <DataTable minWidth={944}><table><thead><tr><th>Ref</th><th>Type</th><th>Amount</th><th>Method</th><th>Reference</th><th>Status</th><th>Date</th></tr></thead><tbody>{pays.map((p) => <tr key={p.id}><td>{p.ref}</td><td>{p.type === "wallet_topup" ? "Wallet top-up" : "Trip / delivery"}</td><td>{fmtZMW(p.amount)}</td><td>{p.method.replaceAll("_", " ")}</td><td>{p.reference || "—"}</td><td><Badge tone={statusTone(p.status)}>{p.status.replaceAll("_", " ")}</Badge></td><td>{fmtDate(p.createdAt)}</td></tr>)}</tbody></table></DataTable>}
-    <h2>Wallet transactions</h2>{dataError || dataLoading ? null : transactions.length === 0 ? <Empty title="No wallet transactions" /> : <DataTable minWidth={480}><table><thead><tr><th>Type</th><th>Amount</th><th>Date</th></tr></thead><tbody>{transactions.map((t) => <tr key={t.id}><td>{t.type}</td><td>{fmtZMW(t.amount)}</td><td>{fmtDate(t.createdAt)}</td></tr>)}</tbody></table></DataTable>}
+    <h2>Wallet transactions</h2><div className="row"><div className="search"><Search size={16} /><input value={txSearch} onChange={(e) => setTxSearch(e.target.value)} placeholder="Search transactions by type or reference" /></div></div>
+    {dataError || dataLoading ? null : txVisible.length === 0 ? <Empty title="No wallet transactions" /> : <DataTable minWidth={640}><table><thead><tr><th>Type</th><th>Amount</th><th>Reference</th><th>Date</th></tr></thead><tbody>{txVisible.map((t) => <tr key={t.id}><td>{String(t.type || "").replaceAll("_", " ")}</td><td>{fmtZMW(t.amount)}</td><td>{t.bookingId || t.depositId || t.paymentId || t.reference || "—"}</td><td>{fmtDate(t.createdAt)}</td></tr>)}</tbody></table></DataTable>}
   </div>;
 }
 

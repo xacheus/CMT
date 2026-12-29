@@ -9,17 +9,19 @@ import { DEFAULT_DELIVERY_CHARGES, PRICING_CONFIG_DEFAULTS, PRICING_CONFIG_IDS, 
 import { buildPricingRuleDoc, INTER_TOWN_CATEGORIES, RIDE_CATEGORIES } from "../lib/pricing";
 import { uploadToCloudinary, FOLDERS } from "../lib/cloudinary";
 import { useFirestoreCollection } from "../lib/firestoreData";
+import { CHAMA_DISTRICT_LANDMARKS, CHAMA_SETTLEMENTS, CHAMA_WARDS, LOCATION_CATEGORIES, constituencyById, locationsToCsv, parseLocationsCsv } from "../lib/chamaDirectory";
 import MapView from "../components/MapView";
 import AdminOperationsMap from "../components/AdminOperationsMap";
 import { Badge, Empty, ErrorBox, Spinner, SuccessBox, fmtDate, statusTone, DataTable } from "../components/ui";
 import { userMessage } from "../lib/errors.js";
-import { ArrowRightLeft, BadgeCheck, CheckCircle2, Edit2, Eye, Map as MapIcon, MapPin, Plus, RefreshCw, Route as RouteIcon, Search, Tag, XCircle } from "lucide-react";
+import { ArrowRightLeft, BadgeCheck, CheckCircle2, Download, Edit2, Eye, Map as MapIcon, MapPin, Plus, RefreshCw, Route as RouteIcon, Search, Tag, Upload, XCircle } from "lucide-react";
 
 const TABS = [
   ["map", "Map & operations", MapPin],
   ["overview", "Service area & routes", RouteIcon],
   ["routes", "Routes & Distance Management", RouteIcon],
   ["places", "Chama Boma places", BadgeCheck],
+  ["wards", "Wards & settlements", MapIcon],
   ["aliases", "Aliases & local names", Tag],
   ["destinations", "Inter-town destinations", ArrowRightLeft],
   ["pricing", "Pricing & fixed fares", Tag],
@@ -73,7 +75,8 @@ export default function AdminLocations() {
   const { user } = useAuth();
   const [tab, setTab] = useState("overview");
   const [msg, setMsg] = useState(""), [err, setErr] = useState(""), [busy, setBusy] = useState("");
-  const [placeForm, setPlaceForm] = useState({ name: "", category: "landmark", lat: "", lng: "", aliases: "", source: "", sourceUrl: "", verificationStatus: "pending", active: true, photo: null });
+  const [placeForm, setPlaceForm] = useState({ name: "", category: "landmark", lat: "", lng: "", aliases: "", source: "", sourceUrl: "", verificationStatus: "pending", active: true, photo: null, wardId: "", scope: "local" });
+  const [importPreview, setImportPreview] = useState(null);
   const [aliasForm, setAliasForm] = useState({ placeId: "", alias: "" });
   const [configEdits, setConfigEdits] = useState({});
   const [fixedEdits, setFixedEdits] = useState({});
@@ -112,6 +115,10 @@ export default function AdminLocations() {
   const localArea = configEdits.__area || storedArea;
   const localPlaces = places.rows.filter((p) => p.scope === "local");
   const destPlaces = places.rows.filter((p) => p.scope === "inter_town");
+  // Administrative wards (never passenger destinations) and district villages,
+  // settlements and landmarks, seeded from the Chama District directory.
+  const wardRows = places.rows.filter((p) => p.scope === "administrative");
+  const districtRows = places.rows.filter((p) => p.scope === "district");
   const activeRoutes = routes.rows.length ? routes.rows : [];
   const statusOf = (routeId) => routeStatus.rows.find((s) => s.routeId === routeId);
   const ruleDoc = (configId) => pricingRules.rows.find((r) => r.configId === configId || r.id === configId);
@@ -128,11 +135,11 @@ export default function AdminLocations() {
   };
 
   const initializeDirectory = async () => {
-    if (!confirm("Populate the verified Chama Boma Town Centre, landmarks, aliases, two inter-town routes and four pricing configs in the CMT location directory? Existing verified records are updated, not deleted; no road distances or fares are invented.")) return;
+    if (!confirm("Populate the verified Chama Boma Town Centre, landmarks, aliases, the Chama District wards and settlements, the inter-town routes and the pricing configs in the CMT location directory? Existing verified records are updated, not deleted; no road distances or fares are invented.")) return;
     setBusy("seed"); setErr(""); setMsg("");
     try {
       const result = await seedVerifiedDirectory(db, user.uid);
-      setMsg(`Verified directory ready: ${result.places} places, ${result.routes} inter-town routes. Use "Calculate road route" to record real distances and travel times.`);
+      setMsg(`Verified directory ready: ${result.places} places (including ${result.wards} administrative wards and ${result.settlements} district settlements), ${result.routes} inter-town routes. Use "Calculate road route" to record real distances and travel times.`);
     } catch (e) { setErr(userMessage(e)); } finally { setBusy(""); }
   };
 
@@ -181,6 +188,7 @@ export default function AdminLocations() {
           updatedAt: serverTimestamp(),
         }, { merge: true });
         await audit(`route.calculated.${direction}`, "routes", route.id, { distanceKm: result.distanceKm, durationMinutes: result.durationMinutes, source: result.source });
+        await archiveRouteCalculation(route, direction, result);
         setMsg(`${route.name} (${direction}): ${result.distanceKm.toFixed(1)} km, ~${Math.round(result.durationMinutes)} min — ${result.source}.`);
       }
       clearDirectoryCache();
@@ -222,6 +230,7 @@ export default function AdminLocations() {
       aliases: (place.localNames || aliasesFor({ placeAliases: placeAliases.rows, places: places.rows }, place.id)).join(", "),
       source: place.source || "", sourceUrl: place.sourceUrl || "",
       verificationStatus: place.verificationStatus || "pending", active: place.active !== false, photo: null,
+      wardId: place.wardId || "", scope: place.scope || "local",
     });
     setTab("places"); setErr(""); setMsg("");
     window.scrollTo?.({ top: 0, behavior: "smooth" });
@@ -237,13 +246,20 @@ export default function AdminLocations() {
       if (placeForm.photo) photo = await uploadToCloudinary(placeForm.photo, FOLDERS.verification);
       const id = placeForm.id || `place-${Date.now().toString(36)}`;
       const aliases = placeForm.aliases.split(",").map((a) => a.trim()).filter(Boolean);
+      const ward = wardRows.find((w) => w.id === placeForm.wardId) || null;
       const payload = {
-        name: placeForm.name.trim(), category: placeForm.category, scope: "local", areaId: VERIFIED_AREA.id,
+        name: placeForm.name.trim(), category: placeForm.category,
+        scope: placeForm.scope || "local",
+        areaId: (placeForm.scope || "local") === "local" ? VERIFIED_AREA.id : null,
         lat, lng, active: placeForm.active, verificationStatus: placeForm.verificationStatus,
         source: placeForm.source.trim(), sourceUrl: placeForm.sourceUrl.trim(),
         verifiedBy: placeForm.verificationStatus === "verified" ? user.uid : "",
         verifiedAt: placeForm.verificationStatus === "verified" ? serverTimestamp() : null,
         localNames: aliases,
+        // The administrator owns this pin from now on: their saved coordinates
+        // and edits are never overwritten by the read-time baseline.
+        pinConfirmedByOwner: true,
+        ...(ward ? { wardId: ward.id, constituencyId: ward.constituencyId, constituencyName: ward.constituencyName } : { wardId: null }),
         ...(photo.url ? { photoUrl: photo.url, photoPublicId: photo.publicId } : {}),
         updatedAt: serverTimestamp(), updatedBy: user.uid,
       };
@@ -253,14 +269,14 @@ export default function AdminLocations() {
         const exists = placeAliases.rows.some((a) => a.placeId === id && a.alias.toLowerCase() === alias.toLowerCase());
         if (exists) continue;
         await addDoc(collection(db, "place_aliases"), {
-          placeId: id, alias, normalizedAlias: alias.toLowerCase(), scope: "local", active: true,
+          placeId: id, alias, normalizedAlias: alias.toLowerCase(), scope: payload.scope || "local", active: true,
           source: payload.source, createdAt: serverTimestamp(),
         });
       }
-      await audit(placeForm.id ? "place.updated" : "place.created", "places", id, { name: payload.name, verificationStatus: payload.verificationStatus });
+      await audit(placeForm.id ? "place.updated" : "place.created", "places", id, { name: payload.name, verificationStatus: payload.verificationStatus, wardId: payload.wardId || null });
       clearDirectoryCache();
       setMsg(`${payload.name} saved to places and landmarks. Add or manage aliases in the Aliases tab.`);
-      setPlaceForm({ name: "", category: "landmark", lat: "", lng: "", aliases: "", source: "", sourceUrl: "", verificationStatus: "pending", active: true, photo: null });
+      setPlaceForm({ name: "", category: "landmark", lat: "", lng: "", aliases: "", source: "", sourceUrl: "", verificationStatus: "pending", active: true, photo: null, wardId: "", scope: "local" });
     } catch (e) { setErr(userMessage(e)); } finally { setBusy(""); }
   };
 
@@ -334,6 +350,82 @@ export default function AdminLocations() {
   };
 
   const categoriesFor = (configId) => (configId === PRICING_CONFIG_IDS.delivery ? ["delivery"] : [...RIDE_CATEGORIES]);
+
+  /* ---- Wards, settlements and directory import/export ---- */
+
+  const setWardPatch = async (wardRow, patch, action) => {
+    try {
+      await updateDoc(doc(db, "places", wardRow.id), { ...patch, updatedAt: serverTimestamp(), updatedBy: user.uid });
+      await audit(action, "places", wardRow.id, patch);
+      clearDirectoryCache();
+      setMsg(`${wardRow.name} updated.`);
+    } catch (e) { setErr(userMessage(e)); }
+  };
+
+  const seedWardsAndSettlements = async () => {
+    if (!confirm(`Register ${CHAMA_WARDS.length} administrative wards, ${CHAMA_SETTLEMENTS.length} settlements and ${CHAMA_DISTRICT_LANDMARKS.length} district landmarks from the verified Chama District directory? Existing records are never overwritten wholesale; administrator-confirmed pins and edits always win.`)) return;
+    setBusy("seedwards"); setErr(""); setMsg("");
+    try {
+      const result = await seedVerifiedDirectory(db, user.uid);
+      setMsg(`Chama District directory registered: ${result.wards} wards, ${result.settlements} settlements (${result.places} places, ${result.routes} routes in total). Unverified candidates carry no coordinates until you capture their pins.`);
+    } catch (e) { setErr(userMessage(e)); } finally { setBusy(""); }
+  };
+
+  const exportLocations = () => {
+    try {
+      const csv = locationsToCsv([...places.rows, ...landmarks.rows]);
+      const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+      const a = document.createElement("a");
+      a.href = url; a.download = `cmt-locations-${new Date().toISOString().slice(0, 10)}.csv`; a.click();
+      URL.revokeObjectURL(url);
+      setMsg(`Exported ${places.rows.length} location records as CSV.`);
+    } catch (e) { setErr(userMessage(e)); }
+  };
+
+  const previewImport = async (file) => {
+    setErr(""); setMsg(""); setImportPreview(null);
+    try {
+      const text = await file.text();
+      const result = parseLocationsCsv(text, { wards: wardRows.length ? wardRows : CHAMA_WARDS });
+      if (result.errors.length) {
+        setErr(`The file has ${result.errors.length} problem(s): ${result.errors.slice(0, 6).join(" ")}${result.errors.length > 6 ? "…" : ""}`);
+        if (!result.rows.length) return;
+      }
+      setImportPreview({ rows: result.rows, fileName: file.name });
+    } catch (e) { setErr(userMessage(e)); }
+  };
+
+  const confirmImport = async () => {
+    if (!importPreview?.rows?.length) return;
+    setBusy("import"); setErr(""); setMsg("");
+    try {
+      const stamp = { createdAt: serverTimestamp(), updatedAt: serverTimestamp(), updatedBy: user.uid, importedBy: user.uid };
+      for (const row of importPreview.rows) {
+        const payload = { ...row, ...stamp, source: row.source || "Imported by an administrator" };
+        await setDoc(doc(db, "places", row.id), payload, { merge: true });
+        if (row.scope !== "administrative" && row.category !== "ward") {
+          await setDoc(doc(db, "landmarks", `landmark-${row.id}`), { ...payload, id: `landmark-${row.id}`, placeId: row.id }, { merge: true });
+        }
+      }
+      await audit("locations.imported", "places", importPreview.fileName, { rows: importPreview.rows.length, file: importPreview.fileName });
+      clearDirectoryCache();
+      setMsg(`Imported ${importPreview.rows.length} location record(s) from ${importPreview.fileName}. Unverified rows stay out of passenger search until approved.`);
+      setImportPreview(null);
+    } catch (e) { setErr(userMessage(e)); } finally { setBusy(""); }
+  };
+
+  const archiveRouteCalculation = async (route, direction, result) => {
+    await addDoc(collection(db, "route_calculations"), {
+      routeId: route.id, routeName: route.name, direction,
+      origin: route.origin, destination: route.destination,
+      distanceKm: result.distanceKm, distanceMetres: result.distanceMetres ?? null,
+      durationMinutes: result.durationMinutes, routeSource: result.source,
+      provider: result.provider || null, profile: result.profile || null,
+      distanceSource: "automatic", verificationStatus: route.verificationStatus || "unverified",
+      pointCount: Array.isArray(result.points) ? result.points.length : 0,
+      calculatedAt: serverTimestamp(), calculatedBy: user.uid,
+    }).catch(() => {});
+  };
 
   const filteredRoutes = useMemo(() => {
     const q = routeSearch.trim().toLowerCase();
@@ -493,7 +585,7 @@ export default function AdminLocations() {
   };
 
   return <div className="page">
-    <div className="row-between"><div><h1><MapPin size={25} /> Locations &amp; routes</h1><p className="muted">Chama Boma Town Centre local directory · Chama Boma ↔ Matumbo, Lundazi, Makeni, Kalinku</p></div><button className="btn secondary sm" onClick={initializeDirectory} disabled={!!busy}>{busy === "seed" ? <Spinner /> : <RefreshCw size={14} />} Initialize verified directory</button></div>
+    <div className="row-between"><div><h1><MapPin size={25} /> Locations &amp; routes</h1><p className="muted">Chama Boma Town Centre · Chama District wards and settlements · Chama Boma ↔ Matumbo, Lundazi, Makeni, Kalinku</p></div><button className="btn secondary sm" onClick={initializeDirectory} disabled={!!busy}>{busy === "seed" ? <Spinner /> : <RefreshCw size={14} />} Initialize verified directory</button></div>
     <ErrorBox msg={dataError} onRetry={retryData} /><ErrorBox msg={err} /><SuccessBox msg={msg} />
     {dataLoading && <p className="muted" role="status">Loading location and route records…</p>}
     <div className="admin-tabs" role="tablist">{TABS.map(([id, label, Icon]) => <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? "admin-tab active" : "admin-tab"} onClick={() => setTab(id)}><Icon size={15} /> {label}</button>)}</div>
@@ -726,7 +818,17 @@ export default function AdminLocations() {
         <p className="muted">Only add coordinates from a real map source (Google Maps or OpenStreetMap). Record the source and verify the landmark before activating it in passenger search.</p>
         <div className="form">
           <div className="row"><label style={{ flex: "1 1 220px" }}>Verified name<input value={placeForm.name} onChange={(e) => setPlaceForm({ ...placeForm, name: e.target.value })} /></label>
-            <label style={{ flex: "1 1 160px" }}>Category<select value={placeForm.category} onChange={(e) => setPlaceForm({ ...placeForm, category: e.target.value })}>{["landmark", "market", "hospital", "clinic", "council", "school", "business", "public_service", "residential", "town_centre"].map((c) => <option key={c} value={c}>{c.replaceAll("_", " ")}</option>)}</select></label></div>
+            <label style={{ flex: "1 1 160px" }}>Category<select value={placeForm.category} onChange={(e) => setPlaceForm({ ...placeForm, category: e.target.value })}>{LOCATION_CATEGORIES.map((c) => <option key={c} value={c}>{c.replaceAll("_", " ")}</option>)}</select></label>
+            <label style={{ flex: "1 1 160px" }}>Scope<select value={placeForm.scope} onChange={(e) => setPlaceForm({ ...placeForm, scope: e.target.value })}>
+              <option value="local">Chama Boma local</option>
+              <option value="district">Chama District</option>
+              <option value="inter_town">Inter-town destination</option>
+            </select></label></div>
+          <div className="row"><label style={{ flex: "1 1 240px" }}>Ward (optional — assigns the place to a district ward)<select value={placeForm.wardId || ""} onChange={(e) => setPlaceForm({ ...placeForm, wardId: e.target.value })}>
+            <option value="">Not assigned to a ward</option>
+            {wardRows.map((w) => <option key={w.id} value={w.id}>{w.name} · {w.constituencyName}</option>)}
+          </select></label>
+            {placeForm.wardId && <p className="muted">Constituency: {wardRows.find((w) => w.id === placeForm.wardId)?.constituencyName || "—"}</p>}</div>
           <div className="row"><label style={{ flex: "1 1 140px" }}>Latitude (from map)<input readOnly value={placeForm.lat} placeholder="Pick on map" /></label>
             <label style={{ flex: "1 1 140px" }}>Longitude (from map)<input readOnly value={placeForm.lng} placeholder="Pick on map" /></label>
             <button type="button" className={mapCaptureTarget === "place" ? "btn secondary sm" : "btn ghost sm"} onClick={() => setMapCaptureTarget(mapCaptureTarget === "place" ? null : "place")}><MapPin size={14} /> {mapCaptureTarget === "place" ? "Click map to capture…" : "Pick on map"}</button></div>
@@ -748,7 +850,7 @@ export default function AdminLocations() {
           <div className="row"><label style={{ flex: "1 1 180px" }}>Verification status<select value={placeForm.verificationStatus} onChange={(e) => setPlaceForm({ ...placeForm, verificationStatus: e.target.value })}>{["pending", "under_review", "verified", "deactivated"].map((s) => <option key={s}>{s}</option>)}</select></label>
             <label className="check"><input type="checkbox" checked={placeForm.active} onChange={(e) => setPlaceForm({ ...placeForm, active: e.target.checked })} /> Active in passenger search</label></div>
           <label>Landmark photo (Cloudinary)<input type="file" accept="image/*" onChange={(e) => setPlaceForm({ ...placeForm, photo: e.target.files[0] })} /></label>
-          <div className="row"><button className="btn primary" onClick={savePlace} disabled={busy === "place"}>{busy === "place" ? <Spinner /> : <Plus size={15} />} {placeForm.id ? "Save place & audit" : "Add place & audit"}</button>{placeForm.id && <button className="btn ghost" onClick={() => setPlaceForm({ name: "", category: "landmark", lat: "", lng: "", aliases: "", source: "", sourceUrl: "", verificationStatus: "pending", active: true, photo: null })}>Cancel edit</button>}</div>
+          <div className="row"><button className="btn primary" onClick={savePlace} disabled={busy === "place"}>{busy === "place" ? <Spinner /> : <Plus size={15} />} {placeForm.id ? "Save place & audit" : "Add place & audit"}</button>{placeForm.id && <button className="btn ghost" onClick={() => setPlaceForm({ name: "", category: "landmark", lat: "", lng: "", aliases: "", source: "", sourceUrl: "", verificationStatus: "pending", active: true, photo: null, wardId: "", scope: "local" })}>Cancel edit</button>}</div>
         </div>
       </div>
       <div className="card"><h2>Chama Boma places &amp; verified landmarks ({localPlaces.length})</h2>
@@ -766,6 +868,64 @@ export default function AdminLocations() {
             </tr>)}
           </tbody></table></DataTable>}
         <p className="muted">Landmark records: {landmarks.rows.length} · Places: {places.rows.length}</p>
+      </div>
+    </>}
+
+    {tab === "wards" && <>
+      <div className="card"><h2>Chama District administrative wards ({wardRows.length})</h2>
+        <p className="muted">The 24 wards of Chama District from the District Integrated Development Plan (13 in Chama North, 11 in Chama South), registered as administrative records — never as passenger destinations. The National Assembly and council reporting confirm a newly created third constituency, Chama Central; official ward boundaries under it are not yet published, so reassign a ward only from an official delimitation publication.</p>
+        <div className="row"><button className="btn secondary sm" onClick={seedWardsAndSettlements} disabled={!!busy}>{busy === "seedwards" ? <Spinner /> : <RefreshCw size={14} />} Register wards &amp; settlements directory</button></div>
+        {wardRows.length === 0 ? <Empty title="No wards registered yet" hint="Run “Register wards & settlements directory” to create the 24 ward records." /> :
+          <DataTable minWidth={1062}><table><thead><tr><th>Ward</th><th>Constituency</th><th>Area / population</th><th>Places assigned</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+            {wardRows.map((w) => {
+              const linked = places.rows.filter((p) => p.wardId === w.id && p.scope !== "administrative");
+              return <tr key={w.id}>
+                <td><b>{w.name}</b>{(w.aliases || []).length > 0 && <small>also: {w.aliases.join(", ")}</small>}</td>
+                <td><select value={w.constituencyId || ""} onChange={(e) => setWardPatch(w, { constituencyId: e.target.value, constituencyName: constituencyById(e.target.value)?.name || "" }, "ward.constituency_updated")} aria-label={`Constituency for ${w.name}`}>
+                  <option value="">Not assigned</option>
+                  {["chama-north", "chama-south", "chama-central"].map((id) => <option key={id} value={id}>{constituencyById(id)?.name || id}</option>)}
+                </select></td>
+                <td>{w.areaSqKm ? `${w.areaSqKm} km²` : "—"}{w.population ? ` · ${w.population} people` : ""}</td>
+                <td>{linked.length ? linked.map((p) => p.name).join(", ") : "—"}</td>
+                <td><Badge tone={w.verificationStatus === "verified" ? "success" : "info"}>{w.verificationStatus || "registered"}</Badge><Badge tone={w.active !== false ? "success" : "warn"}>{w.active !== false ? "active" : "off"}</Badge></td>
+                <td><div className="row">
+                  {w.verificationStatus !== "verified" && <button className="btn secondary sm" onClick={() => setWardPatch(w, { verificationStatus: "verified", verifiedBy: user.uid, verifiedAt: serverTimestamp() }, "ward.verified")}>Verify</button>}
+                  <button className="btn ghost sm" onClick={() => setWardPatch(w, { active: w.active === false }, w.active === false ? "ward.activated" : "ward.deactivated")}>{w.active === false ? "Activate" : "Deactivate"}</button>
+                </div></td>
+              </tr>;
+            })}
+          </tbody></table></DataTable>}
+      </div>
+      <div className="card"><h2>Villages, settlements &amp; district landmarks ({districtRows.length})</h2>
+        <p className="muted">Verified pins come from public map data with their source recorded. Candidates without coordinates stay out of passenger search until you open them here, edit, and capture the pin on the map — coordinates save automatically when you click the map.</p>
+        {districtRows.length === 0 ? <Empty title="No district settlements registered yet" hint="Run “Register wards & settlements directory” above." /> :
+          <DataTable minWidth={1180}><table><thead><tr><th>Name</th><th>Category</th><th>Ward</th><th>Coordinates</th><th>Verification / source</th><th>Active</th><th>Actions</th></tr></thead><tbody>
+            {districtRows.map((s) => <tr key={s.id}>
+              <td><b>{s.name}</b>{(s.localNames || []).length > 0 && <small>also: {s.localNames.join(", ")}</small>}</td>
+              <td>{String(s.category || "village").replaceAll("_", " ")}</td>
+              <td>{wardRows.find((w) => w.id === s.wardId)?.name || "—"}</td>
+              <td>{Number.isFinite(Number(s.lat)) && s.lat != null && Number.isFinite(Number(s.lng)) && s.lng != null ? `${Number(s.lat).toFixed(5)}, ${Number(s.lng).toFixed(5)}` : <Badge tone="warn">pin pending</Badge>}</td>
+              <td><Badge tone={s.verificationStatus === "verified" ? "success" : s.verificationStatus === "candidate" ? "warn" : "info"}>{s.verificationStatus || "pending"}</Badge><small>{s.source || "No source recorded"}</small></td>
+              <td><Badge tone={s.active !== false ? "success" : "warn"}>{s.active !== false ? "active" : "off"}</Badge></td>
+              <td><div className="row">
+                <button className="btn ghost sm" onClick={() => editPlace(s)}><Edit2 size={13} /> Edit / pin</button>
+                {s.verificationStatus !== "verified" && s.lat != null && Number.isFinite(Number(s.lat)) && s.lng != null && Number.isFinite(Number(s.lng)) && <button className="btn secondary sm" onClick={() => setWardPatch(s, { verificationStatus: "verified", verifiedBy: user.uid, verifiedAt: serverTimestamp() }, "settlement.verified")}>Verify</button>}
+                <button className="btn ghost sm" onClick={() => setWardPatch(s, { active: s.active === false }, s.active === false ? "settlement.activated" : "settlement.deactivated")}>{s.active === false ? "Activate" : "Deactivate"}</button>
+              </div></td>
+            </tr>)}
+          </tbody></table></DataTable>}
+      </div>
+      <div className="card"><h2>Import &amp; export locations</h2>
+        <p className="muted">Export every location record (wards, settlements, landmarks, places) as CSV, or import rows with the columns <code>id, name, category, scope, constituency, wardId, district, province, lat, lng, aliases, source, sourceUrl, verificationStatus, active, osmId</code>. Coordinates must be real numbers or blank — the import never invents a pin, and every import is audited.</p>
+        <div className="row">
+          <button className="btn secondary sm" onClick={exportLocations}><Download size={14} /> Export locations CSV</button>
+          <label style={{ margin: 0 }}>Import CSV<input type="file" accept=".csv,text/csv" onChange={(e) => previewImport(e.target.files[0])} style={{ maxWidth: 240 }} /></label>
+        </div>
+        {importPreview && <div style={{ marginTop: 10 }}>
+          <p className="muted">{importPreview.fileName}: <b>{importPreview.rows.length}</b> valid row(s) ready to import.</p>
+          <DataTable minWidth={720}><table><thead><tr><th>Name</th><th>Scope</th><th>Category</th><th>Ward</th><th>Coordinates</th><th>Status</th></tr></thead><tbody>{importPreview.rows.slice(0, 8).map((r) => <tr key={r.id}><td>{r.name}</td><td>{r.scope}</td><td>{r.category}</td><td>{(wardRows.find((w) => w.id === r.wardId) || {}).name || r.wardId || "—"}</td><td>{r.lat != null ? `${r.lat}, ${r.lng}` : "—"}</td><td>{r.verificationStatus}</td></tr>)}</tbody></table></DataTable>
+          <button className="btn primary sm" onClick={confirmImport} disabled={busy === "import"}>{busy === "import" ? <Spinner /> : <Upload size={14} />} Import {importPreview.rows.length} row(s) &amp; audit</button>
+        </div>}
       </div>
     </>}
 

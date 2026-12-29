@@ -252,6 +252,18 @@ const brevoConfigStatus = onCall({ secrets: otpSecrets }, callable(getBrevoConfi
 
 function emailTrigger(handler) {
   return async (event) => {
+    // Firestore triggers fire at-least-once: a retried delivery of the same
+    // event must never resend the same email. One create() per CloudEvent id
+    // turns a redelivery into a no-op (ALREADY_EXISTS → return quietly).
+    const lockId = event?.id || null;
+    if (lockId) {
+      try {
+        await db().collection("email_event_locks").doc(lockId).create({ createdAt: FieldValue.serverTimestamp() });
+      } catch (error) {
+        if (error?.code === 6) return; // ALREADY_EXISTS: this event was already processed.
+        console.error(`CMT email event lock check failed (processing anyway): ${safeError(error)}`);
+      }
+    }
     try { await handler(event); } catch (error) { console.error(`CMT email trigger failed: ${safeError(error)}`); }
   };
 }
@@ -362,6 +374,12 @@ const emailOnPaymentCreated = onDocumentCreated({ document: "payments/{paymentId
   const payment = event.data.data(), paymentId = event.params.paymentId;
   const paymentStatus = String(payment.status || "pending").replaceAll("_", " ");
   const details = [["Reference", payment.ref || paymentId], ["Amount", amount(payment.amount)], ["Method", String(payment.method || "").replaceAll("_", " ")], ["Status", paymentStatus]];
+  if (payment.type === "wallet_topup") {
+    const depositDetails = [...details, ...(payment.reference ? [["Transaction reference", payment.reference]] : [])];
+    await sendTransactional(payment.userId, "Wallet deposit received", `Your CMT wallet deposit of ${amount(payment.amount)} was submitted for verification. Your balance will not change until an administrator approves it.`, depositDetails, paymentId, "wallet_deposit");
+    await sendToUsers(await adminIds(), (uid) => ({ userId: uid, template: "transactional", data: { title: "New wallet deposit for verification", message: "A passenger wallet deposit is waiting for verification.", details: depositDetails }, relatedId: paymentId, relatedType: "wallet_deposit" }));
+    return;
+  }
   await sendToUsers(await adminIds(), (uid) => ({ userId: uid, template: "transactional", data: { title: "New manual payment for review", message: `A CMT manual payment is ${paymentStatus}.`, details }, relatedId: paymentId, relatedType: "payment" }));
   await sendTransactional(payment.userId, "Payment submitted", `Your manual payment was submitted with status ${paymentStatus}. Administrator verification is required before approval.`, details, paymentId, "payment");
 }));
@@ -371,9 +389,51 @@ const emailOnPaymentUpdated = onDocumentUpdated({ document: "payments/{paymentId
   if (before.status === after.status) return;
   const paymentId = event.params.paymentId;
   const details = [["Reference", after.ref || paymentId], ["Amount", amount(after.amount)], ["Status", String(after.status).replaceAll("_", " ")], ...(after.status === "rejected" && after.rejectionReason ? [["Reason", after.rejectionReason]] : [])];
+  if (after.type === "wallet_topup") {
+    const isDepositApproval = after.status === "approved", walletPart = Number(after.walletAmount);
+    if (isDepositApproval) {
+      await sendTransactional(after.userId, "Wallet deposit approved", `Your CMT wallet deposit of ${amount(after.amount)} was verified and credited to your wallet.`, details, paymentId, "wallet_deposit");
+      await sendSafely({ userId: after.userId, template: "receipt", data: { reference: after.ref || paymentId, amount: after.amount, status: after.status, method: after.method, kind: "Wallet top-up", date: dateString(after.reviewedAt) }, relatedId: paymentId, relatedType: "wallet_deposit_receipt" });
+    } else if (after.status === "rejected") {
+      await sendTransactional(after.userId, "Wallet deposit rejected", `Your CMT wallet deposit of ${amount(after.amount)} was not approved, so nothing was credited to your wallet. You can submit the deposit again after checking the details.`, details, paymentId, "wallet_deposit");
+    } else {
+      await sendTransactional(after.userId, `Wallet deposit ${String(after.status).replaceAll("_", " ")}`, `Your CMT wallet deposit status is now ${String(after.status).replaceAll("_", " ")}.`, details, paymentId, "wallet_deposit");
+    }
+    if (isDepositApproval) await notifyDriverOfEarnings(after);
+    return;
+  }
   await sendTransactional(after.userId, `Payment ${String(after.status).replaceAll("_", " ")}`, `Your CMT payment status is now ${String(after.status).replaceAll("_", " ")}.`, details, paymentId, "payment");
-  if (after.status === "approved") await sendSafely({ userId: after.userId, template: "receipt", data: { reference: after.ref || paymentId, amount: after.amount, status: after.status, method: after.method, kind: after.type === "wallet_topup" ? "Wallet top-up" : "Payment", date: dateString(after.reviewedAt) }, relatedId: paymentId, relatedType: "payment_receipt" });
+  if (after.status === "approved") {
+    await sendSafely({ userId: after.userId, template: "receipt", data: { reference: after.ref || paymentId, amount: after.amount, status: after.status, method: after.method, kind: "Payment", date: dateString(after.reviewedAt) }, relatedId: paymentId, relatedType: "payment_receipt" });
+    await notifyDriverOfEarnings(after);
+  }
 }));
+
+/** A driver's earnings change when the customer's payment for their completed
+ *  job is approved. Tell that driver what became payable, from the job record. */
+async function notifyDriverOfEarnings(payment) {
+  try {
+    const jobId = payment.bookingId || payment.deliveryId;
+    const collectionName = payment.bookingId ? "bookings" : payment.deliveryId ? "deliveries" : null;
+    if (!jobId || !collectionName) return;
+    const job = await db().doc(`${collectionName}/${jobId}`).get();
+    if (!job.exists || !job.data().driverId) return;
+    const data = job.data();
+    const gross = Number(collectionName === "deliveries" ? data.price : data.fare) || 0;
+    const commission = Number(data.commission) || 0;
+    // A partial wallet payment leaves the cash remainder with the driver in person.
+    const cashHeld = String(data.secondaryMethod || "") === "cash" ? Math.max(0, Math.min(Number(data.secondaryAmount) || 0, gross)) : 0;
+    await sendTransactional(data.driverId, "Earnings updated", `The payment for ${payment.ref || jobId} was approved. Your earnings from this job are now payable according to CMT's withdrawal rules.`, [
+      ["Reference", payment.ref || jobId],
+      ["Gross", amount(gross)],
+      ["CMT commission", amount(commission)],
+      ...(cashHeld > 0 ? [["Cash collected from the passenger", amount(cashHeld)]] : []),
+      ["Payable digitally", amount(gross - commission - cashHeld)],
+    ], jobId, "driver_earnings");
+  } catch (error) {
+    console.error(`CMT driver earnings email failed: ${safeError(error)}`);
+  }
+}
 
 const emailOnDriverCreated = onDocumentCreated({ document: "drivers/{driverId}", secrets: brevoSecrets }, emailTrigger(async (event) => {
   const driver = event.data.data(), driverId = event.params.driverId;

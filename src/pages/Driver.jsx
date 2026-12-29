@@ -5,6 +5,7 @@ import { useAuth } from "../context/AuthContext";
 import { fmtZMW, notify } from "../lib/domain";
 import { driverBalance, driverEarning, haversineKm, rideTotal, waitingFee } from "../lib/money";
 import { requestWithdrawal, transitionTrip } from "../lib/trips";
+import { uploadToCloudinary, FOLDERS } from "../lib/cloudinary";
 import { isOnline, useLowData } from "../lib/network";
 import { SERVICE_UNAVAILABLE } from "../lib/offlineQueue";
 import { fmtDate, Badge, Empty, ErrorBox, SuccessBox, Spinner, statusTone, DataTable } from "../components/ui";
@@ -390,7 +391,7 @@ export function DriverDeliveries() {
   const dataError = driverError || pendingRequest.error || assignedRequest.error;
   const dataLoading = driverLoading || pendingRequest.loading || assignedRequest.loading;
   const retryData = () => { retryDriver(); pendingRequest.retry(); assignedRequest.retry(); };
-  const [err, setErr] = useState(""), [msg, setMsg] = useState(""), [pins, setPins] = useState({}), [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(""), [msg, setMsg] = useState(""), [pins, setPins] = useState({}), [busy, setBusy] = useState(false), [podPhotos, setPodPhotos] = useState({});
   const traceJobRef = useRef(null);
   const { location: courierLocation } = useLocationTracking(driver, (point) => recordTracePoint(traceJobRef.current, point, user.uid));
   const liveDelivery = assigned.find((d) => ["parcel_collected", "in_transit"].includes(d.status));
@@ -411,7 +412,8 @@ export function DriverDeliveries() {
     {d.status === "arrived_at_pickup" && <button className="btn primary" onClick={() => act(d, ["arrived_at_pickup"], { status: "parcel_collected", collectedAt: serverTimestamp() }, "Parcel collected")}>Confirm parcel collected</button>}
     {d.status === "parcel_collected" && <button className="btn primary" onClick={() => act(d, ["parcel_collected"], { status: "in_transit", dispatchedAt: serverTimestamp() }, "Parcel in transit")}>Start transit</button>}
     {d.status === "delivered" && d.actualDistanceKm != null && <p className="muted">Quoted road distance: {d.distanceKm} km · Actual travelled (GPS): {d.actualDistanceKm} km. The delivery price stays as quoted.</p>}
-    {d.status === "in_transit" && <div className="form inline-form"><label>Recipient delivery PIN<input inputMode="numeric" maxLength={4} value={pins[d.id] || ""} onChange={(e) => setPins({ ...pins, [d.id]: e.target.value })} /></label><button className="btn primary" disabled={busy} onClick={async () => { const pin = pins[d.id] || ""; if (!pin.trim()) return setErr("Enter the recipient delivery PIN."); const actual = await actualDistanceFor(d.id); act(d, ["in_transit"], { status: "delivered", deliveredAt: serverTimestamp(), pinVerified: true, pinAttempt: pin.trim(), ...(actual || {}) }, "Delivery confirmed."); }}>Verify PIN & deliver</button></div>}
+    {d.status === "delivered" && d.proofOfDeliveryUrl && <p className="muted"><a href={d.proofOfDeliveryUrl} target="_blank" rel="noreferrer">Proof of delivery photo</a></p>}
+    {d.status === "in_transit" && <div className="form inline-form"><label>Recipient delivery PIN<input inputMode="numeric" maxLength={4} value={pins[d.id] || ""} onChange={(e) => setPins({ ...pins, [d.id]: e.target.value })} /></label><label>Proof of delivery photo (optional)<input type="file" accept="image/*" onChange={(e) => setPodPhotos((current) => ({ ...current, [d.id]: e.target.files[0] || null }))} /></label><button className="btn primary" disabled={busy} onClick={async () => { const pin = pins[d.id] || ""; if (!pin.trim()) return setErr("Enter the recipient delivery PIN."); setBusy(true); setErr(""); try { const actual = await actualDistanceFor(d.id); let pod = {}; const photo = podPhotos[d.id]; if (photo) pod = await uploadToCloudinary(photo, FOLDERS.deliveries, {}); await act(d, ["in_transit"], { status: "delivered", deliveredAt: serverTimestamp(), pinVerified: true, pinAttempt: pin.trim(), ...(pod.url ? { proofOfDeliveryUrl: pod.url, proofOfDeliveryPublicId: pod.publicId } : {}), ...(actual || {}) }, "Delivery confirmed."); } catch (e) { setErr(userMessage(e)); setBusy(false); } }}>Verify PIN & deliver</button></div>}
   </div>)}</div>;
 }
 

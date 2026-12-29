@@ -1,5 +1,5 @@
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { Home, History, Wallet, User, LayoutDashboard, Car, ShieldCheck, LogOut, X, Bell, Package, CreditCard, BarChart3, Users, FileCheck, Tag, Megaphone, ScrollText, LifeBuoy, Navigation, MapPin, Map as MapIcon, MoreHorizontal, ClipboardList } from "lucide-react";
+import { Home, History, Wallet, User, LayoutDashboard, Car, ShieldCheck, LogOut, X, Bell, Package, CreditCard, BarChart3, Users, FileCheck, Tag, Megaphone, ScrollText, LifeBuoy, Navigation, MapPin, Map as MapIcon, MoreHorizontal, ClipboardList, Mail } from "lucide-react";
 import { Suspense, useEffect, useState } from "react";
 import { AuthLoading, useAuth } from "../context/AuthContext";
 import { useFirestoreCollection, useFirestoreDocument } from "../lib/firestoreData";
@@ -31,8 +31,9 @@ export function Logo({ light }) {
 const ADMIN_LINKS = [
   ["/admin", "Dashboard", LayoutDashboard], ["/admin/fleet", "Live fleet", MapIcon], ["/admin/users", "Users", Users],
   ["/admin/drivers", "Drivers", FileCheck], ["/admin/bookings", "Bookings", Car], ["/admin/deliveries", "Deliveries", Package],
-  ["/admin/payments", "Payments", CreditCard], ["/admin/locations", "Locations & routes", MapPin], ["/admin/pricing", "Pricing & areas", Tag],
-  ["/admin/notifications", "Broadcasts", Megaphone], ["/admin/reports", "Reports", BarChart3],
+  ["/admin/payments", "Payments", CreditCard], ["/admin/wallets", "Wallets & deposits", Wallet],
+  ["/admin/locations", "Locations & routes", MapPin], ["/admin/pricing", "Pricing & areas", Tag],
+  ["/admin/email-logs", "Email delivery logs", Mail], ["/admin/notifications", "Broadcasts", Megaphone], ["/admin/reports", "Reports", BarChart3],
   ["/admin/support", "Support", LifeBuoy], ["/admin/audit", "Audit log", ScrollText],
 ];
 
