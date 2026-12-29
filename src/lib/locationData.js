@@ -300,6 +300,21 @@ export const VERIFIED_ROUTES = [
   },
 ];
 
+/**
+ * The owner-published fixed fares for the two inter-town routes, in both
+ * directions (a direction is the same route reversed, never twice the price).
+ * These are the baseline: an active `fixed_route_fares/{routeId}__{category}`
+ * row in Firestore wins and an explicitly inactive row switches the fixed fare
+ * off, but a deployment that has not been re-seeded must still charge the
+ * published price instead of silently falling back to per-kilometre metering.
+ */
+export const DEFAULT_FIXED_FARES = [
+  { routeId: ROUTE_IDS.matumbo, category: "car", amount: 400 },
+  { routeId: ROUTE_IDS.matumbo, category: "moto", amount: 400 },
+  { routeId: ROUTE_IDS.lundazi, category: "car", amount: 350 },
+  { routeId: ROUTE_IDS.lundazi, category: "moto", amount: 350 },
+];
+
 export const PRICING_CONFIG_IDS = {
   local: "local_chama_boma",
   matumbo: "chama_matumbo",

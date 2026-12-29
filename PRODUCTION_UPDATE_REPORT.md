@@ -122,6 +122,11 @@ driver and courier maps go through them.
   `pinConfirmedByOwner: false` and the owner note attached.
 * Both destinations are used for pickup, destination and return journeys, and by
   parcel booking (search returns them as inter-town destinations in both directions).
+* **Deployment resilience:** stored `places` records that the owner has not
+  confirmed (`pinConfirmedByOwner !== true`) are corrected at read time to the
+  verified baseline, so an old "Matumbo" health-centre pin or a bare "Lundazi"
+  cannot reach customers on a deployment that has not been re-seeded. A
+  confirmed pin is authoritative and is never overwritten.
 * **REQUIRES OWNER ACTION:** in Admin → *Map & operations → Confirm destination
   pins*, drag the Matumbo marker onto the booth on the satellite view and press
   **Confirm & save pin**. The same click confirms Lundazi. Confirmation writes
@@ -195,6 +200,13 @@ volume. Local Chama Boma journeys stay metered by road distance.
 * Parcel pricing stays as specified separately (base + road distance × per-km +
   parcel charges, admin-configurable); a parcel is a different product from a
   fixed passenger fare.
+* **Deployment resilience:** the published fares are a code-level baseline
+  (`DEFAULT_FIXED_FARES`). An active `fixed_route_fares` row still wins and an
+  explicitly inactive row still means metered pricing, but a deployment whose
+  seed has not been re-run charges K400/K350 instead of quietly metering a
+  151 km journey at K1 560.44. Both the passenger quote and the server-side
+  re-quote inside `createRide` use the same helper, so the displayed and
+  confirmed price agree.
 
 ---
 
@@ -356,7 +368,9 @@ Nothing in this table is marked tested on the strength of a compile.
   2. Deploy `firestore.rules` (`firebase deploy --only firestore:rules`) — without
      it the freshness and dispatch rules are not live.
   3. Re-run the location seed once (Admin → locations seed, or `npm run` seed) so
-     the new **moto** fixed-fare rows exist; then edit them in Admin → Fixed fares.
+     the stored place names, coordinates and the **moto** fixed-fare rows match
+     the baseline. The app is already correct without it (see §4 and §6), but the
+     seed makes the admin tables show the same values customers see.
   4. Deploy the web build, then do the signed-in 20-case device pass on a phone.
 
 ---
@@ -374,8 +388,9 @@ Nothing in this table is marked tested on the strength of a compile.
 5. **Rules suite must be run in CI** (`npm run test:rules`) — it could not run here.
 6. **Device pass** for the 20 cases, and a Playwright/emulator pass on the three map
    modes; this workspace has no browser and no outbound tile access.
-7. Moto fixed-fare rows only reach existing deployments after a seed re-run or a
-   manual admin entry.
+7. Stored place/fare documents only catch up after a seed re-run; the read-time
+   baseline keeps customers correct until then, and the admin map should be used
+   to confirm the pins.
 8. Parcel journeys to Matumbo/Lundazi remain distance-priced by design; if the owner
    wants a fixed parcel price for those towns, add a `delivery` fixed-fare row in
    Admin → Fixed fares (the engine already honours it for rides; delivery documents

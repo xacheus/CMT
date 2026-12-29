@@ -4,8 +4,8 @@ import {
   PLACE_IDS, PRICING_CONFIG_IDS, ROUTE_IDS, VERIFIED_ALIASES, VERIFIED_AREA, VERIFIED_LANDMARKS,
   VERIFIED_PLACES, VERIFIED_ROUTES,
 } from "../src/lib/locationData.js";
-import { classifyJourney, searchDirectory } from "../src/lib/locations.js";
-import { activeFixedFare, quoteJourney } from "../src/lib/pricing.js";
+import { classifyJourney, searchDirectory, withVerifiedBaselinePlaces } from "../src/lib/locations.js";
+import { activeFixedFare, approvedFixedFare, quoteJourney } from "../src/lib/pricing.js";
 import { PRICING_CONFIG_DEFAULTS } from "../src/lib/locationData.js";
 
 const directory = {
@@ -88,4 +88,38 @@ test("the fixed K400 and K350 fares apply in both directions and are never doubl
     assert.equal(motoFixed.amount, amount);
     assert.equal(quoteJourney({ from, to, route, category: "moto", pricingRule: PRICING_CONFIG_DEFAULTS[journey.pricingConfigId], fixedFare: motoFixed }).amount, amount);
   }
+});
+
+test("an un-seeded or stale deployment still shows the approved destinations", () => {
+  // What production held before this update: generic names and the old pins.
+  const stored = [
+    { id: PLACE_IDS.matumbo, name: "Matumbo", lat: -10.9606913, lng: 32.0315, scope: "inter_town", active: true, pinConfirmedByOwner: false },
+    { id: PLACE_IDS.lundazi, name: "Lundazi", lat: -12.3, lng: 33.17, scope: "inter_town", active: true },
+  ];
+  const corrected = withVerifiedBaselinePlaces(stored);
+  const matumbo = corrected.find((p) => p.id === PLACE_IDS.matumbo);
+  const lundazi = corrected.find((p) => p.id === PLACE_IDS.lundazi);
+  assert.equal(matumbo.name, "Matumbo Town — Great North Road");
+  assert.equal(matumbo.lat, -10.9561586);
+  assert.equal(lundazi.name, "Lundazi Town — Main Bus Station");
+  assert.equal(lundazi.lng, 33.1693540);
+
+  // An admin-confirmed pin is authoritative and is never overwritten.
+  const confirmed = withVerifiedBaselinePlaces([
+    { id: PLACE_IDS.matumbo, name: "Matumbo Town — Great North Road", lat: -10.9559, lng: 32.0342, pinConfirmedByOwner: true, scope: "inter_town" },
+  ]);
+  assert.equal(confirmed[0].lat, -10.9559);
+});
+
+test("the published fare applies even when the fare rows were never seeded", () => {
+  // No stored rows at all: baseline fare, not metered.
+  assert.equal(approvedFixedFare([], ROUTE_IDS.matumbo, "car").amount, 400);
+  assert.equal(approvedFixedFare([], ROUTE_IDS.lundazi, "car").amount, 350);
+  assert.equal(approvedFixedFare([], ROUTE_IDS.lundazi, "moto").amount, 350);
+  // An edited active row wins.
+  assert.equal(approvedFixedFare([{ routeId: ROUTE_IDS.lundazi, category: "car", amount: 420, active: true }], ROUTE_IDS.lundazi, "car").amount, 420);
+  // An explicitly inactive row means the administrator chose metered pricing.
+  assert.equal(approvedFixedFare([{ routeId: ROUTE_IDS.lundazi, category: "car", amount: 350, active: false }], ROUTE_IDS.lundazi, "car"), null);
+  // No fixed fare is invented for a route that has none.
+  assert.equal(approvedFixedFare([], ROUTE_IDS.kalinku, "car"), null);
 });

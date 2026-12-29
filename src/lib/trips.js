@@ -2,7 +2,7 @@
 // database, so tests/firestore.test.js runs exactly this code against firestore.rules.
 import { addDoc, collection, doc, getDocFromServer, getDocsFromServer, query, runTransaction, serverTimestamp, where, writeBatch } from "firebase/firestore";
 import { cancellationCharge, driverBalance, feeTerms, PASSENGER_CANCELLABLE, priceFor, quoteTrip, rideTotal, walletEffect } from "./money.js";
-import { activeFixedFare, quoteDelivery, quoteJourney } from "./pricing.js";
+import { approvedFixedFare, quoteDelivery, quoteJourney } from "./pricing.js";
 import { isOnline } from "./network.js";
 import { SERVICE_UNAVAILABLE } from "./offlineQueue.js";
 
@@ -29,9 +29,13 @@ async function freshQuote(db, { category, from, to, route, shownAmount, pricingR
     || (route.distanceSource !== "admin_verified" && route.distanceSource !== "verified" && !Number.isFinite(Number(route.durationMinutes)))) {
     if (pricingRuleId && pricingRuleId !== "default" && !deliveryOptions && category !== "delivery") {
       try {
-        const fixedSnap = await getDocFromServer(doc(db, "fixed_route_fares", `${routeId || pricingRuleId}__${category}`));
-        if (fixedSnap.exists() && fixedSnap.data().active && Number(fixedSnap.data().amount) > 0) {
-          const fixedAmount = Math.round(Number(fixedSnap.data().amount) * 100) / 100;
+        const fixedKey = routeId || pricingRuleId;
+        const fixedSnap = await getDocFromServer(doc(db, "fixed_route_fares", `${fixedKey}__${category}`));
+        // The stored row wins; without one the owner-published baseline applies,
+        // so a published fixed fare never degrades to metered pricing.
+        const fixedRow = approvedFixedFare(fixedSnap.exists() ? [{ ...fixedSnap.data(), id: fixedSnap.id }] : [], fixedKey, category);
+        if (fixedRow) {
+          const fixedAmount = Math.round(Number(fixedRow.amount) * 100) / 100;
           if (Math.abs(fixedAmount - Number(shownAmount)) > 0.01) {
             throw Object.assign(new Error(`Prices have changed. The new price is ${fmt(fixedAmount)}. Check it and confirm again.`), { code: "price-changed" });
           }
@@ -114,7 +118,7 @@ async function freshQuote(db, { category, from, to, route, shownAmount, pricingR
       : quoteJourney({
           from, to, route: effectiveRoute, category,
           pricingRule: snap.data(),
-          fixedFare: fixedSnap?.exists() ? activeFixedFare([{ ...fixedSnap.data(), id: fixedSnap.id }], routeId, category) : null,
+          fixedFare: routeId ? approvedFixedFare(fixedSnap?.exists() ? [{ ...fixedSnap.data(), id: fixedSnap.id }] : [], routeId, category) : null,
           additionalStops,
         });
     if (!quote) throw new Error("A road route could not be calculated, so no fare can be confirmed.");

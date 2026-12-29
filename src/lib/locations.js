@@ -10,12 +10,39 @@ import { db } from "./firestore.js";
 import { createCachedRequest } from "./cache.js";
 import { haversineKm } from "./money.js";
 import {
-  PLACE_IDS, PRICING_CONFIG_DEFAULTS, PRICING_CONFIG_IDS, ROUTE_IDS,
+  DEFAULT_FIXED_FARES, PLACE_IDS, PRICING_CONFIG_DEFAULTS, PRICING_CONFIG_IDS, ROUTE_IDS,
   VERIFIED_ALIASES, VERIFIED_AREA, VERIFIED_LANDMARKS, VERIFIED_PLACES, VERIFIED_ROUTES,
 } from "./locationData.js";
 import { buildPricingRuleDoc } from "./pricing.js";
 
 const directoryRequest = createCachedRequest(5 * 60 * 1000, 8);
+
+/**
+ * Keep the owner-approved destinations correct even on a deployment whose
+ * `places` documents predate this update.
+ *
+ * A stored record that the owner/administrator has **not** confirmed
+ * (`pinConfirmedByOwner !== true`) is replaced, at read time, by the verified
+ * baseline: the old generic "Matumbo" health-centre pin and a bare "Lundazi"
+ * must never reach customers or a fare. Once an admin confirms the pin in the
+ * admin map (`pinConfirmedByOwner: true`), the stored record wins again.
+ */
+export function withVerifiedBaselinePlaces(places = []) {
+  if (!places.length) return VERIFIED_PLACES;
+  const baseline = new Map(VERIFIED_PLACES.map((p) => [p.id, p]));
+  return places.map((place) => {
+    const verified = baseline.get(place.id);
+    if (!verified || place.pinConfirmedByOwner === true) return place;
+    return {
+      ...place,
+      ...verified,
+      id: place.id,
+      // An administrator switching a place off still wins.
+      active: place.active,
+      pinConfirmedByOwner: false,
+    };
+  });
+}
 const LOCAL_PIN_TOLERANCE_KM = 4;   // matches Chama Boma Town Centre radius
 const INTER_TOWN_PIN_TOLERANCE_KM = 5;
 
@@ -45,7 +72,7 @@ export async function getDirectory() {
     const pricingConfigs = Object.fromEntries(pricingDocs.map((p) => [p.configId || p.id, p]));
     return {
       areas: areas.length ? areas : [VERIFIED_AREA],
-      places: places.length ? places : VERIFIED_PLACES,
+      places: withVerifiedBaselinePlaces(places),
       landmarks: landmarks.length ? landmarks : VERIFIED_LANDMARKS,
       placeAliases: placeAliases.length ? placeAliases : VERIFIED_ALIASES,
       routes: routes.length ? routes : VERIFIED_ROUTES,
@@ -196,17 +223,10 @@ export async function seedVerifiedDirectory(database = db, adminUid = "") {
     // per-km formula entirely — quoteJourney uses the fixed amount when a row
     // is active, so the price is independent of distance. Both directions of
     // each route are seeded so the fare applies in either direction.
-    ...[
-      // The owner sets one published price per route, so every passenger
-      // vehicle on that route carries it: a motorcycle must not fall back to
-      // the per-kilometre formula just because only the car row exists.
-      { routeId: ROUTE_IDS.matumbo, category: "car", amount: 400, currency: "ZMW", note: "Approved fixed passenger fare, Chama Boma ↔ Matumbo (both directions)." },
-      { routeId: ROUTE_IDS.matumbo, category: "moto", amount: 400, currency: "ZMW", note: "Approved fixed motorcycle fare, Chama Boma ↔ Matumbo (both directions)." },
-      { routeId: ROUTE_IDS.lundazi, category: "car", amount: 350, currency: "ZMW", note: "Approved fixed passenger fare, Chama Boma ↔ Lundazi (both directions)." },
-      { routeId: ROUTE_IDS.lundazi, category: "moto", amount: 350, currency: "ZMW", note: "Approved fixed motorcycle fare, Chama Boma ↔ Lundazi (both directions)." },
-    ].map((f) => {
+    ...DEFAULT_FIXED_FARES.map((f) => {
       const id = `${f.routeId}__${f.category}`;
-      return setDoc(doc(database, "fixed_route_fares", id), { ...f, active: true, ...stamp }, { merge: true });
+      const note = `Approved fixed ${f.category === "moto" ? "motorcycle" : "passenger"} fare, ${f.routeId === ROUTE_IDS.matumbo ? "Chama Boma ↔ Matumbo" : "Chama Boma ↔ Lundazi"} (both directions).`;
+      return setDoc(doc(database, "fixed_route_fares", id), { ...f, currency: "ZMW", note, active: true, ...stamp }, { merge: true });
     }),
   ];
   await Promise.all(batches);
