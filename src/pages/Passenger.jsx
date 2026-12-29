@@ -16,7 +16,7 @@ import { CategoryIcon, Empty, ErrorBox, SuccessBox, Spinner, Badge, statusTone, 
 import { uploadToCloudinary, FOLDERS } from "../lib/cloudinary";
 import { MapPin, Navigation, X, Star, CreditCard, History, Wallet, LifeBuoy, Bell, Save, Phone, LocateFixed, BadgeCheck, ArrowRightLeft, Route as RouteIcon, AlertTriangle } from "lucide-react";
 import { CHAMA_TOWN as CHAMA, haversineKm } from "../lib/geo";
-import { activeFixedFare, INTER_TOWN_CATEGORIES, quoteJourney } from "../lib/pricing";
+import { approvedFixedFare, INTER_TOWN_CATEGORIES, quoteJourney } from "../lib/pricing";
 import { classifyJourney, getDirectory, logRouteError, PLACE_IDS } from "../lib/locations";
 import PushToggle from "../components/PushToggle";
 import { useAsyncData, useFirestoreCollection, useFirestoreDocument } from "../lib/firestoreData";
@@ -114,7 +114,7 @@ export default function PassengerHome() {
     return () => { cancelled = true; };
   }, [pickup?.lat, pickup?.lng, dest?.lat, dest?.lng, journey?.kind, journey?.routeId, journey?.suspended, cat, directory?.routes]);
   const pricingRule = journey ? directory?.pricingConfigs?.[journey.pricingConfigId] || null : null;
-  const fixedFare = journey?.routeId ? activeFixedFare(directory?.fixedFares, journey.routeId, cat) : null;
+  const fixedFare = journey?.routeId ? approvedFixedFare(directory?.fixedFares, journey.routeId, cat) : null;
   const fare = useMemo(() => {
     if (!pickup || !dest || !pricingRule || !routeInfo) return null;
     if (routeInfo.routeUnavailable) {

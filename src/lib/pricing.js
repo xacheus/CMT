@@ -25,7 +25,7 @@
  * the approved prices stored server-side and refuses a changed price.
  */
 import { DEFAULT_PRICING } from "./money.js";
-import { DEFAULT_DELIVERY_CHARGES, PRICING_CONFIG_DEFAULTS } from "./locationData.js";
+import { DEFAULT_DELIVERY_CHARGES, DEFAULT_FIXED_FARES, PRICING_CONFIG_DEFAULTS } from "./locationData.js";
 
 const money = (n) => +Number(n || 0).toFixed(2);
 const num = (value, fallback) => (Number.isFinite(Number(value)) ? Number(value) : fallback);
@@ -149,6 +149,31 @@ export function buildPricingRuleDoc(config) {
 export function activeFixedFare(fixedFares, routeId, category) {
   const row = (fixedFares || []).find((f) => f.routeId === routeId && f.category === category && f.active !== false && Number(f.amount) > 0);
   return row ? { ...row, amount: money(row.amount) } : null;
+}
+
+/** The owner-published fixed fare for a route/category, if one is defined. */
+export function fixedFareBaseline(routeId, category) {
+  const row = DEFAULT_FIXED_FARES.find((f) => f.routeId === routeId && f.category === category);
+  return row ? { ...row, active: true, baseline: true, amount: money(row.amount) } : null;
+}
+
+/**
+ * The fixed fare CMT must charge for this route and vehicle.
+ *
+ * - an active stored row wins — that is how an administrator edits the price;
+ * - a stored row that is explicitly inactive or priced at zero means the
+ *   administrator chose metered pricing, so no fallback is applied;
+ * - when no row exists at all (a fresh deployment, or before the seed has been
+ *   re-run) the owner-published baseline applies instead of per-kilometre
+ *   metering, so a published fare is never silently replaced by a metered one.
+ */
+export function approvedFixedFare(fixedFares, routeId, category) {
+  if (!routeId) return null;
+  const rows = (fixedFares || []).filter((f) => f.routeId === routeId && f.category === category);
+  const active = rows.find((f) => f.active !== false && Number(f.amount) > 0);
+  if (active) return { ...active, amount: money(active.amount) };
+  if (rows.length) return null;
+  return fixedFareBaseline(routeId, category);
 }
 
 export function applyPromotion(amount, promotion) {
