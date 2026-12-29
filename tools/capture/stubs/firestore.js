@@ -290,6 +290,24 @@ function seed() {
   if (scen === "ride") {
     bookings.b_track = { ref: "CMT-8421", passengerId: "u_pass", passengerName: "Mwansa Bwalya", driverId: "u_drv", driverName: "Chanda Mwale", driverPlate: "CMX 8421", driverPhone: "+260 977 114 208", category: "car", status: "in_progress", pickup: CHAMA, pickupName: "Chama Boma Town Centre", destination: HOSPITAL, destinationName: "Chama District Hospital", distanceKm: 2.6, durationMinutes: 7, fare: 92, commission: 18.4, paymentMethod: "cash", paymentStatus: null, pin: "4821", fees: FEES, createdAt: tsObj(42), acceptedAt: tsObj(36), startedAt: tsObj(18) };
   }
+  // Completed ride waiting for the passenger's manual payment, so the
+  // "Submit manual payment" box and the rating row can be captured.
+  if (scen === "pay") {
+    bookings.b_paid = { ref: "CMT-8433", passengerId: "u_pass", passengerName: "Mwansa Bwalya", driverId: "u4", driverName: "Joseph Nyirenda", driverPlate: "JMX 1103", driverPhone: "+260 968 512 763", category: "moto", status: "completed", pickup: CHAMA, pickupName: "Chama Boma Town Centre", destination: { lat: -11.2179, lng: 33.1599 }, destinationName: "Chama Market", distanceKm: 1.2, durationMinutes: 4, fare: 40, commission: 8, paymentMethod: "mtn_momo", paymentStatus: "pending", fees: FEES, createdAt: tsObj(9), completedAt: tsObj(4) };
+  }
+  // Driver job states: accepted (navigate / mark arrived) and arrived at the
+  // pickup (passenger trip PIN entry). The always-seeded in-progress job is
+  // finished for these scenarios so the captured card is the one under test.
+  if (scen === "accepted" || scen === "pickup") {
+    bookings.b_d4.status = "completed";
+    bookings.b_d4.completedAt = tsObj(12);
+  }
+  if (scen === "accepted") {
+    bookings.b_ac = { ref: "CMT-5122", passengerId: "u1", passengerName: "Esther Banda", passengerPhone: "+260 962 887 014", driverId: "u_drv", driverName: "Chanda Mwale", driverPlate: "CMX 8421", driverPhone: "+260 977 114 208", category: "car", status: "accepted", pickup: { lat: -11.2151, lng: 33.1572 }, destination: HOSPITAL, destinationName: "Chama District Hospital", distanceKm: 2.4, durationMinutes: 7, fare: 78, commission: 15.6, paymentMethod: "cash", paymentStatus: null, fees: FEES, createdAt: tsObj(20), acceptedAt: tsObj(18) };
+  }
+  if (scen === "pickup") {
+    bookings.b_pk = { ref: "CMT-5123", passengerId: "u3", passengerName: "Margaret Zulu", passengerPhone: "+260 976 220 451", driverId: "u_drv", driverName: "Chanda Mwale", driverPlate: "CMX 8421", driverPhone: "+260 977 114 208", category: "car", status: "arrived_at_pickup", pickup: CHAMA, pickupName: "Chama Boma Town Centre", destination: { lat: -11.2232, lng: 33.1554 }, destinationName: "Riverside stand", distanceKm: 1.8, durationMinutes: 6, fare: 52, commission: 10.4, paymentMethod: "cash", paymentStatus: null, pin: "7302", fees: FEES, createdAt: tsObj(24), acceptedAt: tsObj(20), arrivedAt: tsObj(15) };
+  }
   Object.entries(bookings).forEach(([id, data]) => D("bookings", id, data));
 
   D("booking_pins", "b_track", { pin: "4821" });
